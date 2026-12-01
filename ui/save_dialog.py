@@ -43,7 +43,13 @@ class SaveDialog(QDialog):
         self._folder = folder or ""
         self._sm = sm
         self._opt_widgets = {}          # key -> widget
+        self._opt_labels = {}           # key -> 見出しの QLabel（プリセット選択時に灰色にする）
         self._opt_ext = None            # 現在オプションを表示している拡張子
+        # r157: 接続中の Maya の FBX 書き出しプリセット。None=未取得（読み込み中）、
+        # [] 以上=取得済み。取れなかった時は _fbx_failed=True。
+        self._fbx_presets = None
+        self._fbx_failed = False
+        self._fbx_combo = None
         self._result_path = ""
         self._result_opts = {}
         self._archived_as = ""      # r140: 退避したファイル名
@@ -231,15 +237,22 @@ class SaveDialog(QDialog):
             if w is not None:
                 w.deleteLater()
         self._opt_widgets = {}
+        self._opt_labels = {}
+        self._fbx_combo = None
         defs = dcc_save.options_for(self._dcc, ext)
         saved = self._saved_options(ext)
+        top = 0
+        if self._dcc == "maya" and ext == ".fbx":
+            # r157（島添さん指示 2026-11-28）: 接続中の Maya の FBX プリセットで書き出せる
+            self._build_fbx_preset_row(saved.get("preset", ""))
+            top = 1
         if not defs:
             known = ext in dcc_save.exts_for(self._dcc)
             lbl = QLabel(tr("この形式にオプションはありません", "No options for this format")
                          if known else
                          tr("未対応の拡張子です: %s", "Unsupported extension: %s") % (ext or "-"))
             self._opt_layout.addWidget(lbl, 0, 0, 1, 2)
-        for row, d in enumerate(defs):
+        for row, d in enumerate(defs, start=top):
             key, ja, en, typ, default = d[0], d[1], d[2], d[3], d[4]
             label = ja if current_lang() == "ja" else en
             val = saved.get(key, default)
@@ -253,15 +266,92 @@ class SaveDialog(QDialog):
                     w.addItem(str(c), c)
                 i = w.findData(val)
                 w.setCurrentIndex(i if i >= 0 else 0)
-                self._opt_layout.addWidget(QLabel(label + ":"), row, 0)
+                lb = QLabel(label + ":")
+                self._opt_labels[key] = lb
+                self._opt_layout.addWidget(lb, row, 0)
                 self._opt_layout.addWidget(w, row, 1)
             else:
                 w = QLineEdit(str(val))
-                self._opt_layout.addWidget(QLabel(label + ":"), row, 0)
+                lb = QLabel(label + ":")
+                self._opt_labels[key] = lb
+                self._opt_layout.addWidget(lb, row, 0)
                 self._opt_layout.addWidget(w, row, 1)
             self._opt_widgets[key] = w
         self._opt_box.setTitle(tr("オプション（%s）", "Options (%s)") % (ext or "-"))
+        self._apply_fbx_preset_state()
         self._update_preview()
+
+    # ── FBX プリセット（r157）───────────────────────────────────────────
+    def _build_fbx_preset_row(self, saved_path: str):
+        cb = QComboBox()
+        cb.setObjectName("fbxPreset")
+        cb.addItem(tr("なし（下の設定）", "None (settings below)"), "")
+        if self._fbx_presets is None and not self._fbx_failed:
+            cb.addItem(tr("読み込み中…", "Loading…"), None)
+            cb.model().item(1).setEnabled(False)
+            cb.setToolTip(tr("接続中の Maya からプリセットを読み込んでいます",
+                             "Reading presets from the connected Maya"))
+        elif self._fbx_failed:
+            cb.setToolTip(tr("接続中の Maya からプリセットを読めませんでした（Maya に接続すると選べます）",
+                             "Could not read presets from the connected Maya (connect to Maya to choose one)"))
+        else:
+            for name, path, src in self._fbx_presets:
+                cb.addItem(name if src != "maya" else "%s (Maya)" % name, path)
+                cb.setItemData(cb.count() - 1, path, Qt.ToolTipRole)
+            cb.setToolTip(tr("接続中の Maya の FBX 書き出しプリセット。選ぶと、その設定で書き出します",
+                             "FBX export presets of the connected Maya. The export uses the chosen preset"))
+        # 前回のプリセット: パスが同じもの、無ければ名前が同じもの（Maya の版が変わってもよい）
+        idx = cb.findData(saved_path) if saved_path else -1
+        if idx < 0 and saved_path:
+            stem = os.path.splitext(os.path.basename(saved_path))[0]
+            for i in range(cb.count()):
+                d = cb.itemData(i)
+                if d and os.path.splitext(os.path.basename(str(d)))[0] == stem:
+                    idx = i
+                    break
+        cb.setCurrentIndex(idx if idx >= 0 else 0)
+        cb.currentIndexChanged.connect(lambda _i=0: self._apply_fbx_preset_state())
+        self._fbx_combo = cb
+        self._fbx_saved = saved_path
+        self._opt_layout.addWidget(QLabel(tr("プリセット:", "Preset:")), 0, 0)
+        self._opt_layout.addWidget(cb, 0, 1)
+
+    def fbx_preset(self) -> str:
+        cb = self._fbx_combo
+        if cb is None:
+            return ""
+        return cb.currentData() or ""
+
+    def _apply_fbx_preset_state(self):
+        """プリセットを選んでいる間は、個別の設定を灰色にする（プリセットが全部決める）。"""
+        on = bool(self.fbx_preset())
+        for key, w in self._opt_widgets.items():
+            w.setEnabled(not on)
+            lb = self._opt_labels.get(key)
+            if lb is not None:
+                lb.setEnabled(not on)
+
+    def set_fbx_presets(self, presets):
+        """接続中の Maya から取ったプリセット一覧を入れる（None は取れなかった）。"""
+        self._fbx_presets = list(presets) if presets is not None else []
+        self._fbx_failed = presets is None
+        if self._dcc == "maya" and self._opt_ext == ".fbx":
+            keep = self.fbx_preset() or getattr(self, "_fbx_saved", "")
+            cur = self.current_options()
+            cur["preset"] = keep
+            ext, self._opt_ext = self._opt_ext, None
+            if self._sm is not None:
+                allopts = dict(self._sm.get("save_options", {}) or {})
+                per = dict(allopts.get(self._dcc) or {})
+                per[ext] = cur
+                allopts[self._dcc] = per
+                self._sm.set("save_options", allopts, save=False)
+            self._opt_widgets = {}
+            self._rebuild_options(ext)
+            if self._sm is None and keep and self._fbx_combo is not None:
+                i = self._fbx_combo.findData(keep)
+                if i >= 0:
+                    self._fbx_combo.setCurrentIndex(i)
 
     def current_options(self) -> dict:
         out = {}
@@ -279,6 +369,8 @@ class SaveDialog(QDialog):
                     out[key] = defs[key][4]
             else:
                 out[key] = w.text()
+        if self._fbx_combo is not None:
+            out["preset"] = self.fbx_preset()
         return out
 
     def _saved_options(self, ext: str) -> dict:

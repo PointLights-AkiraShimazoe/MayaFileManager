@@ -1275,8 +1275,12 @@ class MainWindowDccMixin:
                 return
             if isinstance(reply, str) and reply.startswith("saved:"):
                 # r150: Manager から行った保存は、Manager で «終わった» と分かるように
+                # r158（2026-11-29 動画の撮影で発見）: «選択を書き出し» でも «保存しました» と
+                # 出ていた。書き出しの時は «書き出しました» と出す。
+                _exp = str(label).startswith(tr("選択を書き出し", "Export Selection"))
                 self.statusBar().showMessage(
-                    tr("保存しました: %s", "Saved: %s") % reply[len("saved:"):].strip())
+                    (tr("書き出しました: %s", "Exported: %s") if _exp
+                     else tr("保存しました: %s", "Saved: %s")) % reply[len("saved:"):].strip())
                 return
         if ok:
             msg = tr("送信: %s", "Sent: %s") % label
@@ -2123,6 +2127,8 @@ class MainWindowDccMixin:
             self._dcc_save_accepted(dcc, mode, path, code)
 
         dlg.accepted.connect(_accepted)
+        if dcc == "maya":
+            self._fetch_fbx_presets(dlg)
         # 非モーダルなので、参照を持っていないと回収されて消える
         self._save_dialogs = [d for d in getattr(self, "_save_dialogs", [])
                               if d is not None and _is_alive(d)]
@@ -2134,6 +2140,34 @@ class MainWindowDccMixin:
         # （«前面化はコンパクトの開閉だけ» という決まりを崩さないため）。
         dlg.show()
         dlg.raise_()
+
+    def _fetch_fbx_presets(self, dlg):
+        """接続中の Maya に FBX 書き出しプリセットの一覧を聞き、保存ダイアログへ入れる
+        （r157、島添さん指示 2026-11-28「接続されている maya の FBX のプリセットを呼び出し、
+        その設定で書き出せる様に」）。応答は待たずに裏で聞く（ダイアログは先に開く）。"""
+        from core import dcc_save as _ds
+        code = _ds.fbx_presets_code()
+        if self._inside_maya:
+            try:
+                dlg.set_fbx_presets(_ds.parse_fbx_presets(eval(code, {})))
+            except Exception as e:
+                _swallow(e, "ui/main_window_dcc.py _fetch_fbx_presets(inside)")
+                dlg.set_fbx_presets(None)
+            return
+        bridge = getattr(self, "_bridge", None)
+        if bridge is None:
+            dlg.set_fbx_presets(None)
+            return
+
+        def _work():
+            return bridge.send_python(code, timeout=4.0, tag="FBX プリセット一覧")
+
+        def _after(res):
+            if not _is_alive(dlg):
+                return
+            ok, reply = res if isinstance(res, tuple) else (False, None)
+            dlg.set_fbx_presets(_ds.parse_fbx_presets(reply) if ok else None)
+        self._run_bg(_work, _after)
 
     def _dcc_save_accepted(self, dcc: str, mode: str, path: str, code: str):
         """保存ダイアログの OK の続き。

@@ -139,6 +139,18 @@ def maya_code(path: str, mode: str, opts: dict) -> str:
         else:
             body.append("    cmds.file(rename='%s')" % p)
             body.append("    cmds.file(save=True, type='%s', force=True)" % typ)
+    elif ext == ".fbx" and opts.get("preset"):
+        # r157（島添さん指示 2026-11-28）: 接続中の Maya の FBX プリセットで書き出す。
+        # プリセットを読み込んだら、下の個別の設定は使わない（プリセットが全部決める）。
+        pp = _q(opts.get("preset"))
+        body.append("    cmds.loadPlugin('fbxmaya', quiet=True)")
+        body.append("    import maya.mel as mel")
+        body.append("    import os as _os")
+        body.append("    if not _os.path.isfile('%s'):" % pp)
+        body.append("        raise RuntimeError(u'FBX プリセットが見つかりません: %s')" % pp)
+        body.append("    mel.eval('FBXResetExport')")
+        body.append("    mel.eval('FBXLoadExportPresetFile -f \"%s\"')" % pp)
+        body.append("    mel.eval('FBXExport -f \"%s\"%s')" % (p, " -s" if sel else ""))
     elif ext == ".fbx":
         body.append("    cmds.loadPlugin('fbxmaya', quiet=True)")
         body.append("    import maya.mel as mel")
@@ -215,6 +227,75 @@ def maya_code(path: str, mode: str, opts: dict) -> str:
              "    _mfm_result = 'Error: ' + str(_e)\n" % p)
     # commandPort(python) は «単一の式» の値しか返さない → exec を式に包み結果を返す
     return "(lambda _ns: (exec(%r, _ns), _ns.get('_mfm_result', ''))[1])({})" % inner
+
+
+# ---------------------------------------------------------------------------
+# 接続中の Maya の FBX 書き出しプリセット（r157、島添さん指示 2026-11-28）
+# ---------------------------------------------------------------------------
+# Maya の FBX 書き出し画面のプリセット一覧と同じ場所を見る:
+#   ユーザー: <MAYA_APP_DIR>/FBX/Presets/<FBX プラグインの版>/export/*.fbxexportpreset
+#   Maya 付属: <fbxmaya の場所>/FBX/Presets/export/*.fbxexportpreset
+# 環境ごとに違う場所（MAYA_APP_DIR・Maya の版・FBX の版）は Maya 自身に聞く。
+
+FBX_PRESET_TAG = "MFMFBXP"
+
+_FBX_PRESET_SRC = r"""
+import os, json
+import maya.cmds as cmds
+_out = []
+_ver = ''
+try:
+    cmds.loadPlugin('fbxmaya', quiet=True)
+    _ver = cmds.pluginInfo('fbxmaya', q=True, version=True) or ''
+except Exception:
+    pass
+_dirs = []
+try:
+    _ua = cmds.internalVar(userAppDir=True) or ''
+    _base = os.path.join(_ua, 'FBX', 'Presets')
+    _cand = [os.path.join(_base, _ver, 'export')] if _ver else []
+    _dirs += [('user', d) for d in _cand]
+except Exception:
+    pass
+try:
+    _pp = cmds.pluginInfo('fbxmaya', q=True, path=True) or ''
+    if _pp:
+        _dirs.append(('maya', os.path.join(os.path.dirname(_pp), 'FBX', 'Presets', 'export')))
+except Exception:
+    pass
+for _src, _d in _dirs:
+    if not os.path.isdir(_d):
+        continue
+    for _n in sorted(os.listdir(_d), key=lambda x: x.lower()):
+        if _n.lower().endswith('.fbxexportpreset'):
+            _out.append([os.path.splitext(_n)[0], os.path.join(_d, _n).replace(chr(92), '/'), _src])
+_mfm_result = 'MFMFBXP<' + json.dumps({'ver': _ver, 'presets': _out}) + '>MFMFBXP'
+"""
+
+
+def fbx_presets_code() -> str:
+    """接続中の Maya に FBX 書き出しプリセットの一覧を聞くコード（単一の式）。"""
+    return "(lambda _ns: (exec(%r, _ns), _ns.get('_mfm_result', ''))[1])({})" % _FBX_PRESET_SRC
+
+
+def parse_fbx_presets(reply):
+    """応答 → [(名前, パス, 出所 "user"/"maya"), ...]。読めなければ None。"""
+    import json as _json
+    import re as _re
+    if not reply:
+        return None
+    m = _re.search(r"MFMFBXP<(.*)>MFMFBXP", str(reply), _re.S)
+    if not m:
+        return None
+    try:
+        d = _json.loads(m.group(1))
+    except ValueError:
+        return None
+    out = []
+    for it in d.get("presets") or []:
+        if isinstance(it, (list, tuple)) and len(it) >= 2 and it[1]:
+            out.append((str(it[0]), str(it[1]), str(it[2]) if len(it) > 2 else ""))
+    return out
 
 
 # ---------------------------------------------------------------------------

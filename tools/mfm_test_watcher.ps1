@@ -93,7 +93,14 @@ Write-Host ""
 if (Test-Path $request) { Remove-Item $request -Force }
 if (Test-Path $gitReq)  { Remove-Item $gitReq -Force }
 
+$errLog = Join-Path $root ".run_watcher_error.log"
+
 while ($true) {
+  # r156（2026-11-27）: ループ全体を try で囲む。$ErrorActionPreference = "Stop" のため、
+  # 結果ファイル（.run_tests_done 等）を書く瞬間に Claude 側が読んでいて書けない、
+  # といった一時的な失敗 1 回で、この係ごと終わっていた（同じ日に 2 回止まった）。
+  # 失敗は .run_watcher_error.log に書いて、待ち受けを続ける。
+  try {
 
     # ── 自分が書き換わっていたら読み込み直す（再起動の手間をなくす）──
     if ((Get-Item $self).LastWriteTimeUtc -ne $selfStamp) {
@@ -155,5 +162,11 @@ while ($true) {
         Write-Host ("[" + $end + "] git done: exit=" + $r.code)
     }
 
+  } catch {
+    $msg = ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $_.Exception.Message)
+    Write-Host ("  error (続行します): " + $_.Exception.Message)
+    try { Add-Content -Path $errLog -Value $msg -Encoding UTF8 } catch { }
+    if (Test-Path $running) { try { Remove-Item $running -Force } catch { } }
+  }
     Start-Sleep -Milliseconds 1000
 }

@@ -101,6 +101,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         self._on_reference: Optional[Callable[[str], None]] = None
 
         # N-1: 非同期パスプローブ＆ドライブ隔離（UIフリーズ対策）
+        self._typed_nav = None   # r147: アドレス欄から入れた行き先
         self._prober = PathProber(self)
         self._prober.probed.connect(self._on_probe_result)
         self._drive_scanner = DriveScanner(self)
@@ -185,8 +186,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         from ui.address_bar import AddressBar
         # 設定を渡すのは «ディレクトリ｜ファイル名» の分割位置を覚えるため。
         self._addr_bar = AddressBar(settings_manager=self._sm)
-        self._addr_bar.returnPressed.connect(
-            lambda: self._navigate(self._addr_bar.text()))
+        self._addr_bar.returnPressed.connect(self._navigate_typed)
         self._addr_bar.copied.connect(
             lambda full: self.status_message.emit(
                 tr("フルパスをコピー: %s", "Copied the full path: %s") % full))
@@ -573,14 +573,66 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         self.status_message.emit(tr("確認中: %s", "Checking: %s") % path)
         self._prober.probe(path)
 
+    def _navigate_typed(self):
+        """アドレス欄で Enter（r147、ユーザー報告 2026-11-30）。
+
+          「存在しないパスを直接入力して実行すると相当無様なバグり方を
+            します。存在しないファイルの直接実行でも同じ事です。」
+
+        直したこと:
+        - 相対パス（«sub» «scene.ma»）は **今いるフォルダ** を起点にする。
+          以前は Manager 自身の作業フォルダ（起動したフォルダ）が起点で、
+          そこに同名があると別の場所へ飛んだりファイルを開いたりした
+        - 到達確認のキャッシュ（30 秒）を捨ててから確かめる。手で入れた
+          直後にフォルダを作っても «存在しない» のまま弾かれていた
+        - 見つからなかった時の後始末は _on_probe_result（_typed_nav）"""
+        text = (self._addr_bar.text() or "").strip()
+        if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+            text = text[1:-1].strip()
+        if not text:
+            self._restore_addr_bar()
+            return
+        kind, _v = classify_url(text)
+        if kind is None and self._current_path and not os.path.isabs(text) \
+                and not os.path.splitdrive(text)[0] \
+                and not text.startswith(("\\\\", "//", "~")):
+            text = os.path.join(self._current_path, text)
+        if kind is None:
+            text = os.path.expanduser(text)
+            try:
+                invalidate_cache(os.path.normpath(text))
+            except Exception as _e:
+                _swallow(_e, "ui/browser_panel.py _navigate_typed(cache)")
+        self._typed_nav = os.path.normpath(text) if kind is None else None
+        self._navigate(text)
+
+    def _restore_addr_bar(self):
+        """アドレス欄を «今表示しているフォルダ» に戻す。"""
+        try:
+            self._addr_bar.setText(self._current_path or "")
+        except Exception as _e:
+            _swallow(_e, "ui/browser_panel.py _restore_addr_bar")
+
     def _on_probe_result(self, path: str, reachable: bool):
         if not self._pending_nav or self._pending_nav[0] != path:
             return  # 古いプローブ結果は無視（最後の要求のみ有効）
         _, add_to_history = self._pending_nav
         self._pending_nav = None
+        typed = getattr(self, "_typed_nav", None) == path
+        self._typed_nav = None
         if not reachable:
+            # r147: 以前はメッセージ（日本語固定）を出すだけで、アドレス欄に
+            # 間違ったパスが残り、カラムは元の場所のまま «表示と欄が食い違う»
+            # 状態になっていた。欄を今の場所へ戻し、欄を赤く点滅させて
+            # 失敗したことを目で分かるようにする。入れたパスはメッセージに残す。
+            self._restore_addr_bar()
+            try:
+                self._addr_bar.flash_error(path)
+            except Exception as _e:
+                _swallow(_e, "ui/browser_panel.py _on_probe_result(flash)")
             self.status_message.emit(
-                f"パスに到達できません（不存在または応答なし）: {path}")
+                tr("見つかりません（存在しないか、応答がありません）: %s",
+                   "Not found (missing or not responding): %s") % path)
             return
         # r120: フルパスでファイルを指定したら «関連付けられたプログラムで開く»
         # （Explorer のアドレス欄と同じ挙動。ユーザー指示 2026-10-04）。

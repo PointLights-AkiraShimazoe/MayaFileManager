@@ -77,3 +77,4 @@ mfm_tests_sel.log
 # デザインの作業ファイル（生成画像・下書き。採用分は resources/icons へ）
 design/
 tests/offscreen/_hold_*
+.run_watcher_error.log

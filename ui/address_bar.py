@@ -124,6 +124,33 @@ class AddressBar(QWidget):
             _swallow(_e, "ui/address_bar.py _on_dir_return")
         self.returnPressed.emit()
 
+    def flash_error(self, bad_path: str = ""):
+        """行き先が見つからなかった時に、欄を短く赤く縁取る（r147）。
+
+        入れたパスはツールチップに残す（打ち間違いを見返せるように）。"""
+        try:
+            from core.compat import QtCore as _QC
+            # テーマのエラー色（theme_engine が BrightText に入れている）
+            from core.compat import QtGui as _QG
+            col = self.palette().color(_QG.QPalette.BrightText).name()
+            for ed in (self.dir_edit, self.file_edit):
+                ed.setStyleSheet("QLineEdit{border:1px solid %s;}" % col)
+            if bad_path:
+                self.dir_edit.setToolTip(
+                    tr("見つかりません: %s", "Not found: %s") % bad_path)
+            _QC.QTimer.singleShot(1500, self._clear_error)
+        except Exception as _e:
+            _swallow(_e, "ui/address_bar.py flash_error")
+
+    def _clear_error(self):
+        try:
+            for ed in (self.dir_edit, self.file_edit):
+                ed.setStyleSheet("")
+            self.dir_edit.setToolTip(tr("フォルダのパス（Enter で移動）",
+                                        "Folder path (Enter to go)"))
+        except Exception as _e:
+            _swallow(_e, "ui/address_bar.py _clear_error")
+
     # ── 分割位置（覚える）───────────────────────────────────────
     def split_sizes(self):
         try:
