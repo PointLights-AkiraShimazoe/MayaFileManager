@@ -129,6 +129,14 @@ def pick_open_file(parent, title: str, start: str = "", filt: str = "",
                                        sel, opt)
 
 
+def pick_save_file(parent, title: str, start: str = "", filt: str = ""):
+    """保存先を選ぶ。戻り値は (パス, 選ばれたフィルタ)（r147、r145 と同じ理由で
+    ネイティブ無効）。"""
+    from core.compat import QFileDialog
+    return QFileDialog.getSaveFileName(parent, title, start or "", filt or "",
+                                       "", _qt_dialog_opts())
+
+
 # ---------------------------------------------------------------------------
 # タイトルバーの «閉じる» を必ず出す（r146、ユーザー指示 2026-10-11）
 # ---------------------------------------------------------------------------

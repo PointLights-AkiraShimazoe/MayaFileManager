@@ -580,6 +580,19 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             ref_act.triggered.connect(self._reference_dialog)
             file_menu.addSeparator()
 
+        # r147（ユーザー指示 2026-11-30）: チームへの設定の配布
+        file_menu.addAction(tr("設定を書き出し...", "Export Settings...")
+                            ).triggered.connect(lambda _c=False: self._export_settings())
+        file_menu.addAction(tr("設定を読み込み...", "Import Settings...")
+                            ).triggered.connect(lambda _c=False: self._import_settings())
+        # 中身は開く瞬間に作る。サブメニューの Python 側の参照は持たない
+        # （Windows の PySide 6.8 で、addMenu の戻り値を持っておくと «C++ 側が
+        # 消えた» 扱いになり、開いた時に落ちた。開くたびに名前で引き直す）。
+        _pm = file_menu.addMenu(tr("プロファイル", "Profile"))
+        _pm.setObjectName("mfmProfileMenu")
+        _pm.aboutToShow.connect(self._fill_profile_menu)
+        del _pm
+        file_menu.addSeparator()
         file_menu.addAction(tr("終了", "Exit")).triggered.connect(self.close)
 
         # ── 編集 ─────────────────────────────────────────────────────
@@ -851,6 +864,131 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._thumb_mgr.set_cache_size(self._sm.get("thumbnail_cache_size", 256))
         self.sync_prefs_block()        # r134: ヘッダのプルダウンとずれさせない
         self.statusBar().showMessage(tr("設定を適用しました", "Settings applied"))
+
+    # ── 設定の書き出し／読み込み・プロファイル（r147）──────────────────
+    def _export_settings(self):
+        from ui.settings_share_dialogs import ExportDialog
+        d = ExportDialog(self._sm, parent=self)
+        # モーダルのまま: 書き出す間に設定を変えられると、ファイルの中身と
+        # 画面の設定が食い違う。開いている時間も短い。
+        if d.exec() and d.written:
+            self.statusBar().showMessage(
+                tr("設定を書き出しました: %s", "Exported settings: %s") % d.written)
+
+    def _import_settings(self, path=None):
+        import os
+        from core import settings_share as ss
+        from ui.settings_share_dialogs import ImportDialog
+        if not path:
+            from ui.dialog_util import pick_open_file
+            path, _f = pick_open_file(
+                self, tr("設定ファイルを開く", "Open settings file"),
+                os.path.expanduser("~"),
+                tr("設定ファイル (*%s)", "Settings file (*%s)") % ss.EXT)
+        if not path:
+            return None
+        try:
+            data = ss.read_share(path)
+        except ss.ShareError as e:
+            QMessageBox.warning(self, tr("読み込み", "Import"),
+                                tr("設定ファイルとして読めません: %s",
+                                   "Not a valid settings file: %s") % e)
+            return None
+        base = os.path.splitext(os.path.basename(path))[0]
+        d = ImportDialog(self._sm, data, parent=self, source_name=base)
+        # モーダルのまま: 読み込みはプリセットとプロファイルを書き換え、
+        # 画面を作り直すこともある。その間に別の編集が走ると上書きし合う。
+        if not d.exec() or not d.result_info:
+            return None
+        return self._after_settings_import(d.result_info)
+
+    def _after_settings_import(self, info):
+        """読み込み後の反映。メインを今の設定にした時は画面を作り直す。"""
+        try:
+            from ui.nav_panels import QuickNavBar
+            QuickNavBar.refresh_all()
+        except Exception as _e:
+            _swallow(_e, "ui/main_window.py _after_settings_import(presets)")
+        n = len(info.get("presets") or [])
+        mode, name, switched = info.get("main") or (None, None, False)
+        msg = tr("設定を読み込みました（プリセット %d 件）",
+                 "Imported settings (%d presets)") % n
+        if mode in ("new", "overwrite"):
+            msg += tr(" ／ プロファイル: %s", " / profile: %s") % name
+        self.statusBar().showMessage(msg)
+        if switched:
+            self._relaunch_ui(tr("設定を適用しています…", "Applying settings…"))
+        return info
+
+    def profile_menu(self):
+        """ファイル › プロファイル のサブメニュー（開くたびに引き直す）。"""
+        from core.compat import QMenu
+        return self._menubar.findChild(QMenu, "mfmProfileMenu")
+
+    def _fill_profile_menu(self, *_a):
+        from core import settings_share as ss
+        m = self.profile_menu()
+        if m is None:
+            return
+        m.clear()
+        store = ss.ProfileStore(self._sm)
+        active = store.active()
+        for name in store.names():
+            a = m.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(name == active)
+            a.triggered.connect(lambda _c=False, n=name: self._switch_profile(n))
+        m.addSeparator()
+        m.addAction(tr("別名で保存...", "Save As...")).triggered.connect(
+            lambda _c=False: self._save_profile_as())
+        dm = m.addMenu(tr("削除", "Delete"))
+        others = [n for n in store.names() if n not in (ss.DEFAULT_PROFILE, active)]
+        dm.setEnabled(bool(others))
+        for name in others:
+            dm.addAction(name).triggered.connect(
+                lambda _c=False, n=name: self._delete_profile(n))
+
+    def _switch_profile(self, name):
+        from core import settings_share as ss
+        try:
+            changed = ss.ProfileStore(self._sm).switch(name)
+        except ss.ShareError as e:
+            QMessageBox.warning(self, tr("プロファイル", "Profile"), str(e))
+            return
+        if changed:
+            self._relaunch_ui(tr("プロファイルを切り替えています…",
+                                 "Switching profile…"))
+
+    def _save_profile_as(self):
+        from core import settings_share as ss
+        from core.compat import QtWidgets as _QtW
+        name, ok = _QtW.QInputDialog.getText(
+            self, tr("別名で保存", "Save As"), tr("名前", "Name"))
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        store = ss.ProfileStore(self._sm)
+        if not ss.valid_profile_name(name) or store.exists(name):
+            QMessageBox.warning(self, tr("プロファイル", "Profile"),
+                                tr("使えない名前か、同名があります: %s",
+                                   "Invalid or existing name: %s") % name)
+            return
+        store.save(name, ss.snapshot_main(self._sm))
+        self.statusBar().showMessage(
+            tr("プロファイルを保存しました: %s", "Saved profile: %s") % name)
+
+    def _delete_profile(self, name):
+        from core import settings_share as ss
+        if QMessageBox.question(
+                self, tr("削除", "Delete"),
+                tr("プロファイル «%s» を削除しますか？（元に戻せません）",
+                   "Delete profile \"%s\"? (cannot be undone)") % name
+        ) != QMessageBox.Yes:
+            return
+        try:
+            ss.ProfileStore(self._sm).delete(name)
+        except ss.ShareError as e:
+            QMessageBox.warning(self, tr("削除", "Delete"), str(e))
 
     def _open_batch_rename(self, paths=None):
         """バッチリネームを開く。
