@@ -139,6 +139,15 @@ def s1():
     i = labels.index("ref.ma")
     check(labels[i + 1] == "chr" and labels[i + 2].endswith("ref.ma"),
           "参照先の見出しは «ファイル名・namespace・フルパス» の順（%r）" % labels[i:i + 3])
+    # 見出しはファイルの表とプラグインの表にそれぞれある（2026-12-02 の指摘）
+    check(labels[:3] in (["ファイル", "namespace", "フルパス"], ["File", "namespace", "Full path"]),
+          "参照先の枠の一番上はファイルの表の見出し（%r）" % labels[:3])
+    plug_heads = sum(1 for t in labels if t in ("プラグイン", "Plug-in"))
+    check(plug_heads == len(dlg.ref_files), "参照先のプラグインの表に、ファイルごとの見出しがある（%d）" % plug_heads)
+    top_heads = [w.text() for w in dlg.findChild(_QtW.QFrame, "mfmStaleMine").findChildren(QLabel)]
+    check(top_heads[:2] in (["ファイル", "フルパス"], ["File", "Full path"]) and
+          ("プラグイン" in top_heads or "Plug-in" in top_heads),
+          "開くファイルの枠にもファイルとプラグインの見出しがある（%r）" % top_heads[:4])
     mine_labels = [w.text() for w in dlg.findChildren(QLabel)]
     check("このファイル" not in mine_labels and "This file" not in mine_labels, "«このファイル» の言葉は無い")
     w0 = dlg.width()
@@ -282,6 +291,9 @@ def s1():
         from ui.quick_nav_editor import QuickNavPresetEditor as QuickNavEditor
         ed = QuickNavEditor(sm)
         ed._load_stale_for("default")
+        tabs = [ed._tabs.tabText(i) for i in range(ed._tabs.count())]
+        check("プラグイン整理情報" in tabs or "Plug-in cleanup" in tabs,
+              "設定のタブ名は «プラグイン整理情報»（%r）" % tabs)
         keys = [r.property("stale_key") for r in ed._stale_rows]
         check(set(keys) == {"fooplug", "oldrender2011", "refonlyold"}, "設定のプラグイン欄に並ぶ（%r）" % keys)
         ed._current_preset = "default"

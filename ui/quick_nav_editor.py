@@ -355,7 +355,7 @@ class QuickNavPresetEditor(QDialog):
         self._tabs.addTab(self._build_naming_tab(),
                           tr("自動命名", "Auto Naming"))
         self._tabs.addTab(self._build_stale_tab(),
-                          tr("プラグイン", "Plug-ins"))
+                          tr("プラグイン整理情報", "Plug-in cleanup"))
 
         # Buttons
         btn_row2 = QHBoxLayout()
@@ -551,7 +551,7 @@ class QuickNavPresetEditor(QDialog):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(6, 6, 6, 6)
-        hint = QLabel(tr("登録済みのプラグイン", "Registered plug-ins"))
+        hint = QLabel(tr("登録済みの削除／残す", "Saved remove/keep"))
         hint.setToolTip(tr(
             "シーンを開く時に «この PC に無いプラグイン» の一覧で選んだ «削除／残す» です。\n"
             "ここで変えるか解除できます。解除すると、次に見つかった時は «未判別» に戻ります。",
