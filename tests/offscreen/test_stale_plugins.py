@@ -144,10 +144,21 @@ def s1():
           "参照先の枠の一番上はファイルの表の見出し（%r）" % labels[:3])
     plug_heads = sum(1 for t in labels if t in ("プラグイン", "Plug-in"))
     check(plug_heads == len(dlg.ref_files), "参照先のプラグインの表に、ファイルごとの見出しがある（%d）" % plug_heads)
-    top_heads = [w.text() for w in dlg.findChild(_QtW.QFrame, "mfmStaleMine").findChildren(QLabel)]
-    check(top_heads[:2] in (["ファイル", "フルパス"], ["File", "Full path"]) and
-          ("プラグイン" in top_heads or "Plug-in" in top_heads),
-          "開くファイルの枠にもファイルとプラグインの見出しがある（%r）" % top_heads[:4])
+    all_labels = [w.text() for w in dlg.findChildren(QLabel)]
+    check(sum(1 for t in all_labels if t in ("フルパス", "Full path")) == 2,
+          "開くファイルの側にもファイルの表の見出しがある")
+    # 仕切り: ファイルごとのカードと見出しの帯（2026-12-02 «仕切りも何もなく»）
+    cards = dlg.findChildren(_QtW.QFrame, "mfmStaleCard")
+    check(len(cards) == 1 + len(dlg.ref_files), "ファイルごとにカードがある（%d）" % len(cards))
+    check(len(dlg.findChildren(_QtW.QFrame, "mfmStaleColHead")) == 2 + 1 + len(dlg.ref_files),
+          "見出しの帯（ファイルの表 2 ＋ プラグインの表 ファイル数）")
+    # 参照先はファイルごとに閉じられる（同上 «閉じられなくなっていて»）
+    dlg.refs_cb.setChecked(True)
+    dlg.set_expanded(refs[0], False)
+    check(not dlg.is_expanded(refs[0]), "参照先のカードを閉じられる")
+    dlg.set_all_expanded(True)
+    check(dlg.is_expanded(refs[0]), "すべて開く")
+    dlg.refs_cb.setChecked(False)
     mine_labels = [w.text() for w in dlg.findChildren(QLabel)]
     check("このファイル" not in mine_labels and "This file" not in mine_labels, "«このファイル» の言葉は無い")
     w0 = dlg.width()
@@ -177,6 +188,26 @@ def s1():
     plan = dict(dlg2.plan())
     check(os.path.normcase(shot) in {os.path.normcase(k) for k in plan}
           and any("ref.ma" in k for k in plan), "«参照先も修正» で参照先も直す（%r）" % plan)
+    order = [os.path.basename(k) for k, _v in dlg2.plan()]
+    check(order[-1] == "shot.ma" and order[0] == "ref.ma",
+          "参照先を先に、開くファイルを最後に直す（%r）" % order)
+    # 保存の確認の窓: 文言と «これまで → 今回» の表（2026-12-02 の指摘）
+    rd = spd.StaleRegisterDialog("MM", [("fooPlug", None, True), ("oldRender2011", False, True)])
+    check(rd.message.text() in ("今回の「削除／残す」の判別をプリセット «MM» に保存しますか？",
+                                'Save this time\'s remove/keep choices to preset "MM"?'),
+          "保存の確認の文言（%r）" % rd.message.text())
+    check([r[1] for r in rd.row_texts] in (["未判別", "残す"], ["Undecided", "Keep"]),
+          "これまでの扱いを表で出す（%r）" % rd.row_texts)
+    rd.close()
+    # 進み具合の窓: 何ファイル中の何ファイル目か
+    pd = spd.StaleProgressDialog(3)
+    pd.on_file(2, 3, refs[0], False)
+    check(pd.step.text().endswith("2 / 3") and pd.bar_all.value() == 1 and pd.name.text() == "ref.ma",
+          "進み具合: 参照先 2 / 3（%r）" % pd.step.text())
+    pd.on_bytes(50, 100)
+    check(pd.bar_file.value() == 50, "ファイルの中の進み具合")
+    pd.finish()
+    pd.close()
     dlg2.refs_cb.setChecked(False)
     check(all("ref.ma" not in k for k in dict(dlg2.plan())), "既定は開くファイルだけ")
 
@@ -187,6 +218,8 @@ def s1():
     # 実機の Maya（20261 等）には絶対に聞かない。«聞けなかった» を差し替えで作る
     # （以前は環境任せで、開いている Maya に聞いて一覧の窓を出していた）。
     w._maya_avail_plugins = lambda *a, **k: None
+    maya_prog = []
+    w._stale_maya_progress = lambda op, *a, **k: maya_prog.append(op)   # 実機の Maya へ送らない
     w._stale_gate(shot, "open", lambda: quick.append("go"))
     for _i in range(160):
         QTest.qWait(25)
@@ -238,6 +271,8 @@ def s1():
         txt = io.open(shot, encoding="utf-8").read()
         check(opened == ["go"] and "fooPlug" not in txt and "oldRender2011" not in txt.split("createNode")[0],
               "実行 → 記述を消してから開く")
+        check(maya_prog[:1] == ["start"] and maya_prog[-1:] == ["end"] and "step" in maya_prog,
+              "Maya にも進み具合を出し、終わったら閉じる（%r）" % maya_prog)
         # 読み取り専用はチェックアウト等を先に聞く
         io.open(shot, "w", encoding="utf-8", newline="\n").write(MA % {"ref": ref})
         os.chmod(shot, 0o444)
@@ -281,8 +316,11 @@ def s1():
         new, changed = dlg3.registration()
         check(new == {"refOnlyOld": False} and changed == {"oldRender2011": True},
               "未判別の決定と、登録と違う決定を分けて返す（%r / %r）" % (new, changed))
-        w._ask_register_stale = lambda preset, lines: True
+        w._ask_register_stale = lambda preset, rows: (reg_rows.append(rows), True)[1]
+        reg_rows = []
         w._stale_maybe_register(dlg3, "default", rules)
+        check(reg_rows and sorted(reg_rows[0]) == [("oldRender2011", False, True), ("refOnlyOld", None, False)],
+              "保存の確認には «名前・これまで・今回» を渡す（%r）" % reg_rows)
         r2 = sm.get_stale_rules("default")
         check(r2.get("refonlyold", {}).get("remove") is False and r2["oldrender2011"]["remove"] is True,
               "登録・更新するとプリセットに保存される（%r）" % r2)

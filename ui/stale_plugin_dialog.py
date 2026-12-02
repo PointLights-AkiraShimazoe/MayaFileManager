@@ -18,7 +18,7 @@ from core.i18n import tr
 from ui.dialog_util import apply_window_buttons
 from core.compat import (
     Qt, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
-    QWidget, QToolButton, QFrame, QFontMetrics,
+    QWidget, QToolButton, QFrame, QFontMetrics, QObject, Signal,
 )
 from core.compat import QtWidgets as _QtW
 
@@ -65,11 +65,68 @@ def _sel_icon(kind, size=18):
     return QIcon(pm)
 
 
-class _NameLabel(QLabel):
-    """プラグイン名の列。押すと同じ行のスイッチを切り替える。"""
+def _qss():
+    """この窓の見た目（テーマの色だけを使う）。カード・見出しの帯・交互の行。"""
+    try:
+        from core.theme_engine import qss_vars
+        v = qss_vars()
+    except Exception:
+        return ""
+    return (
+        "QFrame#mfmStaleCard{border:1px solid %(hairline)s;border-radius:%(r_s)spx;"
+        "background:%(surface_container_low)s;}"
+        "QFrame#mfmStaleCardHead{background:%(surface_container_high)s;border:none;"
+        "border-bottom:1px solid %(hairline)s;"
+        "border-top-left-radius:%(r_s)spx;border-top-right-radius:%(r_s)spx;}"
+        "QFrame#mfmStaleColHead{background:%(column_header)s;border:none;border-bottom:1px solid %(hairline)s;}"
+        "QFrame#mfmStaleRow{background:transparent;border:none;}"
+        "QFrame#mfmStaleRow[alt=\"true\"]{background:%(fill_subtle)s;}"
+        "QFrame#mfmStaleRow:hover{background:%(state_hover)s;}"
+        "QLabel,QCheckBox,QToolButton{background:transparent;}"
+        "QWidget#mfmStaleBody,QWidget#mfmStaleSel,QWidget#mfmStaleInner{background:transparent;}"
+        "QScrollArea{background:transparent;border:none;}"
+        "QLabel#mfmStaleDim{color:%(on_surface_dim)s;}"
+        "QLabel#mfmStaleHead{color:%(on_surface_dim)s;font-size:%(label_px)spx;}"
+        "QLabel#mfmStaleCount{color:%(on_surface_variant)s;}"
+        "QLabel#mfmStaleNew{color:%(warning)s;}"
+        "QLabel#mfmStaleChanged{color:%(primary)s;font-weight:bold;}"
+    ) % v
 
-    def __init__(self, text, cb):
-        super().__init__(text)
+
+def _lab(text, width=None, role=None, bold=False, tip=None):
+    lab = QLabel(text)
+    if role:
+        lab.setObjectName(role)
+    if bold:
+        f = lab.font()
+        f.setBold(True)
+        lab.setFont(f)
+    if width:
+        lab.setFixedWidth(width)
+    if tip:
+        lab.setToolTip(tip)
+    return lab
+
+
+def _strip(name, margins=(8, 3, 8, 3)):
+    fr = QFrame()
+    fr.setObjectName(name)
+    hl = QHBoxLayout(fr)
+    hl.setContentsMargins(*margins)
+    hl.setSpacing(10)
+    return fr, hl
+
+
+def _adv(fm, text):
+    f = getattr(fm, "horizontalAdvance", None)
+    return f(text) if f else fm.width(text)
+
+
+class _ClickRow(QFrame):
+    """押すと cb を切り替える行（スイッチ以外の所を押しても切り替わる）。"""
+
+    def __init__(self, cb):
+        super().__init__()
         self._cb = cb
 
     def mousePressEvent(self, ev):
@@ -78,22 +135,32 @@ class _NameLabel(QLabel):
         super().mousePressEvent(ev)
 
 
-def _adv(fm, text):
-    f = getattr(fm, "horizontalAdvance", None)
-    return f(text) if f else fm.width(text)
+class _ClickHead(QFrame):
+    """押すとカードを開閉する見出しの帯。"""
+
+    def __init__(self, fn):
+        super().__init__()
+        self._fn = fn
+
+    def mousePressEvent(self, ev):
+        if self.isEnabled() and self._fn:
+            self._fn()
+        super().mousePressEvent(ev)
 
 
 class StalePluginDialog(QDialog):
-    """開くファイルと参照先を、ファイルの表とプラグインの表で並べる。
+    """開くファイルと参照先を、ファイルごとのカード（開閉できる）で並べる。
 
     ユーザー指示 2026-12-02:
-      * ファイルの情報も表（列: ファイル・namespace・フルパス）にし、見出しを付ける
-      * プラグインの一覧にも別の見出し（列: 削除・プラグイン・登録）を付ける
-      * 選択のボタンはスイッチの列の直上
+      * ファイルの表（ファイル・namespace・フルパス）とプラグインの表（削除・プラグイン・登録）に
+        それぞれ見出し。仕切りと配置で見分けが付くように
+      * 参照先はファイルごとに閉じられる
+      * 選択のボタンはスイッチの列の直上（プラグインの表の見出しの帯の中）
       * 参照先は別の枠。直上の «参照先も修正» が OFF の間は操作不能
       * 全選択などで窓が広がらないこと"""
 
-    INDENT = 18
+    INDENT = 30
+    ROW_H = 26
 
     def __init__(self, info, kind="open", parent=None, rules=None, preset=""):
         super().__init__(parent)
@@ -105,8 +172,9 @@ class StalePluginDialog(QDialog):
                                "Maya File Manager — Missing plug-ins"))
         self.setObjectName("mfmStalePlugins")
         apply_window_buttons(self)
+        self.setStyleSheet(_qss())
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setContentsMargins(12, 12, 12, 12)
         lay.setSpacing(8)
 
         path = info["path"]
@@ -123,20 +191,25 @@ class StalePluginDialog(QDialog):
         self.has_refs = bool(self.ref_files)
         self.rows = []                       # [(名前, QCheckBox, ファイル)]
         self._groups = {}                    # ファイル → [QCheckBox]
+        self._bodies = {}                    # ファイル → (本体, 開閉ボタン)
+        self._counts = {}                    # ファイル → 件数のラベル
         self._measure(path, top, per_ref, ns)
 
         # ── 開くファイル ──
-        mine = QFrame()
-        mine.setObjectName("mfmStaleMine")
-        mine.setFrameShape(QFrame.StyledPanel)
-        ml = QVBoxLayout(mine)
-        ml.setContentsMargins(8, 6, 8, 6)
-        ml.setSpacing(2)
-        ml.addLayout(self._file_row(tr("ファイル", "File"), None, tr("フルパス", "Full path"), header=True))
-        ml.addLayout(self._file_row(os.path.basename(path), None, path))
-        ml.addSpacing(4)
-        ml.addWidget(self._scrolled(self._plugin_block(path, top), len(top)))
-        lay.addWidget(mine, 1 if not self.has_refs else 2)
+        lay.addWidget(self._file_colhead(with_ns=False))
+        mine_card = self._card(path, os.path.basename(path), None, top, collapsible=False)
+        mine_area = _QtW.QScrollArea()
+        mine_area.setWidgetResizable(True)
+        mine_area.setFrameShape(QFrame.NoFrame)
+        holder = QWidget()
+        holder.setObjectName("mfmStaleInner")
+        hv = QVBoxLayout(holder)
+        hv.setContentsMargins(0, 0, 0, 0)
+        hv.addWidget(mine_card)
+        hv.addStretch(1)
+        mine_area.setWidget(holder)
+        mine_area.setMinimumHeight(min(len(top), 8) * self.ROW_H + 90)
+        lay.addWidget(mine_area, 1 if not self.has_refs else 2)
 
         # ── 参照先（別の枠。直上に «参照先も修正»）──
         self.refs_cb = QCheckBox(tr("参照先も修正", "Also fix references"))
@@ -144,41 +217,43 @@ class StalePluginDialog(QDialog):
                                    "Only while on, the reference list below is active and its ON entries are removed"))
         self.refs_frame = QFrame()
         self.refs_frame.setObjectName("mfmStaleRefs")
-        self.refs_frame.setFrameShape(QFrame.StyledPanel)
         if self.has_refs:
-            lay.addWidget(self.refs_cb)
+            line = QFrame()
+            line.setFrameShape(QFrame.HLine)
+            line.setFrameShadow(QFrame.Sunken)
+            lay.addSpacing(4)
+            lay.addWidget(line)
+            row = QHBoxLayout()
+            row.addWidget(self.refs_cb)
+            row.addStretch(1)
+            for exp, icon, tip in ((True, Qt.DownArrow, tr("すべて開く", "Expand all")),
+                                   (False, Qt.RightArrow, tr("すべて閉じる", "Collapse all"))):
+                b = QToolButton()
+                b.setArrowType(icon)
+                b.setAutoRaise(True)
+                b.setToolTip(tip)
+                b.clicked.connect(lambda _c=False, e=exp: self.set_all_expanded(e))
+                row.addWidget(b)
+            self._expand_btns = row
+            lay.addLayout(row)
             rl = QVBoxLayout(self.refs_frame)
-            rl.setContentsMargins(8, 6, 8, 6)
-            rl.setSpacing(2)
-            rl.addLayout(self._file_row(tr("ファイル", "File"), "namespace",
-                                        tr("フルパス", "Full path"), header=True))
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(0)
+            rl.addWidget(self._file_colhead(with_ns=True))
             inner = QWidget()
+            inner.setObjectName("mfmStaleInner")
             il = QVBoxLayout(inner)
-            il.setContentsMargins(0, 0, 0, 0)
-            il.setSpacing(2)
-            for i, p in enumerate(self.ref_files):
-                if i:
-                    line = QFrame()
-                    line.setFrameShape(QFrame.HLine)
-                    line.setFrameShadow(QFrame.Sunken)
-                    il.addSpacing(4)
-                    il.addWidget(line)
-                    il.addSpacing(4)
-                sub = QWidget()
-                sub.setObjectName("mfmStaleRefFile")
-                sl = QVBoxLayout(sub)
-                sl.setContentsMargins(0, 0, 0, 0)
-                sl.setSpacing(2)
-                sl.addLayout(self._file_row(os.path.basename(p), ", ".join(ns.get(p) or []) or "-", p))
-                sl.addSpacing(2)
-                sl.addWidget(self._plugin_block(p, per_ref[p]))
-                il.addWidget(sub)
+            il.setContentsMargins(0, 6, 0, 0)
+            il.setSpacing(8)
+            for p in self.ref_files:
+                il.addWidget(self._card(p, os.path.basename(p),
+                                        ", ".join(ns.get(p) or []) or "-", per_ref[p], collapsible=True))
             il.addStretch(1)
             area = _QtW.QScrollArea()
             area.setWidgetResizable(True)
             area.setFrameShape(QFrame.NoFrame)
             area.setWidget(inner)
-            area.setMinimumHeight(180)
+            area.setMinimumHeight(200)
             rl.addWidget(area)
             lay.addWidget(self.refs_frame, 3)
             self.refs_cb.toggled.connect(self.refs_frame.setEnabled)
@@ -188,9 +263,8 @@ class StalePluginDialog(QDialog):
             self.refs_frame.setVisible(False)
 
         if not info.get("complete", True):
-            more = QLabel(tr("参照先の一部は未確認", "Some references not checked"))
-            more.setEnabled(False)
-            more.setToolTip(tr("時間の上限で、参照先の一部は調べていません。",
+            more = _lab(tr("参照先の一部は未確認", "Some references not checked"), role="mfmStaleDim",
+                        tip=tr("時間の上限で、参照先の一部は調べていません。",
                                "Some references were skipped to stay fast."))
             lay.addWidget(more)
 
@@ -198,8 +272,8 @@ class StalePluginDialog(QDialog):
         btns.addStretch(1)
         self.run_btn = QPushButton(tr("実行", "Run"))
         self.run_btn.setDefault(True)
-        self.run_btn.setToolTip(tr("ON にした記述をファイルから消してから%sします",
-                                   "Remove the entries switched ON, then %s")
+        self.run_btn.setToolTip(tr("ON にした記述を、参照先 → 開くファイルの順に消してから%sします",
+                                   "Remove the entries switched ON (references first), then %s")
                                 % verb_texts(kind)[0])
         self.run_btn.clicked.connect(self._run)
         self.skip_btn = QPushButton(verb_texts(kind)[1])
@@ -209,8 +283,8 @@ class StalePluginDialog(QDialog):
         for b in (self.run_btn, self.skip_btn, cancel):
             btns.addWidget(b)
         lay.addLayout(btns)
-        self.setMinimumWidth(640)
-        self.resize(760, 600 if self.has_refs else 400)
+        self.setMinimumWidth(680)
+        self.resize(820, 680 if self.has_refs else 420)
 
     # ── 列の幅（ファイルが変わっても列が揃うよう、全体で決める）──
     def _measure(self, path, top, per_ref, ns):
@@ -219,70 +293,92 @@ class StalePluginDialog(QDialog):
         bf.setBold(True)
         bfm = QFontMetrics(bf)
         files = [path] + self.ref_files
-        heads = [tr("ファイル", "File"), "namespace", tr("フルパス", "Full path"),
-                 tr("削除", "Remove"), tr("プラグイン", "Plug-in"), tr("登録", "Saved"),
-                 tr("未判別", "Undecided"), tr("残す", "Keep")]
+        self._w_arrow = 22
         self._w_file = min(320, max([_adv(bfm, os.path.basename(f)) for f in files]
-                                    + [_adv(fm, heads[0])]) + 16)
+                                    + [_adv(fm, tr("ファイル", "File"))]) + 16)
         nss = [", ".join(ns.get(p) or []) or "-" for p in self.ref_files]
-        self._w_ns = min(220, max([_adv(fm, t) for t in nss] + [_adv(fm, heads[1])]) + 16)
+        self._w_ns = min(220, max([_adv(fm, t) for t in nss] + [_adv(fm, "namespace")]) + 16)
+        self._w_count = _adv(fm, tr("削除 99 / 99", "Remove 99 / 99")) + 8
         names = list(top) + [n for v in per_ref.values() for n in v]
-        self._w_sw = max(_adv(fm, heads[3]) + 12, 72)          # 選択ボタン 3 個が収まる幅
-        self._w_plug = min(300, max([_adv(fm, n) for n in names] + [_adv(fm, heads[4])]) + 20)
-        self._w_stat = max(_adv(fm, t) for t in heads[5:]) + 16
+        self._w_sw = max(_adv(fm, tr("削除", "Remove")) + 70, 104)   # «削除» と選択ボタン 3 個
+        self._w_plug = min(320, max([_adv(fm, n) for n in names] + [_adv(fm, tr("プラグイン", "Plug-in"))]) + 20)
+        self._w_stat = max(_adv(fm, t) for t in (tr("登録", "Saved"), tr("未判別", "Undecided"),
+                                                 tr("削除", "Remove"), tr("残す", "Keep"))) + 16
 
-    @staticmethod
-    def _cell(text, width=None, header=False, bold=False, dim=False, tip=None):
-        lab = QLabel(text)
-        if bold:
-            f = lab.font()
-            f.setBold(True)
-            lab.setFont(f)
-        if header or dim:
-            # 見出し・フルパスはテーマの薄い文字色（on_surface_dim）。見出しは小さめの字にもして、
-            # 中身の行と見分けがつくようにする（テーマの QSS が文字色を決めるので palette では効かない）
-            try:
-                from core.theme_engine import qss_vars
-                v = qss_vars()
-                css = "color:%s;" % v["on_surface_dim"]
-                if header and v.get("label_px"):
-                    css += "font-size:%spx;" % v["label_px"]
-                lab.setStyleSheet(css)
-            except Exception:
-                lab.setEnabled(False)
-        if width:
-            lab.setFixedWidth(width)
-        if tip:
-            lab.setToolTip(tip)
-        return lab
+    def _file_colhead(self, with_ns):
+        fr, hl = _strip("mfmStaleColHead")
+        hl.addSpacing(self._w_arrow)
+        hl.addWidget(_lab(tr("ファイル", "File"), self._w_file, "mfmStaleHead"))
+        if with_ns:
+            hl.addWidget(_lab("namespace", self._w_ns, "mfmStaleHead"))
+        full = _lab(tr("フルパス", "Full path"), role="mfmStaleHead")
+        full.setSizePolicy(_QtW.QSizePolicy.Ignored, _QtW.QSizePolicy.Preferred)
+        hl.addWidget(full, 1)
+        hl.addWidget(_lab(tr("件数", "Count"), self._w_count, "mfmStaleHead"))
+        return fr
 
-    def _file_row(self, fname, nspace, fpath, header=False):
-        """ファイルの表の 1 行（見出しの行も同じ列幅）。列: ファイル・namespace・フルパス。"""
-        hl = QHBoxLayout()
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(8)
-        hl.addWidget(self._cell(fname, self._w_file, header=header, bold=not header,
-                                tip=None if header else fname))
+    def _card(self, fpath, fname, nspace, names, collapsible):
+        card = QFrame()
+        card.setObjectName("mfmStaleCard")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        head = _ClickHead(None)
+        head.setObjectName("mfmStaleCardHead")
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(8, 4, 8, 4)
+        hl.setSpacing(10)
+        arrow = None
+        if collapsible:
+            arrow = QToolButton()
+            arrow.setArrowType(Qt.DownArrow)
+            arrow.setAutoRaise(True)
+            arrow.setFixedWidth(self._w_arrow)
+            arrow.setToolTip(tr("開く／閉じる", "Expand / collapse"))
+            hl.addWidget(arrow)
+        else:
+            hl.addSpacing(self._w_arrow)
+        hl.addWidget(_lab(fname, self._w_file, bold=True, tip=fname))
         if nspace is not None:
-            hl.addWidget(self._cell(nspace, self._w_ns, header=header,
-                                    tip=None if header else nspace))
-        full = self._cell(fpath, header=header, dim=not header, tip=None if header else fpath)
-        if not header:
-            full.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            hl.addWidget(_lab(nspace, self._w_ns, tip=nspace))
+        full = _lab(fpath, role="mfmStaleDim", tip=fpath)
+        full.setTextInteractionFlags(Qt.TextSelectableByMouse)
         full.setSizePolicy(_QtW.QSizePolicy.Ignored, _QtW.QSizePolicy.Preferred)
         full.setMinimumWidth(40)
         hl.addWidget(full, 1)
-        return hl
+        count = _lab("", self._w_count, "mfmStaleCount",
+                     tip=tr("このファイルで消す記述の数 / 見つからないプラグインの数",
+                            "Entries to remove / missing plug-ins in this file"))
+        hl.addWidget(count)
+        self._counts[fpath] = count
+        cl.addWidget(head)
 
-    def _plugin_block(self, fpath, names):
-        """プラグインの表（字下げ）: 選択ボタン → 見出し（削除・プラグイン・登録）→ 行。"""
+        body = self._plugin_table(fpath, names)
+        cl.addWidget(body)
+        if collapsible:
+            def _flip():
+                self.set_expanded(fpath, not body.isVisible())
+            arrow.clicked.connect(_flip)
+            head._fn = _flip
+        self._bodies[fpath] = (body, arrow)
+        self._update_count(fpath)
+        return card
+
+    def _plugin_table(self, fpath, names):
         body = QWidget()
+        body.setObjectName("mfmStaleBody")
         v = QVBoxLayout(body)
-        v.setContentsMargins(self.INDENT, 0, 0, 0)
-        v.setSpacing(1)
-        sel = QHBoxLayout()
-        sel.setContentsMargins(0, 0, 0, 0)
-        sel.setSpacing(0)
+        v.setContentsMargins(0, 0, 0, 4)
+        v.setSpacing(0)
+        colh, hl = _strip("mfmStaleColHead", (self.INDENT, 2, 8, 2))
+        sw = QWidget()
+        sw.setObjectName("mfmStaleSel")
+        sw.setFixedWidth(self._w_sw)
+        sl = QHBoxLayout(sw)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(0)
+        sl.addWidget(_lab(tr("削除", "Remove"), role="mfmStaleHead"))
+        sl.addSpacing(6)
         for kind_, tip in (("all", tr("全選択", "Select all")),
                            ("none", tr("全解除", "Clear all")),
                            ("toggle", tr("選択トグル", "Invert selection"))):
@@ -291,50 +387,65 @@ class StalePluginDialog(QDialog):
             b.setToolTip(tip)
             b.setAutoRaise(True)
             b.clicked.connect(lambda _c=False, k=kind_, fp=fpath: self._apply_sel(k, fp))
-            sel.addWidget(b)
-        sel.addStretch(1)
-        v.addLayout(sel)
-        v.addLayout(self._plug_row(
-            self._cell(tr("削除", "Remove"), self._w_sw, header=True),
-            self._cell(tr("プラグイン", "Plug-in"), self._w_plug, header=True),
-            self._cell(tr("登録", "Saved"), self._w_stat, header=True,
-                       tip=tr("プリセットに登録した扱い（未判別＝まだ登録していない）",
-                              "Saved choice for the preset (undecided = not saved yet)"))))
+            sl.addWidget(b)
+        sl.addStretch(1)
+        hl.addWidget(sw)
+        hl.addWidget(_lab(tr("プラグイン", "Plug-in"), self._w_plug, "mfmStaleHead"))
+        hl.addWidget(_lab(tr("登録", "Saved"), self._w_stat, "mfmStaleHead",
+                          tip=tr("プリセットに登録した扱い（未判別＝まだ登録していない）",
+                                 "Saved choice for the preset (undecided = not saved yet)")))
+        hl.addStretch(1)
+        v.addWidget(colh)
         self._groups[fpath] = []
-        for n in names:
+        for i, n in enumerate(names):
             rule = self.rules.get(n.lower())
             cb = QCheckBox()
-            cb.setFixedWidth(self._w_sw)
             cb.setChecked(bool(rule and rule.get("remove")))      # 未登録は OFF
-            name = _NameLabel(n, cb)
-            name.setFixedWidth(self._w_plug)
-            st = self._cell(tr("未判別", "Undecided") if rule is None else
-                            tr("削除", "Remove") if rule.get("remove") else tr("残す", "Keep"),
-                            self._w_stat)
-            v.addLayout(self._plug_row(cb, name, st))
+            row = _ClickRow(cb)
+            row.setObjectName("mfmStaleRow")
+            row.setProperty("alt", i % 2 == 1)
+            row.setFixedHeight(self.ROW_H)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(self.INDENT, 0, 8, 0)
+            rl.setSpacing(10)
+            cb.setFixedWidth(self._w_sw)
+            rl.addWidget(cb)
+            rl.addWidget(_lab(n, self._w_plug))
+            if rule is None:
+                st = _lab(tr("未判別", "Undecided"), self._w_stat, "mfmStaleNew")
+            else:
+                st = _lab(tr("削除", "Remove") if rule.get("remove") else tr("残す", "Keep"),
+                          self._w_stat)
+            rl.addWidget(st)
+            rl.addStretch(1)
+            v.addWidget(row)
+            cb.toggled.connect(lambda _on, fp=fpath: self._update_count(fp))
             self.rows.append((n, cb, fpath))
             self._groups[fpath].append(cb)
-        v.addStretch(1)
         return body
 
-    @staticmethod
-    def _plug_row(a, b, c):
-        hl = QHBoxLayout()
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(8)
-        for w in (a, b, c):
-            hl.addWidget(w)
-        hl.addStretch(1)
-        return hl
+    def _update_count(self, fpath):
+        lab = self._counts.get(fpath)
+        cbs = self._groups.get(fpath, [])
+        if lab is not None:
+            lab.setText(tr("削除 %d / %d", "Remove %d / %d")
+                        % (sum(1 for cb in cbs if cb.isChecked()), len(cbs)))
 
-    @staticmethod
-    def _scrolled(body, n):
-        area = _QtW.QScrollArea()
-        area.setWidgetResizable(True)
-        area.setFrameShape(QFrame.NoFrame)
-        area.setWidget(body)
-        area.setMinimumHeight(min(n, 8) * 24 + 56)     # 8 行までは隠れずに見える
-        return area
+    # ── 開閉 ──
+    def set_expanded(self, fpath, on):
+        body, arrow = self._bodies.get(fpath, (None, None))
+        if body is None or arrow is None:
+            return
+        body.setVisible(bool(on))
+        arrow.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+
+    def set_all_expanded(self, on):
+        for p in self.ref_files:
+            self.set_expanded(p, on)
+
+    def is_expanded(self, fpath):
+        body, _a = self._bodies.get(fpath, (None, None))
+        return bool(body is not None and not body.isHidden())
 
     def _apply_sel(self, kind_, fpath):
         cbs = [cb for _n, cb, _p in self.rows] if fpath is None else self._groups.get(fpath, [])
@@ -379,18 +490,19 @@ class StalePluginDialog(QDialog):
 
     # ── 決めた内容 ──
     def plan(self):
-        """[(ファイル, [消すプラグイン名])]。参照先は «参照先も修正» が ON の時だけ。"""
+        """[(ファイル, [消すプラグイン名])]。参照先が先、開くファイルが最後。参照先は «参照先も修正» が ON の時だけ。"""
         out = []
         path = self.info["path"]
-        mine = [n for n, cb, p in self.rows if p == path and cb.isChecked()]
-        if mine:
-            out.append((path, mine))
+        # 参照先を先に、開くファイルを最後に（ユーザー指示 2026-12-02）
         if getattr(self, "has_refs", False) and getattr(self, "refs_cb", None) is not None \
                 and self.refs_cb.isChecked():
             for f in self.ref_files:
                 names = [n for n, cb, p in self.rows if p == f and cb.isChecked()]
                 if names:
                     out.append((f, names))
+        mine = [n for n, cb, p in self.rows if p == path and cb.isChecked()]
+        if mine:
+            out.append((path, mine))
         return out
 
     def _run(self):
@@ -400,3 +512,178 @@ class StalePluginDialog(QDialog):
     def _skip(self):
         self.choice = SKIP
         self.accept()
+
+
+class StaleRegisterDialog(QDialog):
+    """今回の «削除／残す» をプリセットに保存するかの確認（表で見せる）。
+
+    ユーザー指示 2026-12-02: «何を登録しようとしているのか分からない»。文言を
+    «今回の「削除／残す」の判別をプリセット «…» に保存しますか？» にし、
+    プラグインごとに «これまで → 今回» を表で出す。"""
+
+    def __init__(self, preset, rows, parent=None):
+        """rows = [(プラグイン名, これまで(None=未判別/True=削除/False=残す), 今回(bool))]"""
+        super().__init__(parent)
+        self.setWindowTitle(tr("Maya File Manager — 判別の保存", "Maya File Manager — Save choices"))
+        self.setObjectName("mfmStaleRegister")
+        apply_window_buttons(self)
+        self.setStyleSheet(_qss())
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 12)
+        lay.setSpacing(10)
+        self.message = QLabel(tr("今回の「削除／残す」の判別をプリセット «%s» に保存しますか？",
+                                 "Save this time's remove/keep choices to preset \"%s\"?") % preset)
+        self.message.setWordWrap(True)
+        f = self.message.font()
+        f.setBold(True)
+        self.message.setFont(f)
+        lay.addWidget(self.message)
+
+        fm = self.fontMetrics()
+        w_name = min(320, max([_adv(fm, r[0]) for r in rows] + [_adv(fm, tr("プラグイン", "Plug-in"))]) + 20)
+        w_st = max(_adv(fm, t) for t in (tr("これまで", "Before"), tr("未判別", "Undecided"),
+                                         tr("削除", "Remove"), tr("残す", "Keep"))) + 18
+        table = QFrame()
+        table.setObjectName("mfmStaleCard")
+        tl = QVBoxLayout(table)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(0)
+        head, hl = _strip("mfmStaleColHead")
+        hl.addWidget(_lab(tr("プラグイン", "Plug-in"), w_name, "mfmStaleHead"))
+        hl.addWidget(_lab(tr("これまで", "Before"), w_st, "mfmStaleHead"))
+        hl.addWidget(_lab(tr("今回", "Now"), w_st, "mfmStaleHead"))
+        hl.addStretch(1)
+        tl.addWidget(head)
+        inner = QWidget()
+        inner.setObjectName("mfmStaleInner")
+        il = QVBoxLayout(inner)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.setSpacing(0)
+        self.row_texts = []
+        for i, (name, old, new) in enumerate(rows):
+            row = QFrame()
+            row.setObjectName("mfmStaleRow")
+            row.setProperty("alt", i % 2 == 1)
+            row.setFixedHeight(24)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(8, 0, 8, 0)
+            rl.setSpacing(10)
+            rl.addWidget(_lab(name, w_name))
+            old_t = tr("未判別", "Undecided") if old is None else (tr("削除", "Remove") if old else tr("残す", "Keep"))
+            new_t = tr("削除", "Remove") if new else tr("残す", "Keep")
+            rl.addWidget(_lab(old_t, w_st, "mfmStaleNew" if old is None else "mfmStaleDim"))
+            rl.addWidget(_lab(new_t, w_st, "mfmStaleChanged" if old is not None else None))
+            rl.addStretch(1)
+            il.addWidget(row)
+            self.row_texts.append((name, old_t, new_t))
+        il.addStretch(1)
+        area = _QtW.QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setWidget(inner)
+        area.setMinimumHeight(min(len(rows), 12) * 24 + 4)
+        tl.addWidget(area)
+        lay.addWidget(table, 1)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self.save_btn = QPushButton(tr("保存", "Save"))
+        self.save_btn.setDefault(True)
+        self.save_btn.clicked.connect(self.accept)
+        no = QPushButton(tr("保存しない", "Don't save"))
+        no.clicked.connect(self.reject)
+        btns.addWidget(self.save_btn)
+        btns.addWidget(no)
+        lay.addLayout(btns)
+        self.setMinimumWidth(max(420, w_name + 2 * w_st + 80))
+
+
+class StaleProgressDialog(QDialog):
+    """記述を消している間の進み具合（何ファイル中の何ファイル目・そのファイルの進み）。
+
+    ユーザー指示 2026-12-02: «何の反応もない状態で処理するのは最悪。参照先を先に
+    動かし、その進捗は必ず表示し続ける。何ファイル中の何ファイル目かを出す»。
+    終わるまで閉じられない（終わると Maya でシーンを開く）。"""
+
+    def __init__(self, total, kind="open", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Maya File Manager — プラグインの記述を消しています",
+                               "Maya File Manager — Removing plug-in entries"))
+        self.setObjectName("mfmStaleProgress")
+        self.setStyleSheet(_qss())
+        self.setWindowModality(Qt.ApplicationModal)
+        self.setWindowFlags((self.windowFlags() | Qt.CustomizeWindowHint | Qt.WindowTitleHint)
+                            & ~Qt.WindowCloseButtonHint)
+        self._total = max(1, int(total))
+        self._running = True
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(6)
+        self.step = QLabel("")
+        f = self.step.font()
+        f.setBold(True)
+        self.step.setFont(f)
+        lay.addWidget(self.step)
+        self.name = QLabel("")
+        lay.addWidget(self.name)
+        self.path = _lab("", role="mfmStaleDim")
+        self.path.setSizePolicy(_QtW.QSizePolicy.Ignored, _QtW.QSizePolicy.Preferred)
+        lay.addWidget(self.path)
+        self.bar_file = _QtW.QProgressBar()
+        self.bar_file.setRange(0, 100)
+        self.bar_file.setToolTip(tr("このファイルの書き換え", "This file"))
+        lay.addWidget(self.bar_file)
+        self.bar_all = _QtW.QProgressBar()
+        self.bar_all.setRange(0, self._total)
+        self.bar_all.setFormat("%v / %m")
+        self.bar_all.setToolTip(tr("全体（ファイル数）", "Overall (files)"))
+        lay.addWidget(self.bar_all)
+        self.note = _lab(tr("終わると Maya で%sします" % verb_texts(kind)[0],
+                            "%s in Maya when done" % verb_texts(kind)[0]), role="mfmStaleDim")
+        lay.addWidget(self.note)
+        self.setMinimumWidth(520)
+
+    def on_file(self, i, n, fpath, is_top):
+        self.step.setText((tr("開くファイル", "File to open") if is_top else tr("参照先", "Reference"))
+                          + "  %d / %d" % (i, n))
+        self.name.setText(os.path.basename(fpath))
+        self.path.setText(fpath)
+        self.path.setToolTip(fpath)
+        self.bar_file.setValue(0)
+        self.bar_all.setValue(i - 1)
+
+    def on_bytes(self, done, total):
+        self.bar_file.setValue(int(100 * done / total) if total else 100)
+
+    def finish(self):
+        self._running = False
+        self.bar_all.setValue(self._total)
+        self.bar_file.setValue(100)
+
+    def closeEvent(self, ev):
+        if self._running:
+            ev.ignore()          # 途中では閉じない（書き換えの途中のファイルを残さない）
+            return
+        super().closeEvent(ev)
+
+    def keyPressEvent(self, ev):
+        if self._running and ev.key() == Qt.Key_Escape:
+            return
+        super().keyPressEvent(ev)
+
+
+class StalePump(QObject):
+    """別スレッドの進み具合を UI スレッドへ渡す。"""
+    sig = Signal(object)
+
+
+def maya_progress_code(op, n=0, i=0, status=""):
+    """Maya 側の進み具合の窓（1 行の Python）。op = start / step / end。"""
+    if op == "start":
+        return ("import maya.cmds as cmds; cmds.progressWindow(endProgress=True); "
+                "cmds.progressWindow(title=%r, status=%r, min=0, max=%d, progress=0, isInterruptable=False)"
+                % ("Maya File Manager", status, max(1, int(n))))
+    if op == "step":
+        return ("import maya.cmds as cmds; cmds.progressWindow(e=True, progress=%d, status=%r)"
+                % (int(i), status))
+    return "import maya.cmds as cmds; cmds.progressWindow(endProgress=True)"

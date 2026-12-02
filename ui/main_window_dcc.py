@@ -1923,18 +1923,15 @@ class MainWindowDccMixin:
         self._stale_maybe_register(d, preset, rules)
         if d.choice == SKIP:
             return go()
+        self._stale_top = path
         return self._stale_apply(list(d.plan()), go)
 
-    def _ask_register_stale(self, preset, lines):
-        box = QMessageBox(self)
-        box.setWindowTitle(tr("Maya File Manager — プラグインの登録",
-                              "Maya File Manager — Register plug-ins"))
-        box.setText(tr("プリセット «%s» に登録しますか？", "Register to preset \"%s\"?") % preset)
-        box.setInformativeText("\n".join(lines))
-        yes = box.addButton(tr("登録", "Register"), QMessageBox.AcceptRole)
-        box.addButton(tr("登録しない", "Don't register"), QMessageBox.RejectRole)
-        box.exec()
-        return box.clickedButton() is yes
+    def _ask_register_stale(self, preset, rows):
+        """rows = [(名前, これまで(None/True/False), 今回(bool))]。保存するなら True。"""
+        from ui.stale_plugin_dialog import StaleRegisterDialog
+        d = StaleRegisterDialog(preset, rows, parent=self)
+        # モーダルのまま: 答え（保存するか）が決まってから書き換えに進む
+        return d.exec() == QDialog.Accepted
 
     def _stale_preset_name(self):
         """操作したエリアのプリセット名（無ければ最後に使ったプリセット）。"""
@@ -1954,61 +1951,135 @@ class MainWindowDccMixin:
         new, changed = dlg.registration()
         if not (new or changed) or not hasattr(self._sm, "save_stale_rules"):
             return
-        def _fmt(d):
-            return ", ".join("%s=%s" % (n, tr("削除", "remove") if v else tr("残す", "keep"))
-                             for n, v in d.items())
-        lines = []
-        if new:
-            lines.append(tr("未判別を登録: %s", "Register: %s") % _fmt(new))
-        if changed:
-            lines.append(tr("登録を更新: %s", "Update: %s") % _fmt(changed))
-        if not self._ask_register_stale(preset, lines):
+        low = {k.lower(): v for k, v in (rules or {}).items()}
+        rows = [(n, None, bool(v)) for n, v in new.items()]
+        rows += [(n, bool((low.get(n.lower()) or {}).get("remove")), bool(v)) for n, v in changed.items()]
+        if not self._ask_register_stale(preset, rows):
             return
         out = dict(rules or {})
         for n, v in list(new.items()) + list(changed.items()):
             out[n.lower()] = {"name": n, "remove": bool(v)}
         self._sm.save_stale_rules(preset, out)
-        self.statusBar().showMessage(tr("プリセット «%s» に登録しました", "Registered to preset \"%s\"")
-                                     % preset)
+        self.statusBar().showMessage(tr("今回の判別をプリセット «%s» に保存しました",
+                                        "Saved the choices to preset \"%s\"") % preset)
 
     def _stale_apply(self, plan, go, done=None):
-        """plan = [(ファイル, [プラグイン名])] を順に直してから go()。読み取り専用の
-        ファイルは先にチェックアウト等を聞く（断ったファイルは直さずに次へ）。"""
-        from core import stale_plugins as sp
-        done = list(done or [])
-        if not plan:
-            if done:
-                self.statusBar().showMessage(
-                    tr("プラグインの記述を消しました: %s", "Removed plug-in entries: %s")
-                    % ", ".join("%s (%d)" % (Path(p).name, n) for p, n in done))
-            return go()
-        fpath, names = plan[0]
-        rest = plan[1:]
+        """plan = [(ファイル, [プラグイン名])]（参照先が先、開くファイルが最後）を直してから go()。
 
-        def _after(res):
-            if isinstance(res, tuple) and res and res[0] is True:
-                done.append((fpath, res[1]))
-            else:
-                self.statusBar().showMessage(
-                    tr("消せませんでした: %s（%s）", "Could not remove: %s (%s)")
-                    % (Path(fpath).name, res[1] if isinstance(res, tuple) else res))
-            self._stale_apply(rest, go, done)
+        ユーザー指示 2026-12-02: «何の反応もない状態で処理するのは最悪。参照先を先に
+        動かし、その進捗は必ず表示し続ける（何ファイル中の何ファイル目か）。Maya で
+        開くのは確定なので Maya を止めて表示してよい»。
+          1. 読み取り専用のファイルは先にチェックアウト等を聞く（断ったファイルは直さない）
+          2. 書き換えは 1 本のスレッドで順に。Manager に進み具合の窓、Maya にも
+             progressWindow を出し続ける
+          3. 終わったら窓を閉じて go()。失敗したファイルがあれば、開くかを聞く"""
+        self._stale_writable(list(plan), [], go)
 
-        def _do():
-            self.statusBar().showMessage(
-                tr("プラグインの記述を消しています: %s", "Removing plug-in entries: %s")
-                % Path(fpath).name)
-            self._run_bg(lambda: (True, sp.remove_from(fpath, names)), _after)
-
+    def _stale_writable(self, todo, ok, go):
+        if not todo:
+            return self._stale_run_batch(ok, go)
+        (fpath, names), rest = todo[0], todo[1:]
         from core import save_target_guard as _sg
         if _sg.needs_fix(fpath):
             self._ask_readonly_then(
-                fpath, _do,
+                fpath, lambda: self._stale_writable(rest, ok + [(fpath, names)], go),
                 note=tr("プラグインの記述を消すため、このファイルを書き換えます。",
                         "This file is rewritten to remove the plug-in entries."),
-                declined=lambda: self._stale_apply(rest, go, done))
+                declined=lambda: self._stale_writable(rest, ok, go))
             return None
-        return _do()
+        return self._stale_writable(rest, ok + [(fpath, names)], go)
+
+    def _stale_maya_progress(self, op, n=0, i=0, status=""):
+        """Maya 側の進み具合の窓（つながっている時だけ。失敗しても書き換えは続ける）。"""
+        from ui.stale_plugin_dialog import maya_progress_code
+        br = getattr(self, "_bridge", None)
+        if br is None or getattr(self, "_inside_maya", False):
+            return
+        try:
+            br.send_python(maya_progress_code(op, n, i, status), timeout=2.0, tag="stale-progress")
+        except Exception as _e:
+            _swallow(_e, "ui/main_window_dcc.py _stale_maya_progress")
+
+    def _stale_run_batch(self, files, go):
+        if not files:
+            return go()
+        import threading
+        from core import stale_plugins as sp
+        from ui.stale_plugin_dialog import StaleProgressDialog, StalePump
+        top = os.path.normcase(str(getattr(self, "_stale_top", "") or ""))
+        n = len(files)
+        dlg = StaleProgressDialog(n, parent=self)
+        pump = StalePump()
+        self.__dict__.setdefault("_ui_calls", []).append(pump)
+
+        def _on(msg):
+            k = msg[0]
+            if k == "file":
+                dlg.on_file(msg[1], msg[2], msg[3], os.path.normcase(msg[3]) == top)
+            elif k == "bytes":
+                dlg.on_bytes(msg[1], msg[2])
+            elif k == "done":
+                dlg.finish()
+                dlg.close()
+                try:
+                    self._ui_calls.remove(pump)
+                except (ValueError, AttributeError):
+                    pass
+                self._stale_batch_done(msg[1], go)
+        pump.sig.connect(_on)
+        dlg.show()
+        dlg.raise_()
+
+        def _work():
+            out = []
+            try:
+                self._stale_maya_progress("start", n, 0, tr("プラグインの記述を消しています…",
+                                                            "Removing plug-in entries…"))
+                for i, (fpath, names) in enumerate(files, 1):
+                    pump.sig.emit(("file", i, n, fpath))
+                    label = (tr("開くファイル", "File to open") if os.path.normcase(fpath) == top
+                             else tr("参照先", "Reference"))
+                    self._stale_maya_progress("step", n, i - 1, "%s %d / %d: %s"
+                                              % (label, i, n, os.path.basename(fpath)))
+                    last = [-1]
+
+                    def _prog(done_b, total_b, _l=last):
+                        pct = int(100 * done_b / total_b) if total_b else 100
+                        if pct != _l[0]:
+                            _l[0] = pct
+                            pump.sig.emit(("bytes", done_b, total_b))
+                    try:
+                        c = sp.remove_from(fpath, names, progress=_prog)
+                        out.append((fpath, c, None))
+                    except Exception as e:
+                        out.append((fpath, 0, str(e)))
+            finally:
+                self._stale_maya_progress("end")
+                pump.sig.emit(("done", out))
+        threading.Thread(target=_work, daemon=True, name="mfm-stale-rewrite").start()
+        return None
+
+    def _stale_batch_done(self, results, go):
+        bad = [(p, err) for p, _c, err in results if err]
+        okc = [(p, c) for p, c, err in results if not err]
+        if okc:
+            self.statusBar().showMessage(
+                tr("プラグインの記述を消しました: %s", "Removed plug-in entries: %s")
+                % ", ".join("%s (%d)" % (Path(p).name, c) for p, c in okc))
+        if bad:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle(tr("Maya File Manager — 消せなかったファイル",
+                                  "Maya File Manager — Files not changed"))
+            box.setText(tr("次のファイルは書き換えられませんでした。このまま開きますか？",
+                           "These files could not be rewritten. Open anyway?"))
+            box.setInformativeText("\n".join("%s\n  %s" % (p, e) for p, e in bad))
+            yes = box.addButton(tr("開く", "Open"), QMessageBox.AcceptRole)
+            box.addButton(tr("開かない", "Don't open"), QMessageBox.RejectRole)
+            box.exec()      # モーダルのまま: 開くかどうかの答えを待つ
+            if box.clickedButton() is not yes:
+                return None
+        return go()
 
     def _maya_send_or_prompt(self, code: str, label: str, log=None) -> bool:
         """起動済みMaya（commandPort）へPythonコードを送る。未接続なら

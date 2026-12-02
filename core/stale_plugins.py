@@ -204,7 +204,23 @@ def sources(refs, names, avail=None, budget_sec=1.5, depth=2):
     return found, done
 
 
-def remove_requires(path, plugin_names):
+def _pour(src, dst, start, total, progress):
+    """src の start から最後までを dst へ流し込む。progress(済んだバイト, 全体) を時々呼ぶ。"""
+    src.seek(start)
+    done = start
+    if progress:
+        progress(done, total)
+    while True:
+        chunk = src.read(8 * 1024 * 1024)
+        if not chunk:
+            break
+        dst.write(chunk)
+        done += len(chunk)
+        if progress:
+            progress(done, total)
+
+
+def remove_requires(path, plugin_names, progress=None):
     """path（.ma）から、plugin_names の requires の文を消す。消した数を返す。
 
     先頭だけを書き換えて、残りはそのまま流し込む（数百 MB でも原文を変えない）。
@@ -222,16 +238,12 @@ def remove_requires(path, plugin_names):
     head_bytes = sum(len(ln.encode("utf-8", "surrogateescape")) for ln in lines)
     tmp = path + ".mfmtmp"
     try:
+        total = os.path.getsize(path)
         with open(path, "rb") as src, open(tmp, "wb") as dst:
-            src.seek(head_bytes)
             for i, ln in enumerate(lines):
                 if i not in drop:
                     dst.write(ln.encode("utf-8", "surrogateescape"))
-            while True:
-                chunk = src.read(8 * 1024 * 1024)
-                if not chunk:
-                    break
-                dst.write(chunk)
+            _pour(src, dst, head_bytes, total, progress)
         try:
             st = os.stat(path)
             os.chmod(tmp, st.st_mode)
@@ -309,7 +321,7 @@ def requires_of_mb(path):
     return [(n, s, s) for n, s, _l in mb_plugs(path)[0] if n.lower() not in BUILTIN]
 
 
-def remove_requires_mb(path, plugin_names):
+def remove_requires_mb(path, plugin_names, progress=None):
     """.mb の HEAD から、plugin_names の PLUG を消す。消した数を返す。
     消した分だけ HEAD と全体の大きさを書き直し、残りはそのまま流し込む。"""
     want = {n.lower() for n in plugin_names}
@@ -329,14 +341,10 @@ def remove_requires_mb(path, plugin_names):
     head[head_off + szoff:head_off + szoff + len(wsize(0))] = wsize(rsize(buf, head_off) - removed)
     tmp = path + ".mfmtmp"
     try:
+        total = os.path.getsize(path)
         with open(path, "rb") as src, open(tmp, "wb") as dst:
             dst.write(bytes(head))
-            src.seek(head_end)
-            while True:
-                chunk = src.read(8 * 1024 * 1024)
-                if not chunk:
-                    break
-                dst.write(chunk)
+            _pour(src, dst, head_end, total, progress)
         try:
             os.chmod(tmp, os.stat(path).st_mode)
         except OSError:
@@ -351,13 +359,14 @@ def remove_requires_mb(path, plugin_names):
     return len(cut)
 
 
-def remove_from(path, plugin_names):
-    """.ma / .mb のどちらでも、プラグインの記述を消す。消した数を返す。"""
+def remove_from(path, plugin_names, progress=None):
+    """.ma / .mb のどちらでも、プラグインの記述を消す。消した数を返す。
+    progress(済んだバイト, 全体) — 大きなファイルの書き換えの進み具合（任意）。"""
     low = path.lower()
     if low.endswith(".ma"):
-        return remove_requires(path, plugin_names)
+        return remove_requires(path, plugin_names, progress)
     if low.endswith(".mb"):
-        return remove_requires_mb(path, plugin_names)
+        return remove_requires_mb(path, plugin_names, progress)
     return 0
 
 

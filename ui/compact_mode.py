@@ -39,8 +39,10 @@ from core.diag import diag_off as _diag_off  # r146 切り分け用（MFM_DIAG=n
 
 from core.compat import (
     Qt, QObject, QTimer, QWidget, QHBoxLayout, QToolButton, QSize, QRect,
-    QPoint, QApplication, QPainter, QColor, QCursor,
+    QPoint, QApplication, QPainter, QColor, QCursor, QDialog,
 )
+from core.compat import QtCore as _QtCore
+QEvent = _QtCore.QEvent
 import os
 from core.i18n import tr
 
@@ -428,6 +430,26 @@ class _Puck(QWidget):
         lay.activate()
 
 
+class _DialogCentrer(QObject):
+    """本体を親に持つダイアログが表示される瞬間に、畳み中なら置き場所を直す。"""
+
+    def __init__(self, ctl):
+        super().__init__(ctl)
+        self._ctl = ctl
+
+    def eventFilter(self, obj, ev):
+        try:
+            if ev.type() == QEvent.Show and isinstance(obj, QDialog) and obj.isWindow() \
+                    and self._ctl.wants_recentre():
+                p = obj.parentWidget()
+                top = p.window() if p is not None else None
+                if top is self._ctl.window_widget():
+                    self._ctl.centre_dialog(obj)
+        except Exception as _e:
+            _swallow(_e, "ui/compact_mode.py _DialogCentrer")
+        return False
+
+
 class CompactController(QObject):
     """コンパクトモードの入り切りと、展開／再コンパクトの判定。"""
 
@@ -465,10 +487,58 @@ class CompactController(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(self.POLL_MS)
         self._timer.timeout.connect(self._tick)
+        try:
+            self._centerer = _DialogCentrer(self)
+            QApplication.instance().installEventFilter(self._centerer)
+        except Exception as _e:
+            _swallow(_e, "ui/compact_mode.py install centrer")
 
     # ── 状態 ─────────────────────────────────────────────────────
     def window_widget(self):
         return self._win
+
+    # ── ダイアログの置き場所（ユーザー指示 2026-12-02）──────────────────
+    # «ダイアログが毎回コンパクトだと画面左上に出るのも意味がわかりません。
+    #   コンパクトが展開されている場合の中央に表示すべきです。»
+    # 畳んでいる間、本体は画面の外へ退けてある。Qt はダイアログを «親の中央» に
+    # 置こうとして画面外になり、画面の左上へ押し戻していた。畳んでいる間に出た
+    # ダイアログは、«今開いたら本体が来る場所» の中央へ置く。
+    def expanded_rect(self):
+        """開いたら本体が来る矩形（論理座標）。分からなければ None。"""
+        w = self._win
+        rect, anchor, puck = self._win_rect, self._puck_anchor, self._puck
+        try:
+            if rect is not None and anchor is not None and puck is not None:
+                d = puck.pos() - anchor
+                return QRect(QPoint(rect.left() + d.x(), rect.top() + d.y()), rect.size())
+            if puck is not None:
+                return QRect(self._clamp(self._window_pos_for_puck(), w.frameGeometry().size()),
+                             w.frameGeometry().size())
+        except Exception as _e:
+            _swallow(_e, "ui/compact_mode.py expanded_rect")
+        return None
+
+    def wants_recentre(self) -> bool:
+        return bool(self._active and not self._expanded)
+
+    def centre_dialog(self, dlg):
+        """畳んでいる間に出たダイアログを、開いた時の本体の中央へ（画面からはみ出さない）。"""
+        if not self.wants_recentre():
+            return False
+        r = self.expanded_rect()
+        if r is None:
+            return False
+        fg = dlg.frameGeometry()
+        tl = r.center() - QPoint(fg.width() // 2, fg.height() // 2)
+        try:
+            scr = QApplication.screenAt(r.center()) or QApplication.primaryScreen()
+            av = scr.availableGeometry()
+            tl.setX(max(av.left(), min(tl.x(), av.right() - fg.width() + 1)))
+            tl.setY(max(av.top(), min(tl.y(), av.bottom() - fg.height() + 1)))
+        except Exception as _e:
+            _swallow(_e, "ui/compact_mode.py centre_dialog(screen)")
+        dlg.move(tl)
+        return True
 
     def is_active(self) -> bool:
         return self._active
