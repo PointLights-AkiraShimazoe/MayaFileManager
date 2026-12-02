@@ -18,7 +18,7 @@ from core.i18n import tr
 from ui.dialog_util import apply_window_buttons
 from core.compat import (
     Qt, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
-    QWidget, QToolButton,
+    QWidget, QToolButton, QFrame,
 )
 from core.compat import QtWidgets as _QtW
 
@@ -66,13 +66,15 @@ def _sel_icon(kind, size=18):
 
 
 class StalePluginDialog(QDialog):
-    """«このファイル» と «参照先»（ファイルごと）に分けて、プラグインを並べる。
+    """開くファイルの一覧と、参照先の一覧（別の枠・ファイルごと）。
 
-    ユーザー指示 2026-12-02:
-      一覧をそのファイル自体・参照先というカテゴリに分け、参照先はリファレンスごとに
-      サブカテゴリにする。選択ボタンは各ファイルごとにも付ける。既定の ON/OFF は全部に
-      出るが、参照先のカテゴリは «参照先も修正» が OFF ならスイッチに関係なく扱わない。
-      参照先の見出しは «ファイル名・namespace・フルパス» の順。"""
+    ユーザー指示 2026-12-02（実機の確認から）:
+      * 選択のボタンは各スイッチの直上に置く
+      * «このファイル» の言葉は不要（一番上にファイル名があれば分かる）
+      * 参照先は枠を分け、«参照先も修正» はその枠の直上。OFF なら参照先の一覧は操作不能
+      * 参照先の見出しは «ファイル名・namespace・フルパス»
+      * 全選択などで窓が勝手に広がらないこと（下に出していた «書き換えるファイル» の行が
+        伸びて広げていた。役目が分からないとの指摘もあり、行ごと無くした）"""
 
     def __init__(self, info, kind="open", parent=None, rules=None, preset=""):
         super().__init__(parent)
@@ -86,13 +88,13 @@ class StalePluginDialog(QDialog):
         apply_window_buttons(self)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(6)
+        lay.setSpacing(8)
 
         path = info["path"]
         top = list(info.get("top") or [])
         refs = dict(info.get("refs") or {})
         ns = dict(info.get("ref_ns") or {})
-        per_ref = {}                         # 参照先のファイル → [プラグイン名]
+        per_ref = {}
         for n, ps in refs.items():
             for p in ps:
                 per_ref.setdefault(p, [])
@@ -102,78 +104,55 @@ class StalePluginDialog(QDialog):
         self.rows = []                       # [(名前, QCheckBox, ファイル)]
         self._groups = {}                    # ファイル → [QCheckBox]
 
-        # 全体の選択ボタン（アイコン・一覧の上）
-        top_row = QHBoxLayout()
-        title = QLabel(os.path.basename(path))
-        f = title.font()
-        f.setBold(True)
-        title.setFont(f)
-        title.setToolTip(tr("この PC に無いプラグインの読み込みの記述です。\n"
-                            "残したまま開くと Maya が «Plug-in … was not found» を出します。",
-                            "Entries asking for plug-ins this PC does not have.\n"
-                            "Maya reports \"Plug-in … was not found\" if they stay."))
-        top_row.addWidget(title)
-        top_row.addStretch(1)
-        top_row.addLayout(self._sel_buttons(None))
-        lay.addLayout(top_row)
+        # ── 開くファイル ──
+        mine = QFrame()
+        mine.setObjectName("mfmStaleMine")
+        mine.setFrameShape(QFrame.StyledPanel)
+        ml = QVBoxLayout(mine)
+        ml.setContentsMargins(8, 6, 8, 6)
+        ml.addLayout(self._file_head(os.path.basename(path), None, path))
+        ml.addWidget(self._group_body(path, top))
+        lay.addWidget(mine, 1 if not self.ref_files else 2)
 
-        self.tree = tree = _QtW.QTreeWidget()
-        tree.setObjectName("mfmStaleTree")
-        tree.setColumnCount(3)
-        tree.setHeaderLabels([tr("削除", "Remove"), tr("プラグイン", "Plug-in"),
-                              tr("登録", "Saved")])
-        tree.headerItem().setToolTip(0, tr("ON の記述をファイルから消します",
-                                           "ON entries are removed from the file"))
-        tree.headerItem().setToolTip(2, tr("プリセットに登録した扱い（未判別＝まだ登録していない）",
-                                           "Saved choice for the preset (undecided = not saved yet)"))
-        tree.setRootIsDecorated(True)
-        tree.setSelectionMode(_QtW.QAbstractItemView.NoSelection)
-        tree.setUniformRowHeights(True)
-
-        # このファイル
-        g_top = self._group_item(tree, None, tr("このファイル", "This file"),
-                                 os.path.basename(path), "", path, path)
-        for n in top:
-            self._plugin_row(g_top, n, path)
-        # 参照先（ファイルごと）
-        self._ref_root = None
-        if self.ref_files:
-            self._ref_root = _QtW.QTreeWidgetItem(tree)
-            self._ref_root.setFirstColumnSpanned(True)
-            self._ref_root.setText(0, tr("参照先", "References"))
-            rf = self._ref_root.font(0)
-            rf.setBold(True)
-            self._ref_root.setFont(0, rf)
-            self._ref_root.setToolTip(0, tr("«参照先も修正» が OFF の間は、ここのスイッチは使いません",
-                                            "Ignored while \"Also fix references\" is off"))
-            for p in self.ref_files:
-                g = self._group_item(tree, self._ref_root, None, os.path.basename(p),
-                                     ", ".join(ns.get(p) or []), p, p)
-                for n in per_ref[p]:
-                    self._plugin_row(g, n, p)
-        tree.expandAll()
-        # 参照先のプラグインは 3 段目なので、字下げの分だけ 1 列目を広げる
-        # （狭いとスイッチが隠れる）
-        tree.setColumnWidth(0, tree.indentation() * 3 + 30)
-        tree.resizeColumnToContents(2)
-        tree.setColumnWidth(1, max(220, tree.columnWidth(1)))
-        tree.setMinimumSize(640, min(460, 60 + 26 * (len(self.rows) + len(self.ref_files) + 2)))
-        lay.addWidget(tree, 1)
-
+        # ── 参照先（別の枠。直上に «参照先も修正»）──
         self.has_refs = bool(self.ref_files)
         self.refs_cb = QCheckBox(tr("参照先も修正", "Also fix references"))
-        self.refs_cb.setVisible(self.has_refs)
-        self.refs_cb.setToolTip(tr("ON の間だけ、«参照先» のスイッチが ON の記述を参照先のファイルからも消します",
-                                   "Only while on, ON entries under References are removed from those files"))
-        lay.addWidget(self.refs_cb)
-        self.plan_label = QLabel()
-        self.plan_label.setObjectName("mfmStalePlan")
-        self.plan_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        lay.addWidget(self.plan_label)
-        for _n, cb, _p in self.rows:
-            cb.toggled.connect(lambda *_a: self._update_plan_label())
-        self.refs_cb.toggled.connect(lambda *_a: self._update_plan_label())
-        self._update_plan_label()
+        self.refs_cb.setToolTip(tr("ON の間だけ、下の参照先の一覧を操作でき、ON の記述を参照先のファイルからも消します",
+                                   "Only while on, the reference list below is active and its ON entries are removed"))
+        self.refs_frame = QFrame()
+        self.refs_frame.setObjectName("mfmStaleRefs")
+        self.refs_frame.setFrameShape(QFrame.StyledPanel)
+        if self.has_refs:
+            lay.addWidget(self.refs_cb)
+            rl = QVBoxLayout(self.refs_frame)
+            rl.setContentsMargins(8, 6, 8, 6)
+            inner = QWidget()
+            il = QVBoxLayout(inner)
+            il.setContentsMargins(0, 0, 0, 0)
+            il.setSpacing(10)
+            for p in self.ref_files:
+                sub = QFrame()
+                sub.setObjectName("mfmStaleRefFile")
+                sl = QVBoxLayout(sub)
+                sl.setContentsMargins(0, 0, 0, 0)
+                sl.setSpacing(2)
+                sl.addLayout(self._file_head(os.path.basename(p), ", ".join(ns.get(p) or []) or "-", p))
+                sl.addWidget(self._group_body(p, per_ref[p], scroll=False))
+                il.addWidget(sub)
+            il.addStretch(1)
+            area = _QtW.QScrollArea()
+            area.setWidgetResizable(True)
+            area.setFrameShape(QFrame.NoFrame)
+            area.setWidget(inner)
+            area.setMinimumHeight(180)
+            rl.addWidget(area)
+            lay.addWidget(self.refs_frame, 3)
+            self.refs_cb.toggled.connect(self.refs_frame.setEnabled)
+            self.refs_frame.setEnabled(False)          # 既定は OFF（操作不能）
+        else:
+            self.refs_cb.setVisible(False)
+            self.refs_frame.setVisible(False)
+
         if not info.get("complete", True):
             more = QLabel(tr("参照先の一部は未確認", "Some references not checked"))
             more.setEnabled(False)
@@ -196,88 +175,86 @@ class StalePluginDialog(QDialog):
         for b in (self.run_btn, self.skip_btn, cancel):
             btns.addWidget(b)
         lay.addLayout(btns)
+        self.setMinimumWidth(620)
+        self.resize(720, 600 if self.has_refs else 400)
 
     # ── 部品 ──
-    def _sel_buttons(self, fpath):
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(0)
-        for kind_, tip in (("all", tr("全選択", "Select all")),
-                           ("none", tr("全解除", "Clear all")),
-                           ("toggle", tr("選択トグル", "Invert selection"))):
-            b = QToolButton()
-            b.setIcon(_sel_icon(kind_, 16))
-            b.setToolTip(tip if fpath is None else
-                         tip + "  (" + os.path.basename(fpath) + ")")
-            b.setAutoRaise(True)
-            b.clicked.connect(lambda _c=False, k=kind_, fp=fpath: self._apply_sel(k, fp))
-            row.addWidget(b)
-        return row
-
-    def _group_item(self, tree, parent, label, fname, nspace, fpath, key):
-        it = _QtW.QTreeWidgetItem(parent if parent is not None else tree)
-        it.setFirstColumnSpanned(True)
-        w = QWidget()
-        hl = QHBoxLayout(w)
-        hl.setContentsMargins(2, 0, 2, 0)
+    def _file_head(self, fname, nspace, fpath):
+        """見出し: ファイル名（太字）・namespace（参照先だけ）・フルパス（薄く）。"""
+        hl = QHBoxLayout()
+        hl.setContentsMargins(0, 0, 0, 2)
         hl.setSpacing(10)
-        if label:
-            lb = QLabel(label)
-            fb = lb.font()
-            fb.setBold(True)
-            lb.setFont(fb)
-            hl.addWidget(lb)
         name = QLabel(fname)
         fn = name.font()
         fn.setBold(True)
         name.setFont(fn)
         hl.addWidget(name)
-        if parent is not None:                       # 参照先: ファイル名・namespace・フルパス
-            nsl = QLabel(nspace or "-")
-            nsl.setToolTip(tr("namespace", "namespace"))
+        if nspace is not None:
+            nsl = QLabel(nspace)
+            nsl.setToolTip("namespace")
             hl.addWidget(nsl)
         full = QLabel(fpath)
-        full.setEnabled(False)                       # 補助の文字（薄く）
-        full.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        full.setEnabled(False)
         full.setToolTip(fpath)
-        # 長いパスでも右端の選択ボタンを押し出さない（はみ出す分は欄の中で切れる）
+        full.setTextInteractionFlags(Qt.TextSelectableByMouse)
         full.setSizePolicy(_QtW.QSizePolicy.Ignored, _QtW.QSizePolicy.Preferred)
         full.setMinimumWidth(40)
         hl.addWidget(full, 1)
-        hl.addLayout(self._sel_buttons(key))
-        tree.setItemWidget(it, 0, w)
-        self._groups[key] = []
-        return it
+        return hl
 
-    def _plugin_row(self, group, name, fpath):
-        it = _QtW.QTreeWidgetItem(group)
-        rule = self.rules.get(name.lower())
-        cb = QCheckBox()
-        cb.setChecked(bool(rule and rule.get("remove")))      # 未登録は OFF
-        self.tree.setItemWidget(it, 0, cb)
-        it.setText(1, name)
-        it.setText(2, tr("未判別", "Undecided") if rule is None else
-                   tr("削除", "Remove") if rule.get("remove") else tr("残す", "Keep"))
-        it.setToolTip(1, fpath)
-        self.rows.append((name, cb, fpath))
-        self._groups[fpath].append(cb)
-        return cb
+    def _group_body(self, fpath, names, scroll=True):
+        """選択ボタン（スイッチの直上）＋ 行（スイッチ・プラグイン・登録）。"""
+        body = QWidget()
+        g = _QtW.QGridLayout(body)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setHorizontalSpacing(12)
+        g.setVerticalSpacing(2)
+        sel = QHBoxLayout()
+        sel.setContentsMargins(0, 0, 0, 0)
+        sel.setSpacing(0)
+        for kind_, tip in (("all", tr("全選択", "Select all")),
+                           ("none", tr("全解除", "Clear all")),
+                           ("toggle", tr("選択トグル", "Invert selection"))):
+            b = QToolButton()
+            b.setIcon(_sel_icon(kind_, 16))
+            b.setToolTip(tip)
+            b.setAutoRaise(True)
+            b.clicked.connect(lambda _c=False, k=kind_, fp=fpath: self._apply_sel(k, fp))
+            sel.addWidget(b)
+        sel.addStretch(1)
+        g.addLayout(sel, 0, 0, 1, 2)
+        hdr = QLabel(tr("登録", "Saved"))
+        hdr.setEnabled(False)
+        hdr.setToolTip(tr("プリセットに登録した扱い（未判別＝まだ登録していない）",
+                          "Saved choice for the preset (undecided = not saved yet)"))
+        g.addWidget(hdr, 0, 2)
+        self._groups[fpath] = []
+        for r, n in enumerate(names, start=1):
+            rule = self.rules.get(n.lower())
+            cb = QCheckBox(n)
+            cb.setChecked(bool(rule and rule.get("remove")))      # 未登録は OFF
+            g.addWidget(cb, r, 0, 1, 2)
+            st = QLabel(tr("未判別", "Undecided") if rule is None else
+                        tr("削除", "Remove") if rule.get("remove") else tr("残す", "Keep"))
+            g.addWidget(st, r, 2)
+            self.rows.append((n, cb, fpath))
+            self._groups[fpath].append(cb)
+        g.setColumnStretch(1, 1)
+        if not scroll:
+            return body
+        area = _QtW.QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setWidget(body)
+        # 8 行までは隠れずに見える高さ（それ以上はこの枠の中でスクロール）
+        area.setMinimumHeight(min(len(names), 8) * 26 + 34)
+        return area
 
     def _apply_sel(self, kind_, fpath):
         cbs = [cb for _n, cb, _p in self.rows] if fpath is None else self._groups.get(fpath, [])
         for cb in cbs:
             cb.setChecked(True if kind_ == "all" else False if kind_ == "none"
                           else not cb.isChecked())
-
-    def _update_plan_label(self):
-        plan = self.plan()
-        if not plan:
-            self.plan_label.setText(tr("書き換えるファイル: なし", "Files to rewrite: none"))
-            return
-        lines = [tr("書き換えるファイル:", "Files to rewrite:")]
-        for p, names in plan:
-            lines.append("  %s  （%s）" % (p, ", ".join(names)))
-        self.plan_label.setText("\n".join(lines))
 
     # ── 選択 ──
     def select_all(self):

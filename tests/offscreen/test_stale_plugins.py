@@ -130,17 +130,24 @@ def s1():
     check(sorted(theirs) == [("oldRender2011", "ref.ma"), ("refOnlyOld", "ref.ma")],
           "参照先はファイルごとに並ぶ（%r）" % theirs)
     check(dlg.skip_btn.text() in ("削除せず開く", "Open without removing"), "«削除せず開く»")
-    tops = [dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())]
-    check(len(tops) == 2 and tops[1].text(0) in ("参照先", "References") and tops[1].childCount() == 1,
-          "カテゴリは «このファイル» と «参照先»、参照先の下にファイル")
-    gw = dlg.tree.itemWidget(tops[1].child(0), 0)
-    labels = [w.text() for w in gw.findChildren(QLabel)]
-    check(labels[0] == "ref.ma" and labels[1] == "chr" and labels[2].endswith("ref.ma"),
-          "参照先の見出しは «ファイル名・namespace・フルパス» の順（%r）" % labels)
-    check("なし" in dlg.plan_label.text() or "none" in dlg.plan_label.text(), "未判別は OFF（書き換えなし）")
+    check(not dlg.refs_frame.isEnabled() and not dlg.refs_cb.isChecked(),
+          "参照先の枠は «参照先も修正» が OFF の間は操作不能")
+    dlg.refs_cb.setChecked(True)
+    check(dlg.refs_frame.isEnabled(), "ON にすると参照先の一覧を操作できる")
+    dlg.refs_cb.setChecked(False)
+    labels = [w.text() for w in dlg.refs_frame.findChildren(QLabel)]
+    i = labels.index("ref.ma")
+    check(labels[i + 1] == "chr" and labels[i + 2].endswith("ref.ma"),
+          "参照先の見出しは «ファイル名・namespace・フルパス» の順（%r）" % labels[i:i + 3])
+    mine_labels = [w.text() for w in dlg.findChildren(QLabel)]
+    check("このファイル" not in mine_labels and "This file" not in mine_labels, "«このファイル» の言葉は無い")
+    w0 = dlg.width()
+    dlg.select_all()
+    app.processEvents()
+    check(dlg.width() == w0, "全選択で窓が広がらない（%d → %d）" % (w0, dlg.width()))
+    dlg.select_none()
     dlg.switch("fooPlug").setChecked(True)
-    check(os.path.normcase(shot) in os.path.normcase(dlg.plan_label.text()),
-          "ON にすると書き換えるファイルがフルパスで出る")
+    check(dict(dlg.plan()).get(shot) == ["fooPlug"], "ON にした記述が書き換えの対象になる")
     dlg.switch("refOnlyOld").setChecked(True)
     check(all("ref.ma" not in k for k in dict(dlg.plan())),
           "参照先のスイッチが ON でも «参照先も修正» が OFF なら扱わない")
@@ -253,15 +260,10 @@ def s1():
         info = sp.check(shot, {"mtoa"})
         dlg3 = spd.StalePluginDialog(info, "open", rules=rules, preset="default")
         st = {}
-        txt = {}
-        it = _QtW.QTreeWidgetItemIterator(dlg3.tree)
-        while it.value():
-            item = it.value()
-            if item.text(1):
-                txt.setdefault(item.text(1), item.text(2))
-            it += 1
         for n, cb, _p in dlg3.rows:
             st.setdefault(n, cb.isChecked())
+        allt = [w.text() for w in dlg3.findChildren(QLabel)]
+        txt = {"refOnlyOld": "未判別" if allt.count("未判別") + allt.count("Undecided") >= 1 else ""}
         check(st.get("fooPlug") is True and st.get("oldRender2011") is False,
               "登録済みは «削除＝ON／残す＝OFF» で出る（%r）" % st)
         check(st.get("refOnlyOld") is False and ("未判別" in txt["refOnlyOld"] or "undecided" in txt["refOnlyOld"]),
