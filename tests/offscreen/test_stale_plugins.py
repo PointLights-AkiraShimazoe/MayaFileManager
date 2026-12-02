@@ -145,6 +145,9 @@ def s1():
     from ui.main_window import MainWindow
     w = MainWindow(settings_manager=sm)
     quick = []
+    # 実機の Maya（20261 等）には絶対に聞かない。«聞けなかった» を差し替えで作る
+    # （以前は環境任せで、開いている Maya に聞いて一覧の窓を出していた）。
+    w._maya_avail_plugins = lambda *a, **k: None
     w._stale_gate(shot, "open", lambda: quick.append("go"))
     for _i in range(160):
         QTest.qWait(25)
