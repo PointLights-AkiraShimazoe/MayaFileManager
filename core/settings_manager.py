@@ -506,6 +506,30 @@ class SettingsManager:
             self._global_state["auto_naming_by_preset"] = per
             self.save()
 
+    # ── 無いプラグインの記述をどうするか（プリセット毎、r158）────────────────
+    # {プリセット名: {プラグイン名の小文字: {"name": 表示名, "remove": bool}}}
+    STALE_KEY = "stale_plugins_by_preset"
+
+    def get_stale_rules(self, preset: str) -> Dict[str, Any]:
+        per = self._global_state.get(self.STALE_KEY, {}) or {}
+        return dict(per.get(preset or "default", {}) or {})
+
+    def save_stale_rules(self, preset: str, rules: Dict[str, Any]):
+        per = dict(self._global_state.get(self.STALE_KEY, {}) or {})
+        if rules:
+            per[preset or "default"] = dict(rules)
+        else:
+            per.pop(preset or "default", None)
+        self._global_state[self.STALE_KEY] = per
+        self.save()
+
+    def rename_stale_preset(self, old_name: str, new_name: str):
+        per = dict(self._global_state.get(self.STALE_KEY, {}) or {})
+        if old_name in per and old_name != new_name:
+            per[new_name] = per.pop(old_name)
+            self._global_state[self.STALE_KEY] = per
+            self.save()
+
     def rename_auto_naming_preset(self, old_name: str, new_name: str):
         per = dict(self._global_state.get("auto_naming_by_preset", {}))
         if old_name in per and old_name != new_name:

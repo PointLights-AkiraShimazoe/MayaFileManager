@@ -29,6 +29,10 @@ from ui.main_window import MainWindow
 
 fails = []
 PORT_A, PORT_B, PORT_BL = 20261, 20262, 20271
+# r158: 開く前の «無いプラグイン» の点検は Maya に一覧を聞くので、送信の数え方に
+# 混ざる。このテストは送り先ごとの «実行中» の印だけを見るので点検を切る
+# （点検そのものは test_stale_plugins が見る）。
+sm.set("stale_plugin_check", False, save=False)
 
 
 def check(cond, msg):

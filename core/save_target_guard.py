@@ -218,6 +218,32 @@ def p4_run(base, args, path, timeout=8):
     return text
 
 
+def find_p4_exe():
+    """この PC の p4（Perforce のコマンド）を探す（r157、ユーザー報告 2026-12-02）。
+
+    Maya 側の見張りは、Manager から接続の表（_mfm_p4）を受け取って p4 を使う。
+    ところが Maya が読み込み中で Manager への応答が空だった時に表が渡らず、
+    «Perforce が無い» 扱いになって «読み取り専用を解除して保存» だけが出た
+    （チェックアウトせずに解除できてしまう）。表が無くても、この PC に p4 が
+    あれば p4 の既定の接続（P4V や p4 set の設定）で状態を調べられるようにする。"""
+    import os, shutil
+    for n in ("p4", "p4.exe"):
+        try:
+            hit = shutil.which(n)
+        except Exception:
+            hit = None
+        if hit:
+            return hit
+    if os.name == "nt":
+        for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+            base = os.environ.get(env)
+            if base:
+                c = os.path.join(base, "Perforce", "p4.exe")
+                if os.path.isfile(c):
+                    return c
+    return None
+
+
 def map_to_root(path, root):
     """path（ジャンクション・シンボリックリンクの先の実体パスでもよい）を、root の下の
     表記に直す。実体どうしで比べて root の下でなければ ""。ドライブ直下のルート（S:\\）も扱う。"""
@@ -235,7 +261,7 @@ def map_to_root(path, root):
         pass
     return ""
 '''
-exec(HELPERS_SRC)          # parse_fstat / choice_keys / disabled_keys / status_lines / fstat_state / p4_run / map_to_root を定義する
+exec(HELPERS_SRC)          # parse_fstat / choice_keys / disabled_keys / status_lines / fstat_state / p4_run / find_p4_exe / map_to_root を定義する
 
 
 def p4_fstat_cmd(provider, path: str):

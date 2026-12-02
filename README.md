@@ -157,6 +157,24 @@ Plug-in Manager → MayaFileManager/main.py を登録
 
 ---
 
+## 不具合の報告
+
+ヘルプ › **ログを書き出して報告...** から、直近 3 日分のログを 1 つの zip にまとめて報告できます。
+
+1. 報告先を選びます。
+   - **GitHub**: [Issues](https://github.com/PointLights-AkiraShimazoe/MayaFileManager/issues) の新規作成画面が、
+     版・OS などを入れた状態で開きます。書き出した zip をドラッグして添付してください。
+     Issue は**公開**されます。ログにはフォルダ名・ファイル名が入るので、公開したくない場合はメールを使ってください。
+   - **メール**: akira-shimazoe@pointlights.co.jp 宛のメールが開きます。zip はご自身で添付してください。
+   - **書き出しのみ**: zip を作るだけです。
+2. zip の保存先を選ぶと、zip を選んだ状態でフォルダが開きます。
+
+zip に入るもの: `~/.maya_file_manager/logs/` の直近 3 日分のログ（大きいものは末尾だけ）、
+`crash.log`・`error.log`、版と OS の情報（`system_info.txt`）。設定ファイルは入りません。
+
+スクリプトエディターに出る行のうち、Manager が出したものは `[Maya File Manager]` で始まります。
+シーンを開く前後にも区切りの行が出るので、その間の Error / Warning は Maya がシーンを読み込む時に出したものです。
+
 ## 依存パッケージ
 
 | パッケージ | 用途 | 必須 |

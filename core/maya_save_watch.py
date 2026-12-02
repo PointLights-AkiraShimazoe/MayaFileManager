@@ -21,7 +21,7 @@ Maya に一度だけ «保存の見張り» を入れる（Maya 側の Python。
 """
 import json
 
-VERSION = 7          # r155: 日本語の名前・ジャンクション先・Perforce に聞けない時（r154: 他のユーザー中は押せない）
+VERSION = 8          # r157: 接続の表が無くても p4 を探す（r155: 日本語の名前・ジャンクション先・Perforce に聞けない時（r154: 他のユーザー中は押せない）
 
 
 def _maya_source(log_path: str, lang: str = "ja") -> str:
@@ -118,7 +118,11 @@ else:
         t = _mfm_main.__dict__.get("_mfm_p4") or {}
         exe = t.get("exe")
         if not exe:
-            return None
+            # r157: 表が届いていなくても、この PC の p4 を既定の接続で使う
+            exe = find_p4_exe()
+            if not exe:
+                return None
+            return [exe]
         def _n(p):
             return os.path.normcase(os.path.normpath(p)) if p else ""
         key = _n(path)

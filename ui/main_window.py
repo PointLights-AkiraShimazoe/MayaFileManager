@@ -702,6 +702,12 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
 
         # ── ヘルプ ────────────────────────────────────────────────────
         help_menu = mb.addMenu(tr("ヘルプ", "Help"))
+        # r157（ユーザー指示 2026-12-02）: ログを書き出して作者へ報告
+        _rep = help_menu.addAction(tr("ログを書き出して報告...", "Export Logs && Report..."))
+        _rep.setToolTip(tr("直近 3 日分のログを zip にまとめ、GitHub かメールで報告します",
+                           "Zip the last 3 days of logs and report via GitHub or e-mail"))
+        _rep.triggered.connect(lambda _c=False: self._report_with_logs())
+        help_menu.addSeparator()
         help_menu.addAction(tr("バージョン情報", "About")).triggered.connect(self._about)
 
     # ------------------------------------------------------------------
@@ -1347,6 +1353,65 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         if pm.width() > width:
             pm = pm.scaledToWidth(width, Qt.SmoothTransformation)
         return pm
+
+    def _report_with_logs(self, dest=None, choice=None):
+        """ログを zip に書き出し、報告先（GitHub／メール）を開く（r157）。
+        dest・choice はテスト用（渡すとダイアログを出さない）。"""
+        import os
+        from core import log_report as lr
+        from core.i18n import current_lang
+        ja = (current_lang() or "ja").startswith("ja")
+        if choice is None:
+            box = QMessageBox(self)
+            box.setWindowTitle(tr("Maya File Manager — 不具合の報告",
+                                  "Maya File Manager — Report a problem"))
+            box.setText(tr("ログを zip に書き出して報告します。報告先を選んでください。",
+                           "The logs are zipped for your report. Choose where to send it."))
+            box.setInformativeText(tr(
+                "GitHub: 公開されます（ログ内のフォルダ名・ファイル名も見えます）\n"
+                "メール: 作者だけが読みます（zip は自分で添付してください）",
+                "GitHub: public (folder and file names in the logs are visible)\n"
+                "E-mail: only the author reads it (attach the zip yourself)"))
+            b_gh = box.addButton("GitHub", QMessageBox.AcceptRole)
+            b_mail = box.addButton(tr("メール", "E-mail"), QMessageBox.AcceptRole)
+            b_zip = box.addButton(tr("書き出しのみ", "Export only"), QMessageBox.AcceptRole)
+            box.addButton(tr("キャンセル", "Cancel"), QMessageBox.RejectRole)
+            box.exec()
+            c = box.clickedButton()
+            choice = {b_gh: "github", b_mail: "mail", b_zip: "zip"}.get(c)
+            if choice is None:
+                return None
+        if dest is None:
+            from ui.dialog_util import pick_save_file
+            start = os.path.join(os.path.expanduser("~"), "Desktop", lr.default_name())
+            if not os.path.isdir(os.path.dirname(start)):
+                start = os.path.join(os.path.expanduser("~"), lr.default_name())
+            dest, _f = pick_save_file(self, tr("ログの書き出し先", "Save logs to"),
+                                      start, "zip (*.zip)")
+            if not dest:
+                return None
+        try:
+            path = lr.make_zip(dest)
+        except Exception as e:
+            QMessageBox.warning(self, "Maya File Manager",
+                                tr("ログを書き出せませんでした: %s", "Could not export logs: %s") % e)
+            return None
+        try:
+            from core.file_operations import reveal_in_explorer
+            reveal_in_explorer(path)
+        except Exception as _e:
+            _swallow(_e, "ui/main_window.py _report_with_logs(reveal)")
+        url = (lr.issue_url(path, ja) if choice == "github"
+               else lr.mailto_url(path, ja) if choice == "mail" else None)
+        if url:
+            try:
+                from core.compat import QtGui as _QG, QtCore as _QC
+                _QG.QDesktopServices.openUrl(_QC.QUrl(url))
+            except Exception as _e:
+                _swallow(_e, "ui/main_window.py _report_with_logs(url)")
+        self.statusBar().showMessage(
+            tr("ログを書き出しました: %s", "Logs exported: %s") % path)
+        return path, url
 
     def _about(self):
         """バージョン情報（r131: 非モーダル）。

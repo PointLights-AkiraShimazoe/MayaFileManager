@@ -309,10 +309,16 @@ class P4Provider(Provider):
         """`p4 where <dir>/...` でクライアントビュー内かをサーバーに直接照会する。
         クライアントルートの文字列一致（subst/ジャンクション/大文字小文字/
         別ドライブ表記で食い違う）に頼らない。"""
-        pattern = os.path.join(directory, "...")
-        rc, out, err = run([self.p4] + self.conn_args_for(directory)
+        # r157: ファイルを渡された時は、そのファイル自体を聞き、作業フォルダは
+        # 親フォルダにする（ファイルを作業フォルダにすると Windows が
+        # «ディレクトリ名が無効です» で実行すらしない。実機 2026-12-02）。
+        if os.path.isfile(directory):
+            pattern, cwd = directory, os.path.dirname(directory)
+        else:
+            pattern, cwd = os.path.join(directory, "..."), directory
+        rc, out, err = run([self.p4] + self.conn_args_for(cwd)
                            + ["-ztag", "where", pattern],
-                           cwd=directory, timeout=8.0)
+                           cwd=cwd if os.path.isdir(cwd) else None, timeout=8.0)
         text = (out + err).lower()
         ok = rc == 0 and "... clientfile" in text and "not in client view" not in text \
             and "not under client" not in text

@@ -230,6 +230,8 @@ class QuickNavPresetEditor(QDialog):
         # （プリセットを行き来しても編集が消えないようにするため）。
         self._naming_rows = []
         self._naming_draft: Dict[str, Dict] = {}
+        self._stale_draft: Dict[str, Dict] = {}     # r158: 無いプラグインの扱い（プリセット毎）
+        self._stale_rows = []
         self._renamed_presets: Dict[str, str] = {}
         self._deleted_presets = set()
 
@@ -352,6 +354,8 @@ class QuickNavPresetEditor(QDialog):
 
         self._tabs.addTab(self._build_naming_tab(),
                           tr("自動命名", "Auto Naming"))
+        self._tabs.addTab(self._build_stale_tab(),
+                          tr("プラグイン", "Plug-ins"))
 
         # Buttons
         btn_row2 = QHBoxLayout()
@@ -542,6 +546,83 @@ class QuickNavPresetEditor(QDialog):
         if self._current_preset and hasattr(self, "_naming_enabled_cb"):
             self._naming_draft[self._current_preset] = self._collect_naming()
 
+    # ── 無いプラグインの記述の扱い（r158）──────────────────────────────
+    def _build_stale_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(6, 6, 6, 6)
+        hint = QLabel(tr("登録済みのプラグイン", "Registered plug-ins"))
+        hint.setToolTip(tr(
+            "シーンを開く時に «この PC に無いプラグイン» の一覧で選んだ «削除／残す» です。\n"
+            "ここで変えるか解除できます。解除すると、次に見つかった時は «未判別» に戻ります。",
+            "Remove/keep choices made in the missing plug-ins list when opening scenes.\n"
+            "Change or clear them here. Cleared ones show as undecided next time."))
+        lay.addWidget(hint)
+        self._stale_box = QWidget()
+        self._stale_layout = QVBoxLayout(self._stale_box)
+        self._stale_layout.setContentsMargins(0, 0, 0, 0)
+        self._stale_layout.setSpacing(2)
+        area = _QtWidgets.QScrollArea()
+        area.setWidgetResizable(True)
+        area.setWidget(self._stale_box)
+        lay.addWidget(area, 1)
+        return w
+
+    def _clear_stale_rows(self):
+        for row in list(getattr(self, "_stale_rows", [])):
+            row.setParent(None)
+            row.deleteLater()
+        self._stale_rows = []
+
+    def _load_stale_for(self, preset: str):
+        if not hasattr(self, "_stale_layout"):
+            return
+        self._clear_stale_rows()
+        draft = self._stale_draft.get(preset)
+        if draft is None:
+            draft = dict(self._sm.get_stale_rules(preset) or {}) \
+                if hasattr(self._sm, "get_stale_rules") else {}
+        for key in sorted(draft, key=lambda k: draft[k].get("name", k).lower()):
+            self._add_stale_row(key, draft[key])
+
+    def _add_stale_row(self, key, rule):
+        row = QWidget()
+        hl = QHBoxLayout(row)
+        hl.setContentsMargins(0, 0, 0, 0)
+        name = QLabel(rule.get("name", key))
+        combo = _QtWidgets.QComboBox()
+        combo.addItem(tr("削除", "Remove"), True)
+        combo.addItem(tr("残す", "Keep"), False)
+        combo.setCurrentIndex(0 if rule.get("remove") else 1)
+        rm = QPushButton(tr("解除", "Clear"))
+        rm.setToolTip(tr("登録を解除（次は未判別）", "Unregister (undecided next time)"))
+        rm.clicked.connect(lambda _c=False, r=row: self._remove_stale_row(r))
+        hl.addWidget(name, 1)
+        hl.addWidget(combo)
+        hl.addWidget(rm)
+        row.setProperty("stale_key", key)
+        row.setProperty("stale_name", rule.get("name", key))
+        row._combo = combo
+        self._stale_layout.addWidget(row)
+        self._stale_rows.append(row)
+
+    def _remove_stale_row(self, row):
+        if row in self._stale_rows:
+            self._stale_rows.remove(row)
+        row.setParent(None)
+        row.deleteLater()
+
+    def _collect_stale(self):
+        out = {}
+        for row in getattr(self, "_stale_rows", []):
+            out[row.property("stale_key")] = {"name": row.property("stale_name"),
+                                              "remove": bool(row._combo.currentData())}
+        return out
+
+    def _stash_stale(self):
+        if self._current_preset and hasattr(self, "_stale_layout"):
+            self._stale_draft[self._current_preset] = self._collect_stale()
+
     def _load_presets(self):
         import copy
         raw = self._sm.get_quick_nav_presets()
@@ -563,9 +644,11 @@ class QuickNavPresetEditor(QDialog):
 
     def _on_preset_selected(self, row: int):
         self._stash_naming()           # r119: 切り替える前に編集内容を退避
+        self._stash_stale()            # r158
         if row < 0:
             self._clear_items()
             self._clear_naming_rows()
+            self._clear_stale_rows()
             return
         name = self._preset_list.item(row).text()
         self._current_preset = name
@@ -574,6 +657,7 @@ class QuickNavPresetEditor(QDialog):
         self._name_edit.blockSignals(False)
         self._populate_items(self._presets.get(name, []))
         self._load_naming_for(name)
+        self._load_stale_for(name)
 
     def _apply_rename(self):
         """名前欄の内容を現在のプリセット名に反映する（辞書とリスト項目の両方）。
@@ -606,6 +690,8 @@ class QuickNavPresetEditor(QDialog):
         self._presets[new_name] = self._presets.pop(cur)
         if cur in self._naming_draft:      # r119: 自動命名の下書きも改名に追従
             self._naming_draft[new_name] = self._naming_draft.pop(cur)
+        if cur in self._stale_draft:       # r158: プラグインの扱いも追従
+            self._stale_draft[new_name] = self._stale_draft.pop(cur)
         self._renamed_presets[cur] = new_name
         self._current_preset = new_name
         for it in self._preset_list.findItems(cur, Qt.MatchExactly):
@@ -739,8 +825,18 @@ class QuickNavPresetEditor(QDialog):
         self._sm.save_quick_nav_presets(self._presets)
         # r119: プリセット毎の自動命名も一緒に保存する
         self._stash_naming()
+        self._stash_stale()
         for old_name, new_nm in self._renamed_presets.items():
             self._sm.rename_auto_naming_preset(old_name, new_nm)
+            if hasattr(self._sm, "rename_stale_preset"):
+                self._sm.rename_stale_preset(old_name, new_nm)
+        if hasattr(self._sm, "save_stale_rules"):
+            for gone in self._deleted_presets:
+                if gone not in self._presets:
+                    self._sm.save_stale_rules(gone, {})
+            for name, draft in self._stale_draft.items():
+                if name in self._presets:
+                    self._sm.save_stale_rules(name, draft)
         for gone in self._deleted_presets:
             if gone not in self._presets:
                 self._sm.clear_auto_naming_for_preset(gone)

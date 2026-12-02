@@ -106,6 +106,9 @@ def run(cmd, cwd=None, timeout=8.0, input_text=None):
             kw["creationflags"] = _NOWIN["CREATE_NO_WINDOW"]
         env = dict(os.environ)
         env.setdefault("LC_ALL", "C")
+        # r157: 作業フォルダにファイルや存在しない場所が来ても実行はする
+        if cwd and not os.path.isdir(cwd):
+            cwd = os.path.dirname(cwd) if os.path.isdir(os.path.dirname(cwd)) else None
         p = subprocess.run(cmd, cwd=cwd or None, capture_output=True,
                            timeout=timeout, input=input_text, env=env, **kw)
         return (p.returncode,

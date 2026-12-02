@@ -71,6 +71,15 @@ DESTRUCTIVE_KINDS = ("open", "run_script")
 DESTRUCTIVE_HOLD_SEC = 600.0
 
 
+def _stale_or_go(host, path, kind, go):
+    """r158: 点検の仕組み（_stale_gate）を持つ窓なら点検してから、持たない呼び出し元
+    （テストの代役等）ならそのまま go()。"""
+    gate = getattr(host, "_stale_gate", None)
+    if gate is None or getattr(host, "_sm", None) is None or not hasattr(host, "_run_bg"):
+        return go()
+    return gate(path, kind, go)
+
+
 class MainWindowDccMixin:
     """MainWindow の **DCC 連携・ブリッジ・フリーズ監視** 部分（r114）。
 
@@ -556,6 +565,8 @@ class MainWindowDccMixin:
                             # «保存の見張り» を 1 回だけ入れる（core/maya_save_watch.py）。
                             # 保存の成否・理由・プロジェクトを記録し、失敗したら逃げ道を出す。
                             self._arm_save_watch(port, pid)
+                            # r158: 使えるプラグインの一覧を先に取っておく（開く時に待たせない）
+                            self._prefetch_avail(port, pid)
                     except Exception:
                         pid = None
                     if label is None and port in self._known_conns["maya"]:
@@ -1184,6 +1195,12 @@ class MainWindowDccMixin:
             if ok and rep and "save-watch" in str(rep):
                 armed.add(key)
                 self._push_p4_table(port, key)
+            elif ok:
+                # r157（実機 2026-12-02）: Maya が読み込み中だと、送れても応答が空のまま
+                # 返る。見張りは後で入るが、«入った» と数えず、接続の表も渡らなかった。
+                # 次のスキャンが来るとは限らないので、少し待って自分で入れ直す
+                # （見張りの入れ直しは «already» を返すだけで害が無い）。
+                self._retry_arm_save_watch(port, pid)
         except Exception as _e:
             # r154: 見張りを入れられなかった事を必ず記録に残す（v0.9.29 は配布版だけ
             # 見張りのコードが作れず、何も記録されないまま Maya 側の確認が全部消えていた）
@@ -1193,6 +1210,22 @@ class MainWindowDccMixin:
             except Exception:
                 pass
             _swallow(_e, "ui/main_window_dcc.py _arm_save_watch")
+
+    ARM_RETRY_SEC = 5.0
+    ARM_RETRY_MAX = 24          # 最大 2 分
+
+    def _retry_arm_save_watch(self, port, pid):
+        import threading
+        tries = self.__dict__.setdefault("_save_watch_tries", {})
+        key = (int(port), int(pid))
+        n = tries.get(key, 0) + 1
+        tries[key] = n
+        if n > self.ARM_RETRY_MAX:
+            return
+        t = threading.Timer(self.ARM_RETRY_SEC,
+                            lambda: self._arm_save_watch(port, pid))
+        t.daemon = True
+        t.start()
 
     def _push_p4_table(self, port, key):
         """Perforce の接続（どのフォルダがどのワークスペースか）を Maya へ渡す（r149）。
@@ -1782,21 +1815,200 @@ class MainWindowDccMixin:
 
     def _dcc_open(self, path: str, app: str = None):
         target = app or dcc_for_path(path, self._dcc)
-        self._dcc_guarded("open", path, target, lambda: (
-            self._blender_open(path) if target == "blender"
-            else self._maya_open(path)))
+        if target != "blender":
+            # r158: この PC に無いプラグインの記述があれば、開く前に聞く
+            return _stale_or_go(self, path, "open", lambda: self._dcc_guarded(
+                "open", path, target, lambda: self._maya_open(path)))
+        self._dcc_guarded("open", path, target, lambda: self._blender_open(path))
 
     def _dcc_import(self, path: str, app: str = None):
         target = app or dcc_for_path(path, self._dcc)
-        self._dcc_guarded("import", path, target, lambda: (
-            self._blender_import(path) if target == "blender"
-            else self._maya_import(path)))
+        if target != "blender":
+            return _stale_or_go(self, path, "import", lambda: self._dcc_guarded(
+                "import", path, target, lambda: self._maya_import(path)))
+        self._dcc_guarded("import", path, target, lambda: self._blender_import(path))
 
     def _dcc_reference(self, path: str, app: str = None, ask_ns: bool = True):
         target = app or dcc_for_path(path, self._dcc)
-        self._dcc_guarded("reference", path, target, lambda: (
-            self._blender_link(path) if target == "blender"
-            else self._maya_reference(path, ask_ns=ask_ns)))
+        if target != "blender":
+            return _stale_or_go(self, path, "reference", lambda: self._dcc_guarded(
+                "reference", path, target, lambda: self._maya_reference(path, ask_ns=ask_ns)))
+        self._dcc_guarded("reference", path, target, lambda: self._blender_link(path))
+
+    # ── この PC に無いプラグインの記述（r158、ユーザー指示 2026-12-02）──────────
+    STALE_CHECK_KEY = "stale_plugin_check"
+
+
+    def _maya_avail_plugins(self, cached_only=False):
+        """接続中の Maya で使えるプラグイン名（小文字の集合）。Maya ごとに 1 回だけ
+        聞いて覚える（開くたびに探さない）。聞けなければ None（点検しない）。
+        cached_only=True なら Maya に聞かない（覚えていなければ None）。"""
+        from core import stale_plugins as sp
+        cache = self.__dict__.setdefault("_avail_plugins", {})
+        if self._inside_maya:
+            if "self" not in cache:
+                try:
+                    cache["self"] = sp.parse_avail(eval(sp.AVAIL_CODE))
+                except Exception:
+                    return None
+            return cache["self"]
+        bridge = getattr(self, "_bridge", None)
+        port = getattr(bridge, "port", None)
+        if not port:
+            return None
+        key = (int(port), (getattr(self, "_conn_pids", {}) or {}).get(port))
+        if key in cache:
+            return cache[key]
+        if cached_only:
+            return None
+        try:
+            ok, rep = MayaBridge(port).send_python(sp.AVAIL_CODE, timeout=2.0)
+        except Exception:
+            return None
+        got = sp.parse_avail(rep) if ok else None
+        if got:
+            cache[key] = got
+        return got
+
+    def _prefetch_avail(self, port, pid):
+        """Maya につながった時に、使えるプラグインの一覧を 1 回だけ取って覚える
+        （スキャンのスレッドから呼ばれる。開く時に待たせないため）。"""
+        from core import stale_plugins as sp
+        try:
+            cache = self.__dict__.setdefault("_avail_plugins", {})
+            key = (int(port), pid)
+            if key in cache:
+                return
+            ok, rep = MayaBridge(port).send_python(sp.AVAIL_CODE, timeout=2.0)
+            got = sp.parse_avail(rep) if ok else None
+            if got:
+                cache[key] = got
+        except Exception as _e:
+            _swallow(_e, "ui/main_window_dcc.py _prefetch_avail")
+
+    def _stale_gate(self, path, kind, go):
+        """開く・インポート・リファレンスの前の点検。問題が無ければそのまま go()。"""
+        low = str(path).lower()
+        if not low.endswith((".ma", ".mb")) or not self._sm.get(self.STALE_CHECK_KEY, True):
+            return go()
+        from core import stale_plugins as sp
+        # 使えるプラグインの一覧は Maya ごとに 1 回だけ聞いて覚える。まだ覚えていない
+        # 時（起動直後の最初の 1 回）だけ、裏で聞いてから点検する（最大 2 秒。Maya が
+        # 応答しなければ点検せずに開く）。2 回目からは聞かずに点検する。
+        # r158 実機（2026-12-02）: 最初の 1 回を «点検せずに開く» にしていたため、
+        # 起動直後に開いたエラーのシーンで一覧が出なかった。
+        def _work():
+            try:
+                avail = self._maya_avail_plugins()
+            except Exception:
+                avail = None
+            return sp.check(path, avail) if avail is not None else None
+        self._run_bg(_work, lambda info: self._stale_after_check(path, kind, go, info))
+        return None
+
+    def _stale_after_check(self, path, kind, go, info):
+        if not isinstance(info, dict):        # 問題なし／点検できなかった
+            return go()
+        from ui.stale_plugin_dialog import StalePluginDialog, RUN, SKIP
+        preset = self._stale_preset_name()
+        rules = self._sm.get_stale_rules(preset) if hasattr(self._sm, "get_stale_rules") else {}
+        d = StalePluginDialog(info, kind, parent=self, rules=rules, preset=preset)
+        # モーダルのまま: 答えが出るまで «開く» を送れない（開いた後では消しても
+        # Maya のエラーは出てしまう）。
+        d.exec()
+        if d.choice not in (RUN, SKIP):
+            self.statusBar().showMessage(tr("キャンセルしました: %s", "Cancelled: %s")
+                                         % Path(path).name)
+            return None
+        self._stale_maybe_register(d, preset, rules)
+        if d.choice == SKIP:
+            return go()
+        return self._stale_apply(list(d.plan()), go)
+
+    def _ask_register_stale(self, preset, lines):
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("Maya File Manager — プラグインの登録",
+                              "Maya File Manager — Register plug-ins"))
+        box.setText(tr("プリセット «%s» に登録しますか？", "Register to preset \"%s\"?") % preset)
+        box.setInformativeText("\n".join(lines))
+        yes = box.addButton(tr("登録", "Register"), QMessageBox.AcceptRole)
+        box.addButton(tr("登録しない", "Don't register"), QMessageBox.RejectRole)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def _stale_preset_name(self):
+        """操作したエリアのプリセット名（無ければ最後に使ったプリセット）。"""
+        try:
+            b = self._active_browser() if hasattr(self, "_active_browser") else None
+            for a in getattr(self, "_areas", []) or []:
+                if a.browser is b and getattr(a, "quick_nav", None) is not None:
+                    name = getattr(a.quick_nav, "_active", "")
+                    if name:
+                        return name
+        except Exception as _e:
+            _swallow(_e, "ui/main_window_dcc.py _stale_preset_name")
+        return self._sm.get("quick_nav_preset", "default") or "default"
+
+    def _stale_maybe_register(self, dlg, preset, rules):
+        """未登録のプラグインがあれば登録するか、登録と違う選択なら更新するかを聞く。"""
+        new, changed = dlg.registration()
+        if not (new or changed) or not hasattr(self._sm, "save_stale_rules"):
+            return
+        def _fmt(d):
+            return ", ".join("%s=%s" % (n, tr("削除", "remove") if v else tr("残す", "keep"))
+                             for n, v in d.items())
+        lines = []
+        if new:
+            lines.append(tr("未判別を登録: %s", "Register: %s") % _fmt(new))
+        if changed:
+            lines.append(tr("登録を更新: %s", "Update: %s") % _fmt(changed))
+        if not self._ask_register_stale(preset, lines):
+            return
+        out = dict(rules or {})
+        for n, v in list(new.items()) + list(changed.items()):
+            out[n.lower()] = {"name": n, "remove": bool(v)}
+        self._sm.save_stale_rules(preset, out)
+        self.statusBar().showMessage(tr("プリセット «%s» に登録しました", "Registered to preset \"%s\"")
+                                     % preset)
+
+    def _stale_apply(self, plan, go, done=None):
+        """plan = [(ファイル, [プラグイン名])] を順に直してから go()。読み取り専用の
+        ファイルは先にチェックアウト等を聞く（断ったファイルは直さずに次へ）。"""
+        from core import stale_plugins as sp
+        done = list(done or [])
+        if not plan:
+            if done:
+                self.statusBar().showMessage(
+                    tr("プラグインの記述を消しました: %s", "Removed plug-in entries: %s")
+                    % ", ".join("%s (%d)" % (Path(p).name, n) for p, n in done))
+            return go()
+        fpath, names = plan[0]
+        rest = plan[1:]
+
+        def _after(res):
+            if isinstance(res, tuple) and res and res[0] is True:
+                done.append((fpath, res[1]))
+            else:
+                self.statusBar().showMessage(
+                    tr("消せませんでした: %s（%s）", "Could not remove: %s (%s)")
+                    % (Path(fpath).name, res[1] if isinstance(res, tuple) else res))
+            self._stale_apply(rest, go, done)
+
+        def _do():
+            self.statusBar().showMessage(
+                tr("プラグインの記述を消しています: %s", "Removing plug-in entries: %s")
+                % Path(fpath).name)
+            self._run_bg(lambda: (True, sp.remove_from(fpath, names)), _after)
+
+        from core import save_target_guard as _sg
+        if _sg.needs_fix(fpath):
+            self._ask_readonly_then(
+                fpath, _do,
+                note=tr("プラグインの記述を消すため、このファイルを書き換えます。",
+                        "This file is rewritten to remove the plug-in entries."),
+                declined=lambda: self._stale_apply(rest, go, done))
+            return None
+        return _do()
 
     def _maya_send_or_prompt(self, code: str, label: str, log=None) -> bool:
         """起動済みMaya（commandPort）へPythonコードを送る。未接続なら
@@ -2208,7 +2420,7 @@ class MainWindowDccMixin:
             return None
 
     def _ask_readonly_then(self, path: str, proceed, note: str = "", allow_co: bool = True,
-                           status="?"):
+                           status="?", declined=None):
         """上書き先が読み取り専用の時に Manager で聞く（r150）。書き込めるように
         なったら proceed() を呼ぶ。断った時はファイルに触らない。
 
@@ -2224,7 +2436,8 @@ class MainWindowDccMixin:
             fcmd = _sg.p4_fstat_cmd(prov, path) if allow_co else None
             if fcmd:
                 self._run_bg(lambda: _sg.run_fstat(fcmd, path),
-                             lambda st: self._ask_readonly_then(path, proceed, note, allow_co, st))
+                             lambda st: self._ask_readonly_then(path, proceed, note, allow_co, st,
+                                                                declined=declined))
                 return
             status = None
         cmd_full = _sg.p4_edit_cmd(prov, path)
@@ -2254,17 +2467,20 @@ class MainWindowDccMixin:
                     else:
                         self._ask_readonly_then(path, proceed,
                                                 note=t["co_fail"] + "\n" + (out[:600] or "-"),
-                                                allow_co=False, status=status)
+                                                allow_co=False, status=status, declined=declined)
                 self._run_bg(lambda: _sg.run_p4_edit(cmd, path), _after)
             elif ans in (t["rw"], t["unro"]):
                 ok, err = _sg.make_writable(path)
                 if ok:
                     proceed()
                 else:
-                    ask_choice(self, t["rw_fail"], err, [t["no"]], lambda _a: None)
+                    ask_choice(self, t["rw_fail"], err, [t["no"]],
+                               lambda _a: declined() if declined is not None else None)
             else:
                 _sg.log("declined", False, path)
                 self.statusBar().showMessage(t["cancelled"] % name)
+                if declined is not None:
+                    declined()
 
         ask_choice(self, name + "\n" + main, note, buttons, _chosen, disabled=off)
 

@@ -1,0 +1,178 @@
+# -*- coding: utf-8 -*-
+"""r157（ユーザー報告・指示 2026-12-02）
+
+1) Perforce のファイルなのに «読み取り専用を解除して保存» しか出なかった。
+   Maya が読み込み中で、見張りを入れた時の応答が空 → Manager が «入った» と数えず、
+   接続の表（_mfm_p4）を Maya に渡さないまま終わっていた。Maya 側は «Perforce が無い»
+   と判断して、チェックアウトの選択肢を出さなかった。
+   → 応答が空なら入れ直す／表が無くても Maya 側で p4 を探す。
+2) Manager の p4 where にファイルのパスを渡すと、作業フォルダにファイルを指定して
+   «ディレクトリ名が無効です» で実行すらできていなかった。
+3) スクリプトエディターで Manager の行と Maya の行を見分けられるようにする。
+4) ヘルプ › ログを書き出して報告（GitHub／メール）。
+"""
+import io
+import os
+import stat
+import sys
+import time
+import zipfile
+
+from _common import *  # noqa: F401,F403
+from _common import app, sm, tmpdir, finish, run, QTest
+
+fails = []
+
+
+def check(cond, msg):
+    print(("OK   " if cond else "FAIL ") + msg, flush=True)
+    if not cond:
+        fails.append(msg)
+
+
+def s1():
+    d = tmpdir()
+    # ── 1a) p4 を自分で探す ────────────────────────────────────
+    from core import save_target_guard as sg
+    if os.name == "nt":
+        fake = os.path.join(d, "p4.bat")
+        io.open(fake, "w").write("@echo off\r\necho fake\r\n")
+    else:
+        fake = os.path.join(d, "p4")
+        io.open(fake, "w").write("#!/bin/sh\necho fake\n")
+        os.chmod(fake, 0o755)
+    old_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = d + os.pathsep + old_path
+    try:
+        hit = sg.find_p4_exe()
+    finally:
+        os.environ["PATH"] = old_path
+    check(hit and os.path.normcase(os.path.dirname(hit)) == os.path.normcase(d),
+          "接続の表が無くても p4 を見つける（%r）" % (hit,))
+    check(sg.choice_keys(None, True)[0] == "co",
+          "Perforce の状態が分からない時は «チェックアウトして保存» が先頭")
+    from core import maya_save_watch as sw
+    src = sw._maya_source("C:/x/log.txt", "ja")
+    compile(src, "<maya>", "exec")
+    check("find_p4_exe()" in src and "def find_p4_exe" in src,
+          "Maya 側の見張りも表が無い時に p4 を探す")
+    check(sw.VERSION >= 8, "見張りの版を上げた（起動中の Maya にも入れ直される）")
+
+    # ── 1b) 応答が空なら入れ直し、表も渡す ─────────────────────
+    import ui.main_window_dcc as mwd
+    import threading
+    replies = [(True, ""), (True, "save-watch: already")]
+    sent = []
+    on_main = []
+
+    class _FB:
+        def __init__(self, port):
+            pass
+
+        def send_python(self, code, timeout=1.0, tag=""):
+            sent.append(code)
+            on_main.append(threading.current_thread() is threading.main_thread())
+            if "_mfm_p4" in code and "_mfm_save_watch" not in code:
+                return True, "p4-table"
+            return replies.pop(0) if replies else (True, "save-watch: already")
+
+    _ob = mwd.MayaBridge
+    mwd.MayaBridge = _FB
+    try:
+        class _Host:
+            _sm = sm
+            ARM_RETRY_SEC = 0.05
+            ARM_RETRY_MAX = 5
+            _push_p4_table = mwd.MainWindowDccMixin._push_p4_table
+            _retry_arm_save_watch = mwd.MainWindowDccMixin._retry_arm_save_watch
+
+            def _arm_save_watch(self, port, pid):
+                return mwd.MainWindowDccMixin._arm_save_watch(self, port, pid)
+        h = _Host()
+        h._arm_save_watch(20261, 4321)
+        for _i in range(400):            # 初回は連携の準備で数秒かかる
+            QTest.qWait(25)
+            if any("_mfm_p4" in c and "_mfm_save_watch" not in c for c in sent):
+                break
+        check((20261, 4321) in h.__dict__.get("_save_watch_armed", set()),
+              "応答が空でも入れ直して «入った» になる")
+        check(len(on_main) >= 2 and not any(on_main[1:]),
+              "入れ直しは画面の処理（メインスレッド）で動かない（%r）" % (on_main,))
+        check(any("_mfm_p4" in c and "_mfm_save_watch" not in c for c in sent),
+              "入れ直した後に接続の表も渡す（%r）" % [c[:50] for c in sent])
+    finally:
+        mwd.MayaBridge = _ob
+
+    # ── 2) p4 where にファイル ─────────────────────────────────
+    from core.integrations import p4_provider as pp
+    f = os.path.join(d, "scene.ma")
+    io.open(f, "w").write("x")
+    calls = []
+    _orun = pp.run
+    pp.run = lambda cmd, cwd=None, timeout=8.0, input_text=None: (
+        calls.append((cmd, cwd)) or (0, "... clientFile //ws/scene.ma", ""))
+    try:
+        prov = pp.P4Provider.__new__(pp.P4Provider)
+        prov.p4 = "p4"
+        prov.conn_args_for = lambda _d: []
+        prov.log = None
+        ok = prov._in_client_view(f)
+    finally:
+        pp.run = _orun
+    check(ok and calls and calls[0][1] == d and calls[0][0][-1] == f,
+          "ファイルを渡した時は作業フォルダを親にして、そのファイルを聞く（%r）" % (calls[:1],))
+    from core.integrations import base as ib
+    rc, out, err = ib.run([sys.executable, "-c", "print(42)"], cwd=f, timeout=30)
+    check(rc == 0 and "42" in out, "作業フォルダにファイルが来ても実行はする（rc=%r）" % rc)
+
+    # ── 3) スクリプトエディターの区切り ───────────────────────────
+    from core import maya_open_guard as og
+    t = og.texts()
+    check("begin" in t and "end_ok" in t and "%s" in t["begin"], "開く前後の区切りの文言がある")
+    check(og.SRC.count("[Maya File Manager]") >= 3, "Manager の行は «[Maya File Manager]» で始まる")
+    compile(og.SRC, "<maya>", "exec")
+
+    # ── 4) ログを書き出して報告 ───────────────────────────────
+    from core import log_report as lr
+    base = os.path.join(d, "appdir")
+    os.makedirs(os.path.join(base, "logs"))
+    io.open(os.path.join(base, "logs", "mfm_new.log"), "w").write("new\n")
+    big = os.path.join(base, "logs", "mfm_big.log")
+    io.open(big, "w").write(("x" * 99 + "\n") * 5000)
+    old = os.path.join(base, "logs", "mfm_old.log")
+    io.open(old, "w").write("old\n")
+    t0 = time.time() - 10 * 86400
+    os.utime(old, (t0, t0))
+    io.open(os.path.join(base, "error.log"), "w").write("err\n")
+    z = lr.make_zip(os.path.join(d, "out"), base=base, per_file_max=20000)
+    names = zipfile.ZipFile(z).namelist()
+    check(z.endswith(".zip") and "system_info.txt" in names and "logs/mfm_new.log" in names
+          and "error.log" in names, "直近のログとエラーが入る（%r）" % names)
+    check("logs/mfm_old.log" not in names, "古いログは入れない")
+    check(len(zipfile.ZipFile(z).read("logs/mfm_big.log")) < 25000, "大きいログは末尾だけ")
+    u = lr.issue_url(z)
+    check(u.startswith(lr.ISSUE_NEW_URL + "?") and "body=" in u, "GitHub の Issue を開く URL")
+    m = lr.mailto_url(z)
+    check(m.startswith("mailto:akira-shimazoe@pointlights.co.jp?"), "メールの宛先")
+
+    from ui.main_window import MainWindow
+    import core.file_operations as fo
+    w = MainWindow(settings_manager=sm)
+    texts = []
+    for a in w._menubar.actions():
+        mm = a.menu()
+        if mm is not None and mm.title() in ("ヘルプ", "Help"):
+            texts = [x.text() for x in mm.actions()]
+    check(any("報告" in x or "Report" in x for x in texts), "ヘルプに «ログを書き出して報告»（%r）" % texts)
+    _rev = fo.reveal_in_explorer
+    fo.reveal_in_explorer = lambda p: None
+    try:
+        res = w._report_with_logs(dest=os.path.join(d, "menu_out.zip"), choice="zip")
+    finally:
+        fo.reveal_in_explorer = _rev
+    check(res and os.path.isfile(res[0]) and res[1] is None, "書き出しのみで zip ができる")
+    w.close()
+    finish(not fails)
+
+
+run(s1, delay=300)

@@ -1,0 +1,260 @@
+# -*- coding: utf-8 -*-
+"""r158（ユーザー指示 2026-12-02）: この PC に無いプラグインの記述を、開く前に消せる。
+
+Maya は «requires» に書かれたプラグインを、PC に入っていればオートロードの設定に
+関係なく読み込み、入っていない時だけ «Plug-in … was not found» のエラーを出す。
+開く・インポート・リファレンスの前に一覧を出し、選んだ記述をファイルから消す。
+"""
+import io
+import os
+import struct
+
+from _common import *  # noqa: F401,F403
+from _common import app, sm, tmpdir, finish, run, QTest
+from core import stale_plugins as sp
+
+fails = []
+
+
+def check(cond, msg):
+    print(("OK   " if cond else "FAIL ") + msg, flush=True)
+    if not cond:
+        fails.append(msg)
+
+
+MA = (
+    '//Maya ASCII 2027 scene\n'
+    '//Name: shot.ma\n'
+    'file -rdi 1 -ns "chr" -rfn "chrRN"\n'
+    '\t\t -typ "mayaAscii" "%(ref)s";\n'
+    'file -r -ns "chr" -dr 1 -rfn "chrRN" -typ "mayaAscii" "%(ref)s";\n'
+    'requires maya "2027";\n'
+    'requires -nodeType "aiOptions" -nodeType "aiAOVDriver"\n'
+    '\t\t "mtoa" "5.6.1.1";\n'
+    'requires "oldRender2011" "6.0.2";\n'
+    'requires -nodeType "fooNode" "fooPlug" "1.0";\n'
+    'currentUnit -l centimeter -a degree -t film;\n'
+    'fileInfo "application" "maya";\n'
+    'createNode transform -n "keep";\n'
+    '\tsetAttr ".t" -type "double3" 1 2 3 ;\n'
+    'requires "notHeader" "1";\n'          # 本文の中の同じ文字は触らない
+    '// End of shot.ma\n')
+REF = ('//Maya ASCII 2027 scene\nrequires maya "2027";\n'
+       'requires "oldRender2011" "6.0.2";\nrequires "refOnlyOld" "1.0";\n'
+       'createNode transform -n "r";\n')
+
+
+def _leaf(tag, data, a=8):
+    pad = (len(data) + a - 1) // a * a
+    return tag + b"\0" * 4 + struct.pack(">Q", len(data)) + data + b"\0" * (pad - len(data))
+
+
+def _group(typ, kids):
+    body = typ + b"".join(kids)
+    return b"FOR8" + b"\0" * 4 + struct.pack(">Q", len(body)) + body
+
+
+def _mb(plugs):
+    head = _group(b"HEAD", [_leaf(b"VERS", b"2027\0")] +
+                  [_leaf(b"PLUG", n.encode() + b"\0" + b"1.0\0") for n in plugs] +
+                  [_leaf(b"FINF", b"application\0maya\0")])
+    xf = _group(b"XFRM", [_leaf(b"CREA", b"\x00" * 3 + b"keepNode\0")])
+    body = b"Maya" + head + xf
+    return b"FOR8" + b"\0" * 4 + struct.pack(">Q", len(body)) + body
+
+
+def s1():
+    d = tmpdir()
+    ref = os.path.join(d, "ref.ma").replace("\\", "/")
+    io.open(ref, "w", encoding="utf-8", newline="\n").write(REF)
+    shot = os.path.join(d, "shot.ma")
+    io.open(shot, "w", encoding="utf-8", newline="\n").write(MA % {"ref": ref})
+
+    # ── 1) 読み取り ──────────────────────────────────────────
+    lines = sp.read_header(shot)
+    names = [n for n, _s, _e in sp.requires_of(lines)]
+    check(names == ["mtoa", "oldRender2011", "fooPlug"],
+          "requires を読む（maya と本文は除く・複数行も読む）（%r）" % names)
+    refs = sp.references_of(lines, shot)
+    check(len(refs) == 1 and os.path.normcase(refs[0]) == os.path.normcase(os.path.normpath(ref)),
+          "参照先をフルパスで（重複なし）（%r）" % refs)
+
+    info = sp.check(shot, {"mtoa"})
+    check(info and info["top"] == ["oldRender2011", "fooPlug"], "入っていないものだけ（%r）" % (info,))
+    check(info and set(info["refs"]) == {"oldRender2011", "refOnlyOld"}
+          and info["refs"]["oldRender2011"] == [refs[0]],
+          "参照先に書かれているものと、参照先だけのものを拾う（%r）" % (info and info["refs"],))
+    check(sp.check(shot, {"mtoa", "oldrender2011", "fooplug", "refonlyold"}) is None,
+          "全部入っていれば何も出さない")
+    check(sp.check(os.path.join(d, "x.fbx"), set()) is None, "シーン以外は見ない")
+
+    # ── 2) .ma から消す（本文は 1 バイトも変えない）──────────────────
+    before = io.open(shot, "rb").read()
+    n = sp.remove_requires(shot, ["oldRender2011", "mtoa"])
+    after = io.open(shot, "rb").read()
+    check(n == 2, "選んだ記述を消す（%d）" % n)
+    check(b"oldRender2011" not in after and b'"mtoa"' not in after and b"fooPlug" in after,
+          "選ばなかった記述は残る")
+    tail = before[before.index(b"createNode"):]
+    check(after.endswith(tail), "本文（createNode 以降）は 1 バイトも変わらない")
+    check(not os.path.exists(shot + ".mfmtmp"), "一時ファイルが残らない")
+
+    # ── 3) .mb から消す ──────────────────────────────────────
+    mb = os.path.join(d, "asset.mb")
+    io.open(mb, "wb").write(_mb(["oldRender2011", "mtoa", "refOnlyOld"]))
+    got = [x[0] for x in sp.requires_of_mb(mb)]
+    check(got == ["oldRender2011", "mtoa", "refOnlyOld"], ".mb の PLUG を読む（%r）" % got)
+    sp.remove_requires_mb(mb, ["oldRender2011", "refOnlyOld"])
+    data = io.open(mb, "rb").read()
+    check([x[0] for x in sp.requires_of_mb(mb)] == ["mtoa"], ".mb から選んだものだけ消す")
+    check(struct.unpack(">Q", data[8:16])[0] == len(data) - 16, "全体の大きさを書き直す")
+    check(b"keepNode" in data and b"FINF" in data, "残りのかたまりはそのまま")
+
+    # ── 4) 一覧の窓 ───────────────────────────────────────────
+    from ui import stale_plugin_dialog as spd
+    info = sp.check(shot, {"mtoa"})
+    dlg = spd.StalePluginDialog(info, "open")
+    check([n for n, _c in dlg.rows] == ["fooPlug", "refOnlyOld"]
+          or [n for n, _c in dlg.rows] == ["fooPlug", "oldRender2011", "refOnlyOld"],
+          "このファイルと参照先のプラグインが並ぶ（%r）" % [n for n, _c in dlg.rows])
+    check(dlg.skip_btn.text() in ("削除せず開く", "Open without removing"), "«削除せず開く»")
+    dlg.select_none()
+    check(dlg.selected() == [], "全解除")
+    dlg.toggle()
+    check(len(dlg.selected()) == len(dlg.rows), "選択トグル")
+    dlg.select_none()
+    dlg._run()
+    check(dlg.choice == spd.SKIP, "何も選ばずに実行 → 削除せず開くと同じ")
+    dlg2 = spd.StalePluginDialog(info, "reference")
+    dlg2.select_all()
+    dlg2.refs_cb.setChecked(True)
+    plan = dict(dlg2.plan())
+    check(os.path.normcase(shot) in {os.path.normcase(k) for k in plan}
+          and any("ref.ma" in k for k in plan), "«参照先も修正» で参照先も直す（%r）" % plan)
+    dlg2.refs_cb.setChecked(False)
+    check(all("ref.ma" not in k for k in dict(dlg2.plan())), "既定は開くファイルだけ")
+
+    # ── 5) Manager の流れ（開く前に聞き、直してから開く）──────────────
+    from ui.main_window import MainWindow
+    w = MainWindow(settings_manager=sm)
+    quick = []
+    w._stale_gate(shot, "open", lambda: quick.append("go"))
+    for _i in range(160):
+        QTest.qWait(25)
+        if quick:
+            break
+    check(quick == ["go"], "Maya に聞けない時は点検せずに開く（止まらない）")
+    # 最初の 1 回（一覧をまだ覚えていない時）も点検する（実機 2026-12-02 の指摘）
+    asked_avail = []
+    w._maya_avail_plugins = lambda *a, **k: (asked_avail.append(1), {"mtoa"})[1]
+    reg_asks = []
+    w._ask_register_stale = lambda preset, lines: (reg_asks.append((preset, lines)), False)[1]
+    opened = []
+    answers = []
+    _exec = spd.StalePluginDialog.exec
+
+    def _fake_exec(self):
+        a = answers.pop(0)
+        if a == "run":
+            self.select_all()
+            self._run()
+        elif a == "skip":
+            self._skip()
+        else:
+            self.reject()
+        return 1
+    spd.StalePluginDialog.exec = _fake_exec
+    try:
+        def _wait(cond, ms=4000):
+            for _i in range(ms // 25):
+                QTest.qWait(25)
+                if cond():
+                    return True
+            return False
+        io.open(shot, "w", encoding="utf-8", newline="\n").write(MA % {"ref": ref})
+        answers[:] = ["cancel"]
+        w._stale_gate(shot, "open", lambda: opened.append("go"))
+        _wait(lambda: not answers, 3000)
+        QTest.qWait(200)
+        check(opened == [], "キャンセル → 開かない")
+        answers[:] = ["skip"]
+        b0 = io.open(shot, "rb").read()
+        w._stale_gate(shot, "open", lambda: opened.append("go"))
+        _wait(lambda: opened)
+        check(opened == ["go"] and io.open(shot, "rb").read() == b0, "削除せず開く → 何もせず開く")
+        opened.clear()
+        answers[:] = ["run"]
+        w._stale_gate(shot, "open", lambda: opened.append("go"))
+        _wait(lambda: opened)
+        txt = io.open(shot, encoding="utf-8").read()
+        check(opened == ["go"] and "fooPlug" not in txt and "oldRender2011" not in txt.split("createNode")[0],
+              "実行 → 記述を消してから開く")
+        # 読み取り専用はチェックアウト等を先に聞く
+        io.open(shot, "w", encoding="utf-8", newline="\n").write(MA % {"ref": ref})
+        os.chmod(shot, 0o444)
+        asked = []
+        w._ask_readonly_then = lambda p, proceed, note="", declined=None, **k: (
+            asked.append(p), declined())
+        opened.clear()
+        answers[:] = ["run"]
+        w._stale_gate(shot, "open", lambda: opened.append("go"))
+        _wait(lambda: opened)
+        check(asked and opened == ["go"] and "fooPlug" in io.open(shot, encoding="utf-8").read(),
+              "読み取り専用は先に聞き、断ったら直さずに開く")
+        os.chmod(shot, 0o644)
+        # _dcc_open が関所を通る
+        seen = []
+        w._stale_gate = lambda p, k, go: seen.append((os.path.basename(p), k))
+        w._dcc_open(shot, "maya")
+        w._dcc_import(shot, "maya")
+        w._dcc_reference(shot, "maya", ask_ns=False)
+        check(seen == [("shot.ma", "open"), ("shot.ma", "import"), ("shot.ma", "reference")],
+              "開く・インポート・リファレンスの前に点検する（%r）" % seen)
+        check(reg_asks, "未判別があれば登録するかを聞く（%d 回）" % len(reg_asks))
+        check(asked_avail, "最初の 1 回も一覧を聞いてから点検する")
+        # ── 6) プリセットへの登録 ──────────────────────────────────
+        sm.save_stale_rules("default", {"fooplug": {"name": "fooPlug", "remove": True},
+                                        "oldrender2011": {"name": "oldRender2011", "remove": False}})
+        rules = sm.get_stale_rules("default")
+        io.open(shot, "w", encoding="utf-8", newline="\n").write(MA % {"ref": ref})
+        info = sp.check(shot, {"mtoa"})
+        dlg3 = spd.StalePluginDialog(info, "open", rules=rules, preset="default")
+        st = {n: cb.isChecked() for n, cb in dlg3.rows}
+        txt = {n: cb.text() for n, cb in dlg3.rows}
+        check(st.get("fooPlug") is True and st.get("oldRender2011") is False,
+              "登録済みは «削除＝ON／残す＝OFF» で出る（%r）" % st)
+        check(st.get("refOnlyOld") is False and ("未判別" in txt["refOnlyOld"] or "undecided" in txt["refOnlyOld"]),
+              "未登録は «未判別» と出て OFF（%r）" % txt)
+        dict(dlg3.rows)["oldRender2011"].setChecked(True)
+        new, changed = dlg3.registration()
+        check(new == {"refOnlyOld": False} and changed == {"oldRender2011": True},
+              "未判別の決定と、登録と違う決定を分けて返す（%r / %r）" % (new, changed))
+        w._ask_register_stale = lambda preset, lines: True
+        w._stale_maybe_register(dlg3, "default", rules)
+        r2 = sm.get_stale_rules("default")
+        check(r2.get("refonlyold", {}).get("remove") is False and r2["oldrender2011"]["remove"] is True,
+              "登録・更新するとプリセットに保存される（%r）" % r2)
+        check(sm.get_stale_rules("other") == {}, "別のプリセットには紐づかない")
+        # プリセットの設定から解除できる
+        from ui.quick_nav_editor import QuickNavPresetEditor as QuickNavEditor
+        ed = QuickNavEditor(sm)
+        ed._load_stale_for("default")
+        keys = [r.property("stale_key") for r in ed._stale_rows]
+        check(set(keys) == {"fooplug", "oldrender2011", "refonlyold"}, "設定のプラグイン欄に並ぶ（%r）" % keys)
+        ed._current_preset = "default"
+        ed._remove_stale_row(ed._stale_rows[0])
+        ed._stash_stale()
+        sm.save_stale_rules("default", ed._stale_draft["default"])
+        check(len(sm.get_stale_rules("default")) == 2, "解除できる")
+        ed.close()
+        # 設定の書き出しに入る
+        from core import settings_share as ss
+        snap = ss.snapshot_preset(sm, "default") if "default" in sm.get_quick_nav_presets() else None
+        check(snap is None or snap.get("stale_plugins"), "プリセットの書き出しに含まれる")
+    finally:
+        spd.StalePluginDialog.exec = _exec
+        w.close()
+    finish(not fails)
+
+
+run(s1, delay=300)

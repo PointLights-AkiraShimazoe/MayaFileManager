@@ -41,11 +41,23 @@ def _mfm_open(_p, _t):
     import maya.cmds as cmds
     import maya.api.OpenMaya as om2
     done = []
+    # r157（ユーザー指示 2026-12-02）: スクリプトエディターで «どこからどこまでが
+    # Maya のメッセージか» を分かるようにする。Manager の行は必ず
+    # «[Maya File Manager]» で始め、開く前後に区切りを入れる。間に出る Error は
+    # Maya がシーンを読み込む時に出したもの（Manager のエラーではない）。
+    try:
+        print("// [Maya File Manager] " + _t["begin"] % _p)
+    except Exception:
+        pass
     cid = om2.MSceneMessage.addCallback(om2.MSceneMessage.kAfterOpen,
                                         lambda *a: done.append(1))
     try:
         try:
             cmds.file(_p, open=True, force=True, ignoreVersion=True)
+            try:
+                print("// [Maya File Manager] " + _t["end_ok"])
+            except Exception:
+                pass
             return None
         except Exception as e:
             if not done:
@@ -61,13 +73,13 @@ def _mfm_open(_p, _t):
     arnold = any(".ai_" in l for l in lines)
     # r150: 詳細はスクリプトエディターへ（ダイアログは出さない）
     try:
-        out = ["", "// Maya File Manager: " + _t["head"] % len(lines)]
+        out = ["", "// [Maya File Manager] " + _t["head"] % len(lines)]
         out += ["//   " + l for l in lines]
         if arnold:
             out.append("// " + _t["arnold"])
         out.append("// " + _t["why"])
         print("\n".join(out))
-        om2.MGlobal.displayWarning("Maya File Manager: " + _t["head"] % len(lines))
+        om2.MGlobal.displayWarning("[Maya File Manager] " + _t["head"] % len(lines))
     except Exception:
         pass
     # r151: Arnold（mtoa）が入っているのに読み込まれていないなら «a»。
@@ -149,6 +161,13 @@ def texts() -> dict:
     """スクリプトエディターへ書く文言（Manager の表示言語で）。"""
     from core.i18n import tr
     return {
+        "begin": tr("シーンを開きます: %s（この下に続く Error / Warning は、Maya がシーンを"
+                    "読み込む時に出すものです）",
+                    "Opening the scene: %s (the Errors / Warnings below come from Maya "
+                    "while it reads the scene)"),
+        "end_ok": tr("シーンを開きました（ここまでの Maya のメッセージはシーンの中身によるもの"
+                     "です）。",
+                     "Scene opened (the Maya messages above come from the scene's contents)."),
         "head": tr("シーンは開きましたが、読み込み中に Maya がエラーを出しました（%d 行）。",
                    "The scene was opened, but Maya reported errors while reading it (%d lines)."),
         "arnold": tr("「.ai_」で始まるのは Arnold（mtoa）のアトリビュートです。"

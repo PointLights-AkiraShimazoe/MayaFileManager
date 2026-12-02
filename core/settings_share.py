@@ -14,7 +14,8 @@
   メイン     … 設定の «好み» の部分（SHARE_KEYS）＋ 共通の自動命名 ＋
                リファレンスプリセット。その PC だけの値（窓の位置・最後にいた
                場所・Maya の場所や起動引数・ポート番号など）は含めない
-  プリセット … Preset バーのプリセット（ボタンの並び）＋ そのプリセットの自動命名
+  プリセット … Preset バーのプリセット（ボタンの並び）＋ そのプリセットの自動命名 ＋
+               無いプラグインの記述の扱い（r158）
   プロファイル … メインを名前付きで複数持ったもの。«default» は必ずある
 
 共有ファイル（*.mfmshare、UTF-8 の JSON）
@@ -94,7 +95,11 @@ def snapshot_preset(sm, name):
     if items is None:
         raise ShareError("no such preset: %s" % name)
     naming = sm._global_state.get("auto_naming_by_preset", {}).get(name)
-    return {"items": copy.deepcopy(items), "naming": copy.deepcopy(naming)}
+    out = {"items": copy.deepcopy(items), "naming": copy.deepcopy(naming)}
+    stale = sm.get_stale_rules(name) if hasattr(sm, "get_stale_rules") else {}
+    if stale:
+        out["stale_plugins"] = copy.deepcopy(stale)      # r158: 無いプラグインの扱い
+    return out
 
 
 def apply_presets(sm, incoming, mapping):
@@ -116,6 +121,13 @@ def apply_presets(sm, incoming, mapping):
             per[dst] = copy.deepcopy(data["naming"])
         else:
             per.pop(dst, None)
+        if hasattr(sm, "save_stale_rules"):
+            sp_per = dict(sm._global_state.get(sm.STALE_KEY, {}) or {})
+            if data.get("stale_plugins"):
+                sp_per[dst] = copy.deepcopy(data["stale_plugins"])
+            else:
+                sp_per.pop(dst, None)
+            sm._global_state[sm.STALE_KEY] = sp_per
         done.append((src, dst, kind))
     if done:
         sm._global_state["auto_naming_by_preset"] = per
