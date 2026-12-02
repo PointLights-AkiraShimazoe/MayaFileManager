@@ -88,6 +88,13 @@ def s1():
           "全部入っていれば何も出さない")
     check(sp.check(os.path.join(d, "x.fbx"), set()) is None, "シーン以外は見ない")
 
+    # commandPort は 1 行 = 1 命令。改行が入ると Maya が実行できず一覧が取れない
+    # （実機 2026-12-02: 点検が飛ばされて一覧が出なかった）
+    check("\n" not in sp.AVAIL_CODE and "\r" not in sp.AVAIL_CODE,
+          "使えるプラグインを聞く式は 1 行（commandPort で実行できる）")
+    compile(sp.AVAIL_CODE, "<avail>", "eval")
+    check(sp.parse_avail('MFMPLUGS:["mtoa", "turtle"]') == {"mtoa", "turtle"}, "返事を読める")
+
     # ── 2) .ma から消す（本文は 1 バイトも変えない）──────────────────
     before = io.open(shot, "rb").read()
     n = sp.remove_requires(shot, ["oldRender2011", "mtoa"])

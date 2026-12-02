@@ -37,6 +37,9 @@ AVAIL_CODE = r'''(lambda: (lambda os, json, mel, cmds: "MFMPLUGS:" + json.dumps(
     + [p.lower() for p in (cmds.pluginInfo(q=True, listPlugins=True) or [])]))))(
     __import__("os"), __import__("json"), __import__("maya.mel", fromlist=["mel"]),
     __import__("maya.cmds", fromlist=["cmds"])))()'''
+# commandPort は «1 行 = 1 つの命令» で受け取る。改行が入ると Maya が実行できず、
+# 一覧が取れないまま点検が飛ばされていた（実機 2026-12-02）。必ず 1 行にして送る。
+AVAIL_CODE = " ".join(ln.strip() for ln in AVAIL_CODE.splitlines())
 
 
 def parse_avail(reply):
