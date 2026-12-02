@@ -98,9 +98,29 @@ def requires_of(lines):
     return out
 
 
+_NS = re.compile(r'-ns\s+"((?:[^"\\]|\\.)*)"')
+
+
+def references_with_ns(lines, scene_path=""):
+    """[(参照先のフルパス, [namespace, ...])]（ファイルごとに 1 つ・順番どおり）。"""
+    order, ns = [], {}
+    for p, n in _refs_raw(lines, scene_path):
+        k = os.path.normcase(p)
+        if k not in ns:
+            ns[k] = []
+            order.append(p)
+        if n and n not in ns[k]:
+            ns[k].append(n)
+    return [(p, ns[os.path.normcase(p)]) for p in order]
+
+
 def references_of(lines, scene_path=""):
     """file -r / -rdi で読み込むファイルのフルパス（重複なし・順番どおり）。"""
-    out, seen = [], set()
+    return [p for p, _n in references_with_ns(lines, scene_path)]
+
+
+def _refs_raw(lines, scene_path=""):
+    out = []
     base = os.path.dirname(scene_path)
     for _s, _e, text in _statements(lines):
         if not text.startswith("file ") or (" -r " not in text and " -rdi " not in text):
@@ -113,10 +133,8 @@ def references_of(lines, scene_path=""):
         if not (os.path.isabs(p) or re.match(r"^[A-Za-z]:[\\/]", p)) and base:
             p = os.path.join(base, p)
         p = os.path.normpath(p)
-        k = os.path.normcase(p)
-        if k not in seen:
-            seen.add(k)
-            out.append(p)
+        m = _NS.search(text)
+        out.append((p, m.group(1) if m else ""))
     return out
 
 
@@ -358,13 +376,15 @@ def check(path, available, budget_sec=1.5):
     for n in top_all:
         if n.lower() not in avail and n not in top:
             top.append(n)
-    refs = []
+    refs, ns = [], {}
     if low.endswith(".ma"):
         try:
-            refs = references_of(read_header(path), path)
+            rn = references_with_ns(read_header(path), path)
+            refs = [p for p, _n in rn]
+            ns = {p: n for p, n in rn}
         except Exception:
             refs = []
     found, done = sources(refs, top, avail=avail, budget_sec=budget_sec) if refs else ({}, True)
     if not top and not found:
         return None
-    return {"path": path, "top": top, "refs": found, "complete": done}
+    return {"path": path, "top": top, "refs": found, "complete": done, "ref_ns": ns}

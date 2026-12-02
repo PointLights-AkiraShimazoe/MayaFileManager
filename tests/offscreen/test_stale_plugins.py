@@ -12,6 +12,8 @@ import struct
 from _common import *  # noqa: F401,F403
 from _common import app, sm, tmpdir, finish, run, QTest
 from core import stale_plugins as sp
+from core.compat import QLabel
+from core.compat import QtWidgets as _QtW
 
 fails = []
 
@@ -121,14 +123,35 @@ def s1():
     from ui import stale_plugin_dialog as spd
     info = sp.check(shot, {"mtoa"})
     dlg = spd.StalePluginDialog(info, "open")
-    check([n for n, _c in dlg.rows] == ["fooPlug", "refOnlyOld"]
-          or [n for n, _c in dlg.rows] == ["fooPlug", "oldRender2011", "refOnlyOld"],
-          "このファイルと参照先のプラグインが並ぶ（%r）" % [n for n, _c in dlg.rows])
+    # 分け方: «このファイル» と «参照先»（参照先はファイルごと）
+    mine = [n for n, _c, p in dlg.rows if p == shot]
+    theirs = [(n, os.path.basename(p)) for n, _c, p in dlg.rows if p != shot]
+    check(mine == ["fooPlug"], "このファイルのプラグイン（2) で消した後なので fooPlug だけ）（%r）" % mine)
+    check(sorted(theirs) == [("oldRender2011", "ref.ma"), ("refOnlyOld", "ref.ma")],
+          "参照先はファイルごとに並ぶ（%r）" % theirs)
     check(dlg.skip_btn.text() in ("削除せず開く", "Open without removing"), "«削除せず開く»")
+    tops = [dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())]
+    check(len(tops) == 2 and tops[1].text(0) in ("参照先", "References") and tops[1].childCount() == 1,
+          "カテゴリは «このファイル» と «参照先»、参照先の下にファイル")
+    gw = dlg.tree.itemWidget(tops[1].child(0), 0)
+    labels = [w.text() for w in gw.findChildren(QLabel)]
+    check(labels[0] == "ref.ma" and labels[1] == "chr" and labels[2].endswith("ref.ma"),
+          "参照先の見出しは «ファイル名・namespace・フルパス» の順（%r）" % labels)
+    check("なし" in dlg.plan_label.text() or "none" in dlg.plan_label.text(), "未判別は OFF（書き換えなし）")
+    dlg.switch("fooPlug").setChecked(True)
+    check(os.path.normcase(shot) in os.path.normcase(dlg.plan_label.text()),
+          "ON にすると書き換えるファイルがフルパスで出る")
+    dlg.switch("refOnlyOld").setChecked(True)
+    check(all("ref.ma" not in k for k in dict(dlg.plan())),
+          "参照先のスイッチが ON でも «参照先も修正» が OFF なら扱わない")
+    dlg._apply_sel("none", refs[0])
+    check(not dlg.switch("refOnlyOld").isChecked() and dlg.switch("fooPlug").isChecked(),
+          "ファイルごとの選択ボタンはそのファイルの行だけ")
+    dlg.switch("fooPlug").setChecked(False)
     dlg.select_none()
     check(dlg.selected() == [], "全解除")
     dlg.toggle()
-    check(len(dlg.selected()) == len(dlg.rows), "選択トグル")
+    check(all(cb.isChecked() for _n, cb, _p in dlg.rows), "選択トグル")
     dlg.select_none()
     dlg._run()
     check(dlg.choice == spd.SKIP, "何も選ばずに実行 → 削除せず開くと同じ")
@@ -229,13 +252,21 @@ def s1():
         io.open(shot, "w", encoding="utf-8", newline="\n").write(MA % {"ref": ref})
         info = sp.check(shot, {"mtoa"})
         dlg3 = spd.StalePluginDialog(info, "open", rules=rules, preset="default")
-        st = {n: cb.isChecked() for n, cb in dlg3.rows}
-        txt = {n: cb.text() for n, cb in dlg3.rows}
+        st = {}
+        txt = {}
+        it = _QtW.QTreeWidgetItemIterator(dlg3.tree)
+        while it.value():
+            item = it.value()
+            if item.text(1):
+                txt.setdefault(item.text(1), item.text(2))
+            it += 1
+        for n, cb, _p in dlg3.rows:
+            st.setdefault(n, cb.isChecked())
         check(st.get("fooPlug") is True and st.get("oldRender2011") is False,
               "登録済みは «削除＝ON／残す＝OFF» で出る（%r）" % st)
         check(st.get("refOnlyOld") is False and ("未判別" in txt["refOnlyOld"] or "undecided" in txt["refOnlyOld"]),
               "未登録は «未判別» と出て OFF（%r）" % txt)
-        dict(dlg3.rows)["oldRender2011"].setChecked(True)
+        dlg3.switch("oldRender2011").setChecked(True)
         new, changed = dlg3.registration()
         check(new == {"refOnlyOld": False} and changed == {"oldRender2011": True},
               "未判別の決定と、登録と違う決定を分けて返す（%r / %r）" % (new, changed))
