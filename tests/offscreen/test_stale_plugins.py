@@ -130,10 +130,17 @@ def s1():
     check(sorted(theirs) == [("oldRender2011", "ref.ma"), ("refOnlyOld", "ref.ma")],
           "参照先はファイルごとに並ぶ（%r）" % theirs)
     check(dlg.skip_btn.text() in ("削除せず開く", "Open without removing"), "«削除せず開く»")
-    check(not dlg.refs_frame.isEnabled() and not dlg.refs_cb.isChecked(),
-          "参照先の枠は «参照先も修正» が OFF の間は操作不能")
+    ref_cb = dlg.switch("refOnlyOld")
+    check(not dlg.refs_cb.isChecked() and not ref_cb.isEnabled(),
+          "«参照先も修正» が OFF の間は参照先のスイッチを変えられない")
+    # OFF でも開閉と見ることはできる（2026-12-04 の指摘）
+    dlg.set_expanded(refs[0], False)
+    check(dlg.refs_frame.isEnabled() and not dlg.is_expanded(refs[0]),
+          "OFF でも参照先のカードを開閉できる")
+    dlg.set_expanded(refs[0], True)
+    check(dlg.is_expanded(refs[0]), "OFF でも開ける")
     dlg.refs_cb.setChecked(True)
-    check(dlg.refs_frame.isEnabled(), "ON にすると参照先の一覧を操作できる")
+    check(ref_cb.isEnabled(), "ON にすると参照先のスイッチを変えられる")
     dlg.refs_cb.setChecked(False)
     labels = [w.text() for w in dlg.refs_frame.findChildren(QLabel)]
     i = labels.index("ref.ma")

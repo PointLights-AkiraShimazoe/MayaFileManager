@@ -38,7 +38,15 @@ def _sel_icon(kind, size=18):
     """選択ボタンの絵（全選択＝チェック入りの箱／全解除＝空の箱／トグル＝半分の箱）。"""
     from core.compat import QPixmap, QPainter, QPen, QColor, QIcon, QBrush
     from core.theme_engine import qss_vars
-    col = QColor(qss_vars()["on_surface"])
+    v = qss_vars()
+    icon = QIcon()
+    for mode, role in ((QIcon.Normal, "on_surface"), (QIcon.Disabled, "on_surface_dim")):
+        icon.addPixmap(_sel_pixmap(kind, size, QColor(v[role])), mode)
+    return icon
+
+
+def _sel_pixmap(kind, size, col):
+    from core.compat import QPixmap, QPainter, QPen, QColor, QBrush
     pm = QPixmap(size, size)
     pm.fill(QColor(0, 0, 0, 0))
     pt = QPainter(pm)
@@ -62,7 +70,7 @@ def _sel_icon(kind, size=18):
                                           for x, y in ((m, m + r), (m + r, m), (m + r, m + r))]))
     finally:
         pt.end()
-    return QIcon(pm)
+    return pm
 
 
 def _qss():
@@ -193,6 +201,7 @@ class StalePluginDialog(QDialog):
         self._groups = {}                    # ファイル → [QCheckBox]
         self._bodies = {}                    # ファイル → (本体, 開閉ボタン)
         self._counts = {}                    # ファイル → 件数のラベル
+        self._editables = {}                 # ファイル → 内容を変える部品（選択ボタン・行）
         self._measure(path, top, per_ref, ns)
 
         # ── 開くファイル ──
@@ -256,8 +265,10 @@ class StalePluginDialog(QDialog):
             area.setMinimumHeight(200)
             rl.addWidget(area)
             lay.addWidget(self.refs_frame, 3)
-            self.refs_cb.toggled.connect(self.refs_frame.setEnabled)
-            self.refs_frame.setEnabled(False)          # 既定は OFF（操作不能）
+            # OFF の間は内容（スイッチ・選択ボタン）だけ変えられない。開閉と見ることはできる
+            # （ユーザー指示 2026-12-04: «内容変更ができないだけで見ることは可能に»）
+            self.refs_cb.toggled.connect(self._sync_refs_editable)
+            self._sync_refs_editable(False)            # 既定は OFF
         else:
             self.refs_cb.setVisible(False)
             self.refs_frame.setVisible(False)
@@ -300,7 +311,7 @@ class StalePluginDialog(QDialog):
         self._w_ns = min(220, max([_adv(fm, t) for t in nss] + [_adv(fm, "namespace")]) + 16)
         self._w_count = _adv(fm, tr("削除 99 / 99", "Remove 99 / 99")) + 8
         names = list(top) + [n for v in per_ref.values() for n in v]
-        self._w_sw = max(_adv(fm, tr("削除", "Remove")) + 70, 104)   # «削除» と選択ボタン 3 個
+        self._w_sw = max(_adv(fm, tr("削除", "Remove")) + 8, 30)     # スイッチだけの幅
         self._w_plug = min(320, max([_adv(fm, n) for n in names] + [_adv(fm, tr("プラグイン", "Plug-in"))]) + 20)
         self._w_stat = max(_adv(fm, t) for t in (tr("登録", "Saved"), tr("未判別", "Undecided"),
                                                  tr("削除", "Remove"), tr("残す", "Keep"))) + 16
@@ -370,15 +381,13 @@ class StalePluginDialog(QDialog):
         v = QVBoxLayout(body)
         v.setContentsMargins(0, 0, 0, 4)
         v.setSpacing(0)
-        colh, hl = _strip("mfmStaleColHead", (self.INDENT, 2, 8, 2))
+        # 選択ボタンは見出しの帯の一行上、スイッチの列の真上から（ユーザー指示 2026-12-04:
+        # «削除の列がスイッチだけなのに、ヘッダーのせいで無駄に広い»）
         sw = QWidget()
         sw.setObjectName("mfmStaleSel")
-        sw.setFixedWidth(self._w_sw)
         sl = QHBoxLayout(sw)
-        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setContentsMargins(self.INDENT - 4, 2, 8, 0)
         sl.setSpacing(0)
-        sl.addWidget(_lab(tr("削除", "Remove"), role="mfmStaleHead"))
-        sl.addSpacing(6)
         for kind_, tip in (("all", tr("全選択", "Select all")),
                            ("none", tr("全解除", "Clear all")),
                            ("toggle", tr("選択トグル", "Invert selection"))):
@@ -389,7 +398,9 @@ class StalePluginDialog(QDialog):
             b.clicked.connect(lambda _c=False, k=kind_, fp=fpath: self._apply_sel(k, fp))
             sl.addWidget(b)
         sl.addStretch(1)
-        hl.addWidget(sw)
+        v.addWidget(sw)
+        colh, hl = _strip("mfmStaleColHead", (self.INDENT, 2, 8, 2))
+        hl.addWidget(_lab(tr("削除", "Remove"), self._w_sw, "mfmStaleHead"))
         hl.addWidget(_lab(tr("プラグイン", "Plug-in"), self._w_plug, "mfmStaleHead"))
         hl.addWidget(_lab(tr("登録", "Saved"), self._w_stat, "mfmStaleHead",
                           tip=tr("プリセットに登録した扱い（未判別＝まだ登録していない）",
@@ -397,6 +408,7 @@ class StalePluginDialog(QDialog):
         hl.addStretch(1)
         v.addWidget(colh)
         self._groups[fpath] = []
+        self._editables[fpath] = [sw]
         for i, n in enumerate(names):
             rule = self.rules.get(n.lower())
             cb = QCheckBox()
@@ -419,6 +431,7 @@ class StalePluginDialog(QDialog):
             rl.addWidget(st)
             rl.addStretch(1)
             v.addWidget(row)
+            self._editables[fpath].append(row)
             cb.toggled.connect(lambda _on, fp=fpath: self._update_count(fp))
             self.rows.append((n, cb, fpath))
             self._groups[fpath].append(cb)
@@ -430,6 +443,15 @@ class StalePluginDialog(QDialog):
         if lab is not None:
             lab.setText(tr("削除 %d / %d", "Remove %d / %d")
                         % (sum(1 for cb in cbs if cb.isChecked()), len(cbs)))
+
+    def _sync_refs_editable(self, on):
+        for p in self.ref_files:
+            for w in self._editables.get(p, []):
+                w.setEnabled(bool(on))
+
+    def refs_editable(self):
+        """参照先の内容を変えられるか（«参照先も修正» が ON か）。"""
+        return bool(self.has_refs and self.refs_cb.isChecked())
 
     # ── 開閉 ──
     def set_expanded(self, fpath, on):
