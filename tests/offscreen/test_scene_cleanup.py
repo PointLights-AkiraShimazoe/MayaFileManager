@@ -98,8 +98,13 @@ s_shot = sc.scan_ma(shot)
 check(s_shot["usd"] and s_shot["techenum"] == 3 and s_shot["unit"] == "ntsc",
       "開くファイル: USD の設定ノードと techniqueEnum の addAttr 3 件（%r）" % s_shot)
 info = sc.check(shot, {"mtoa", "mayausdplugin"})
-check(info is not None and info["top"] == [] and set(info["extras"]) == {shot, ref}
-      and info["extras"][ref].get("fps_diff") and info["usd_available"],
+def _n(p):
+    return os.path.normcase(os.path.normpath(p))
+
+
+ex = {_n(k): v for k, v in ((info or {}).get("extras") or {}).items()}
+check(info is not None and info["top"] == [] and set(ex) == {_n(shot), _n(ref)}
+      and ex[_n(ref)].get("fps_diff") and info["usd_available"],
       "無いプラグインが無くても、その他の項目があれば一覧を出す（%r）" % (info and info.get("extras")))
 
 # ── 2) 書き換え ──
@@ -146,7 +151,8 @@ lk = dlg.extra("locknode", ref)
 check(lk is not None and not lk.isEnabled(), "参照先の項目は «参照先も修正» が OFF の間は変えられない")
 usd.setCurrentIndex(usd.findData("remove"))
 ops = dict(dlg.plan_ops())
-check(ops.get(shot, {}).get("usd") == "remove" and ops[shot].get("techenum") and ref not in ops,
+ops = {_n(k): v for k, v in ops.items()}
+check(ops.get(_n(shot), {}).get("usd") == "remove" and ops[_n(shot)].get("techenum") and _n(ref) not in ops,
       "直す内容に USD・techniqueEnum が入る。参照先は OFF なので入らない（%r）" % ops)
 dlg.refs_cb.setChecked(True)
 lk.setChecked(True)
