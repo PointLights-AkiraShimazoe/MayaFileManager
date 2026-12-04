@@ -107,6 +107,18 @@ check(info is not None and info["top"] == [] and set(ex) == {_n(shot), _n(ref)}
       and ex[_n(ref)].get("fps_diff") and info["usd_available"],
       "無いプラグインが無くても、その他の項目があれば一覧を出す（%r）" % (info and info.get("extras")))
 
+# 拡張子付きの requires（Maya 同梱の renderSetup.py 等）は «無い» にしない（実機 2026-12-05）
+rs = os.path.join(d, "rs.ma").replace("\\", "/")
+io.open(rs, "w", encoding="utf-8", newline="\n").write(
+    '//Maya ASCII 2027 scene\nrequires maya "2027";\nrequires "renderSetup.py" "1.0";\n'
+    'requires "realOld" "1.0";\ncreateNode transform -n "x";\n')
+from core import stale_plugins as _sp
+r_rs = _sp.check(rs, {"rendersetup"})
+check(r_rs is not None and r_rs["top"] == ["realOld"],
+      "拡張子付きの renderSetup.py は使えるプラグインと照合する（%r）" % (r_rs and r_rs["top"]))
+check(_sp.plugin_key("renderSetup.py") == _sp.plugin_key("renderSetup") == "rendersetup"
+      and _sp.plugin_key("mtoa.mll") == "mtoa", "拡張子を外して比べる")
+
 # ── 2) 書き換え ──
 import shutil
 a = shot + ".a.ma"

@@ -42,6 +42,20 @@ AVAIL_CODE = r'''(lambda: (lambda os, json, mel, cmds: "MFMPLUGS:" + json.dumps(
 AVAIL_CODE = " ".join(ln.strip() for ln in AVAIL_CODE.splitlines())
 
 
+_PLUG_EXTS = (".nll.dll", ".mll", ".py", ".pyc", ".so", ".bundle", ".dll", ".lib")
+
+
+def plugin_key(name):
+    """プラグイン名の比べ方: 小文字で、拡張子（.py / .mll / .so / .bundle 等）を外す。
+    requires には «renderSetup.py» のように拡張子付きで書かれるものがあり、使えるプラグインの
+    一覧（ファイル名から拡張子を外したもの）と合わずに «無い» と誤って出ていた（実機 2026-12-05）。"""
+    k = str(name or "").strip().lower()
+    for ext in _PLUG_EXTS:
+        if k.endswith(ext) and len(k) > len(ext):
+            return k[:-len(ext)]
+    return k
+
+
 def parse_avail(reply):
     import json
     s = str(reply or "")
@@ -141,9 +155,10 @@ def _refs_raw(lines, scene_path=""):
 def missing_plugins(reqs, available):
     """available（小文字の名前の集合）に無いプラグイン名（重複なし・順番どおり）。"""
     out, seen = [], set()
+    avail = {plugin_key(a) for a in (available or ())}
     for name, _s, _e in reqs:
-        k = name.lower()
-        if k in available or k in seen:
+        k = plugin_key(name)
+        if k in avail or k in seen:
             continue
         seen.add(k)
         out.append(name)
@@ -190,7 +205,7 @@ def sources(refs, names, avail=None, budget_sec=1.5, depth=2):
         except OSError:
             continue
         for n in file_requires(p, 2000):
-            if n.lower() in want or (avail is not None and n.lower() not in avail):
+            if n.lower() in want or (avail is not None and plugin_key(n) not in avail):
                 key = want.get(n.lower(), n)
                 lst = found.setdefault(key, [])
                 if p not in lst:
@@ -379,11 +394,11 @@ def check(path, available, budget_sec=1.5):
     low = path.lower()
     if not low.endswith((".ma", ".mb")) or available is None:
         return None
-    avail = {a.lower() for a in available}
+    avail = {plugin_key(a) for a in available}
     top_all = file_requires(path)
     top = []
     for n in top_all:
-        if n.lower() not in avail and n not in top:
+        if plugin_key(n) not in avail and n not in top:
             top.append(n)
     refs, ns = [], {}
     if low.endswith(".ma"):

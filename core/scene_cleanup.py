@@ -137,7 +137,7 @@ def check(path, available, budget_sec=1.5):
         info = {"path": path, "top": [], "refs": {}, "complete": True, "ref_ns": ns}
     info["extras"] = extras
     info["unit"] = unit
-    info["usd_available"] = any(a.lower() == USD_PLUGIN.lower() for a in available)
+    info["usd_available"] = any(sp.plugin_key(a) == USD_PLUGIN.lower() for a in available)
     return info
 
 
