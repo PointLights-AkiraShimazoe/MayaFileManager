@@ -1902,7 +1902,8 @@ class MainWindowDccMixin:
                 avail = self._maya_avail_plugins()
             except Exception:
                 avail = None
-            return sp.check(path, avail) if avail is not None else None
+            from core import scene_cleanup as sc
+            return sc.check(path, avail) if avail is not None else None
         self._run_bg(_work, lambda info: self._stale_after_check(path, kind, go, info))
         return None
 
@@ -1924,7 +1925,7 @@ class MainWindowDccMixin:
         if d.choice == SKIP:
             return go()
         self._stale_top = path
-        return self._stale_apply(list(d.plan()), go)
+        return self._stale_apply(list(d.plan_ops()), go)
 
     def _ask_register_stale(self, preset, rows):
         """rows = [(名前, これまで(None/True/False), 今回(bool))]。保存するなら True。"""
@@ -1949,16 +1950,27 @@ class MainWindowDccMixin:
     def _stale_maybe_register(self, dlg, preset, rules):
         """未登録のプラグインがあれば登録するか、登録と違う選択なら更新するかを聞く。"""
         new, changed = dlg.registration()
-        if not (new or changed) or not hasattr(self._sm, "save_stale_rules"):
+        if not hasattr(self._sm, "save_stale_rules"):
             return
+        from core import cleanup_rules as cr
         low = {k.lower(): v for k, v in (rules or {}).items()}
         rows = [(n, None, bool(v)) for n, v in new.items()]
         rows += [(n, bool((low.get(n.lower()) or {}).get("remove")), bool(v)) for n, v in changed.items()]
+        cnew, cchanged = dlg.registration_cleanup() if hasattr(dlg, "registration_cleanup") else ({}, {})
+        saved = cr.cleanup_rules(rules)
+        rows += [(cr.item_title(k), None, v, k) for k, v in cnew.items()]
+        rows += [(cr.item_title(k), saved.get(k), v, k) for k, v in cchanged.items()]
+        if not rows:
+            return
         if not self._ask_register_stale(preset, rows):
             return
         out = dict(rules or {})
         for n, v in list(new.items()) + list(changed.items()):
             out[n.lower()] = {"name": n, "remove": bool(v)}
+        cl = dict(saved)
+        cl.update(cnew)
+        cl.update(cchanged)
+        out = cr.with_cleanup(out, cl)
         self._sm.save_stale_rules(preset, out)
         self.statusBar().showMessage(tr("今回の判別をプリセット «%s» に保存しました",
                                         "Saved the choices to preset \"%s\"") % preset)
@@ -1983,8 +1995,8 @@ class MainWindowDccMixin:
         if _sg.needs_fix(fpath):
             self._ask_readonly_then(
                 fpath, lambda: self._stale_writable(rest, ok + [(fpath, names)], go),
-                note=tr("プラグインの記述を消すため、このファイルを書き換えます。",
-                        "This file is rewritten to remove the plug-in entries."),
+                note=tr("シーンクリーンアップのため、このファイルを書き換えます。",
+                        "This file is rewritten for the scene cleanup."),
                 declined=lambda: self._stale_writable(rest, ok, go))
             return None
         return self._stale_writable(rest, ok + [(fpath, names)], go)
@@ -2004,7 +2016,7 @@ class MainWindowDccMixin:
         if not files:
             return go()
         import threading
-        from core import stale_plugins as sp
+        from core import scene_cleanup as sc
         from ui.stale_plugin_dialog import StaleProgressDialog, StalePump
         top = os.path.normcase(str(getattr(self, "_stale_top", "") or ""))
         n = len(files)
@@ -2033,8 +2045,7 @@ class MainWindowDccMixin:
         def _work():
             out = []
             try:
-                self._stale_maya_progress("start", n, 0, tr("プラグインの記述を消しています…",
-                                                            "Removing plug-in entries…"))
+                self._stale_maya_progress("start", n, 0, tr("シーンクリーンアップ中…", "Scene cleanup…"))
                 for i, (fpath, names) in enumerate(files, 1):
                     pump.sig.emit(("file", i, n, fpath))
                     label = (tr("開くファイル", "File to open") if os.path.normcase(fpath) == top
@@ -2049,8 +2060,9 @@ class MainWindowDccMixin:
                             _l[0] = pct
                             pump.sig.emit(("bytes", done_b, total_b))
                     try:
-                        c = sp.remove_from(fpath, names, progress=_prog)
-                        out.append((fpath, c, None))
+                        ops = names if isinstance(names, dict) else {"plugins": list(names)}
+                        r = sc.apply(fpath, ops, progress=_prog)
+                        out.append((fpath, sum(r.values()), None))
                     except Exception as e:
                         out.append((fpath, 0, str(e)))
             finally:
@@ -2064,7 +2076,7 @@ class MainWindowDccMixin:
         okc = [(p, c) for p, c, err in results if not err]
         if okc:
             self.statusBar().showMessage(
-                tr("プラグインの記述を消しました: %s", "Removed plug-in entries: %s")
+                tr("シーンクリーンアップで直しました: %s", "Scene cleanup fixed: %s")
                 % ", ".join("%s (%d)" % (Path(p).name, c) for p, c in okc))
         if bad:
             box = QMessageBox(self)

@@ -355,7 +355,7 @@ class QuickNavPresetEditor(QDialog):
         self._tabs.addTab(self._build_naming_tab(),
                           tr("自動命名", "Auto Naming"))
         self._tabs.addTab(self._build_stale_tab(),
-                          tr("プラグイン整理情報", "Plug-in cleanup"))
+                          tr("シーンクリーンアップ", "Scene cleanup"))
 
         # Buttons
         btn_row2 = QHBoxLayout()
@@ -546,18 +546,24 @@ class QuickNavPresetEditor(QDialog):
         if self._current_preset and hasattr(self, "_naming_enabled_cb"):
             self._naming_draft[self._current_preset] = self._collect_naming()
 
-    # ── 無いプラグインの記述の扱い（r158）──────────────────────────────
+    # ── シーンクリーンアップ（r158。ユーザー指示 2026-12-04: 対応内容別のカテゴリで表示）──
     def _build_stale_tab(self):
+        from core import cleanup_rules as cr
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(6, 6, 6, 6)
-        hint = QLabel(tr("登録済みの削除／残す", "Saved remove/keep"))
-        hint.setToolTip(tr(
-            "シーンを開く時に «この PC に無いプラグイン» の一覧で選んだ «削除／残す» です。\n"
-            "ここで変えるか解除できます。解除すると、次に見つかった時は «未判別» に戻ります。",
-            "Remove/keep choices made in the missing plug-ins list when opening scenes.\n"
-            "Change or clear them here. Cleared ones show as undecided next time."))
-        lay.addWidget(hint)
+        lay.setSpacing(6)
+        tip = tr("シーンを開く時の «シーンクリーンアップ» の一覧で保存した判別です。\n"
+                 "ここで変えるか解除できます。解除すると、次に見つかった時は «未判別» に戻ります。",
+                 "Choices saved from the scene cleanup list when opening scenes.\n"
+                 "Change or clear them here. Cleared ones show as undecided next time.")
+        # プラグイン
+        h1 = QLabel(tr("プラグイン（削除／残す）", "Plug-ins (remove/keep)"))
+        f = h1.font()
+        f.setBold(True)
+        h1.setFont(f)
+        h1.setToolTip(tip)
+        lay.addWidget(h1)
         self._stale_box = QWidget()
         self._stale_layout = QVBoxLayout(self._stale_box)
         self._stale_layout.setContentsMargins(0, 0, 0, 0)
@@ -566,6 +572,23 @@ class QuickNavPresetEditor(QDialog):
         area.setWidgetResizable(True)
         area.setWidget(self._stale_box)
         lay.addWidget(area, 1)
+        # その他の項目（カテゴリごとに 1 行）
+        self._cleanup_combos = {}
+        for item in cr.ITEMS:
+            hd = QLabel(cr.item_title(item))
+            hd.setFont(f)
+            hd.setToolTip(cr.item_tip(item))
+            lay.addWidget(hd)
+            row = QHBoxLayout()
+            combo = _QtWidgets.QComboBox()
+            combo.addItem(tr("未判別（登録なし）", "Undecided (not saved)"), None)
+            for v, t in cr.choices(item, True):
+                combo.addItem(t, v)
+            combo.setToolTip(cr.item_tip(item))
+            combo.setObjectName("mfmCleanup_" + item)
+            row.addWidget(combo, 1)
+            lay.addLayout(row)
+            self._cleanup_combos[item] = combo
         return w
 
     def _clear_stale_rows(self):
@@ -575,6 +598,7 @@ class QuickNavPresetEditor(QDialog):
         self._stale_rows = []
 
     def _load_stale_for(self, preset: str):
+        from core import cleanup_rules as cr
         if not hasattr(self, "_stale_layout"):
             return
         self._clear_stale_rows()
@@ -582,8 +606,13 @@ class QuickNavPresetEditor(QDialog):
         if draft is None:
             draft = dict(self._sm.get_stale_rules(preset) or {}) \
                 if hasattr(self._sm, "get_stale_rules") else {}
-        for key in sorted(draft, key=lambda k: draft[k].get("name", k).lower()):
-            self._add_stale_row(key, draft[key])
+        plugs = cr.plugin_rules(draft)
+        for key in sorted(plugs, key=lambda k: plugs[k].get("name", k).lower()):
+            self._add_stale_row(key, plugs[key])
+        cl = cr.cleanup_rules(draft)
+        for item, combo in getattr(self, "_cleanup_combos", {}).items():
+            i = combo.findData(cl.get(item))
+            combo.setCurrentIndex(i if i >= 0 else 0)
 
     def _add_stale_row(self, key, rule):
         row = QWidget()
@@ -613,11 +642,13 @@ class QuickNavPresetEditor(QDialog):
         row.deleteLater()
 
     def _collect_stale(self):
+        from core import cleanup_rules as cr
         out = {}
         for row in getattr(self, "_stale_rows", []):
             out[row.property("stale_key")] = {"name": row.property("stale_name"),
                                               "remove": bool(row._combo.currentData())}
-        return out
+        cl = {item: combo.currentData() for item, combo in getattr(self, "_cleanup_combos", {}).items()}
+        return cr.with_cleanup(out, cl)
 
     def _stash_stale(self):
         if self._current_preset and hasattr(self, "_stale_layout"):

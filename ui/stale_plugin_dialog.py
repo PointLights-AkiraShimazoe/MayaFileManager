@@ -88,6 +88,7 @@ def _qss():
         "border-top-left-radius:%(r_s)spx;border-top-right-radius:%(r_s)spx;}"
         "QFrame#mfmStaleColHead{background:%(column_header)s;border:none;border-bottom:1px solid %(hairline)s;}"
         "QFrame#mfmStaleRow{background:transparent;border:none;}"
+        "QFrame#mfmStaleCat{background:transparent;border:none;}"
         "QFrame#mfmStaleRow[alt=\"true\"]{background:%(fill_subtle)s;}"
         "QFrame#mfmStaleRow:hover{background:%(state_hover)s;}"
         "QLabel,QCheckBox,QToolButton{background:transparent;}"
@@ -176,8 +177,8 @@ class StalePluginDialog(QDialog):
         self.rules = {k.lower(): v for k, v in (rules or {}).items()}
         self.preset = preset
         self.choice = CANCEL
-        self.setWindowTitle(tr("Maya File Manager — 見つからないプラグイン",
-                               "Maya File Manager — Missing plug-ins"))
+        self.setWindowTitle(tr("Maya File Manager — シーンクリーンアップ",
+                               "Maya File Manager — Scene cleanup"))
         self.setObjectName("mfmStalePlugins")
         apply_window_buttons(self)
         self.setStyleSheet(_qss())
@@ -195,7 +196,16 @@ class StalePluginDialog(QDialog):
                 per_ref.setdefault(p, [])
                 if n not in per_ref[p]:
                     per_ref[p].append(n)
+        # プラグイン以外の項目（scene_cleanup.check の extras）。ファイルごと
+        self.extras = {p: dict(v) for p, v in (info.get("extras") or {}).items()}
+        self.usd_available = bool(info.get("usd_available", True))
+        self.top_unit = info.get("unit", "")
         self.ref_files = list(per_ref.keys())
+        for p in self.extras:
+            if os.path.normcase(p) != os.path.normcase(path) and p not in self.ref_files:
+                self.ref_files.append(p)
+                per_ref.setdefault(p, [])
+        self._extra_ctls = {}                # ファイル → {項目: 部品}
         self.has_refs = bool(self.ref_files)
         self.rows = []                       # [(名前, QCheckBox, ファイル)]
         self._groups = {}                    # ファイル → [QCheckBox]
@@ -217,7 +227,7 @@ class StalePluginDialog(QDialog):
         hv.addWidget(mine_card)
         hv.addStretch(1)
         mine_area.setWidget(holder)
-        mine_area.setMinimumHeight(min(len(top), 8) * self.ROW_H + 90)
+        mine_area.setMinimumHeight(min(holder.sizeHint().height() + 4, 380))
         lay.addWidget(mine_area, 1 if not self.has_refs else 2)
 
         # ── 参照先（別の枠。直上に «参照先も修正»）──
@@ -295,7 +305,7 @@ class StalePluginDialog(QDialog):
             btns.addWidget(b)
         lay.addLayout(btns)
         self.setMinimumWidth(680)
-        self.resize(820, 680 if self.has_refs else 420)
+        self.resize(860, 780 if self.has_refs else 460)
 
     # ── 列の幅（ファイルが変わっても列が揃うよう、全体で決める）──
     def _measure(self, path, top, per_ref, ns):
@@ -314,7 +324,12 @@ class StalePluginDialog(QDialog):
         self._w_sw = max(_adv(fm, tr("削除", "Remove")) + 8, 30)     # スイッチだけの幅
         self._w_plug = min(320, max([_adv(fm, n) for n in names] + [_adv(fm, tr("プラグイン", "Plug-in"))]) + 20)
         self._w_stat = max(_adv(fm, t) for t in (tr("登録", "Saved"), tr("未判別", "Undecided"),
-                                                 tr("削除", "Remove"), tr("残す", "Keep"))) + 16
+                                                 tr("削除", "Remove"), tr("残す", "Keep"),
+                                                 tr("A: ノードを消す", "A: Delete node"),
+                                                 tr("B: mayaUsd を読み込む", "B: Load mayaUsd"))) + 16
+        self._w_ctl = max(_adv(fm, tr("B: mayaUsd を読み込む", "B: Load mayaUsd")) + 40, 120)
+        self._w_item = min(380, _adv(fm, tr("dx11Shader の参照編集（techniqueEnum）  999 件",
+                                            "dx11Shader reference edits (techniqueEnum)  999")) + 24)
 
     def _file_colhead(self, with_ns):
         fr, hl = _strip("mfmStaleColHead")
@@ -364,7 +379,20 @@ class StalePluginDialog(QDialog):
         self._counts[fpath] = count
         cl.addWidget(head)
 
-        body = self._plugin_table(fpath, names)
+        body = QWidget()
+        body.setObjectName("mfmStaleBody")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(0)
+        self._groups.setdefault(fpath, [])
+        self._editables.setdefault(fpath, [])
+        if names:
+            bl.addWidget(self._cat_label(tr("プラグイン（削除／残す）", "Plug-ins (remove/keep)")))
+            bl.addWidget(self._plugin_table(fpath, names))
+        ex = self._extra_for(fpath)
+        if ex:
+            bl.addWidget(self._cat_label(tr("その他の整理", "Other cleanup")))
+            bl.addWidget(self._extra_table(fpath, ex))
         cl.addWidget(body)
         if collapsible:
             def _flip():
@@ -408,7 +436,7 @@ class StalePluginDialog(QDialog):
         hl.addStretch(1)
         v.addWidget(colh)
         self._groups[fpath] = []
-        self._editables[fpath] = [sw]
+        self._editables.setdefault(fpath, []).append(sw)
         for i, n in enumerate(names):
             rule = self.rules.get(n.lower())
             cb = QCheckBox()
@@ -440,9 +468,155 @@ class StalePluginDialog(QDialog):
     def _update_count(self, fpath):
         lab = self._counts.get(fpath)
         cbs = self._groups.get(fpath, [])
+        on = sum(1 for cb in cbs if cb.isChecked())
+        tot = len(cbs)
+        for item, w in self._extra_ctls.get(fpath, {}).items():
+            tot += 1
+            on += 1 if self._extra_value(w) not in (None, "keep") else 0
         if lab is not None:
-            lab.setText(tr("削除 %d / %d", "Remove %d / %d")
-                        % (sum(1 for cb in cbs if cb.isChecked()), len(cbs)))
+            lab.setText(tr("対応 %d / %d", "Fix %d / %d") % (on, tot))
+
+    # ── その他の整理（USD・dx11Shader の参照編集・lockNode・フレームレート）──
+    def _extra_for(self, fpath):
+        """このファイルの «その他» の項目 [(項目, 件数・文)]。"""
+        e = self.extras.get(fpath)
+        if not e:
+            for p, v in self.extras.items():
+                if os.path.normcase(p) == os.path.normcase(fpath):
+                    e = v
+                    break
+        if not e:
+            return []
+        out = []
+        if e.get("usd"):
+            out.append(("usd", ""))
+        if e.get("techenum"):
+            out.append(("techenum", tr("%d 件", "%d") % e["techenum"]))
+        if e.get("locknode"):
+            out.append(("locknode", tr("%d 件", "%d") % e["locknode"]))
+        if e.get("fps_diff"):
+            from core.scene_cleanup import fps_text
+            out.append(("fps", tr("%s（開くファイルは %s）", "%s (scene: %s)")
+                        % (fps_text(e.get("unit")), fps_text(self.top_unit))))
+        return out
+
+    def _cat_label(self, text):
+        fr, hl = _strip("mfmStaleCat", (12, 6, 8, 2))
+        lab = _lab(text, bold=True)
+        hl.addWidget(lab)
+        hl.addStretch(1)
+        return fr
+
+    def _extra_table(self, fpath, items):
+        from core import cleanup_rules as cr
+        cl_rules = cr.cleanup_rules(self.rules) if self.rules else {}
+        body = QWidget()
+        body.setObjectName("mfmStaleBody")
+        v = QVBoxLayout(body)
+        v.setContentsMargins(0, 0, 0, 4)
+        v.setSpacing(0)
+        colh, hl = _strip("mfmStaleColHead", (self.INDENT, 2, 8, 2))
+        hl.addWidget(_lab(tr("対応", "Action"), self._w_ctl, "mfmStaleHead"))
+        hl.addWidget(_lab(tr("項目", "Item"), self._w_item, "mfmStaleHead"))
+        hl.addWidget(_lab(tr("登録", "Saved"), self._w_stat, "mfmStaleHead"))
+        hl.addStretch(1)
+        v.addWidget(colh)
+        ctls = self._extra_ctls.setdefault(fpath, {})
+        for i, (item, note) in enumerate(items):
+            row = QFrame()
+            row.setObjectName("mfmStaleRow")
+            row.setProperty("alt", i % 2 == 1)
+            row.setFixedHeight(self.ROW_H + 4)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(self.INDENT, 0, 8, 0)
+            rl.setSpacing(10)
+            saved = cl_rules.get(item)
+            if item == "fps":
+                ctl = _lab(tr("情報", "Info"), self._w_ctl, "mfmStaleDim")
+            elif item == "usd":
+                ctl = _QtW.QComboBox()
+                for val, text in cr.choices("usd", self.usd_available):
+                    ctl.addItem(text, val)
+                j = ctl.findData(saved if saved else "keep")
+                ctl.setCurrentIndex(j if j >= 0 else 0)
+                ctl.setFixedWidth(self._w_ctl)
+                ctl.currentIndexChanged.connect(lambda _i, fp=fpath: self._update_count(fp))
+            else:
+                ctl = QCheckBox(tr("消す", "Remove"))
+                ctl.setChecked(saved == "remove")
+                ctl.setFixedWidth(self._w_ctl)
+                ctl.toggled.connect(lambda _on, fp=fpath: self._update_count(fp))
+            ctl.setToolTip(cr.item_tip(item))
+            rl.addWidget(ctl)
+            title = cr.item_title(item) + (("  " + note) if note else "")
+            rl.addWidget(_lab(title, self._w_item, tip=cr.item_tip(item)))
+            if item == "fps":
+                st = _lab("", self._w_stat)
+            elif saved is None:
+                st = _lab(tr("未判別", "Undecided"), self._w_stat, "mfmStaleNew")
+            else:
+                st = _lab(cr.choice_text(item, saved), self._w_stat)
+            rl.addWidget(st)
+            rl.addStretch(1)
+            v.addWidget(row)
+            if item != "fps":
+                ctls[item] = ctl
+                self._editables[fpath].append(row)
+        return body
+
+    @staticmethod
+    def _extra_value(w):
+        if isinstance(w, QCheckBox):
+            return "remove" if w.isChecked() else "keep"
+        try:
+            return w.currentData()
+        except Exception:
+            return None
+
+    def extra(self, item, fpath=None):
+        """項目の部品（fpath を省くと最初のファイル）。テスト・操作用。"""
+        for p, d in self._extra_ctls.items():
+            if item in d and (fpath is None or os.path.normcase(p) == os.path.normcase(fpath)):
+                return d[item]
+        return None
+
+    def registration_cleanup(self):
+        """(未登録の決定 {項目: 値}, 登録と違う決定 {項目: 値})。開くファイルの部品を優先。"""
+        from core import cleanup_rules as cr
+        saved = cr.cleanup_rules(self.rules)
+        order = [self.info["path"]] + [p for p in self._extra_ctls if p != self.info["path"]]
+        first = {}
+        for p in order:
+            for item, w in self._extra_ctls.get(p, {}).items():
+                first.setdefault(item, self._extra_value(w))
+        new, changed = {}, {}
+        for item, val in first.items():
+            if item not in saved:
+                new[item] = val
+            elif saved[item] != val:
+                changed[item] = val
+        return new, changed
+
+    def plan_ops(self):
+        """[(ファイル, {"plugins", "usd", "techenum", "locknode"})]。参照先が先、開くファイルが最後。"""
+        path = self.info["path"]
+        files = []
+        if self.refs_editable():
+            files += list(self.ref_files)
+        files.append(path)
+        out = []
+        for f in files:
+            names = [n for n, cb, p in self.rows if p == f and cb.isChecked()]
+            ops = {"plugins": names}
+            for item, w in self._extra_ctls.get(f, {}).items():
+                val = self._extra_value(w)
+                if item == "usd":
+                    ops["usd"] = val if val in ("remove", "require") else None
+                else:
+                    ops[item] = (val == "remove")
+            if names or ops.get("usd") or ops.get("techenum") or ops.get("locknode"):
+                out.append((f, ops))
+        return out
 
     def _sync_refs_editable(self, on):
         for p in self.ref_files:
@@ -528,12 +702,21 @@ class StalePluginDialog(QDialog):
         return out
 
     def _run(self):
-        self.choice = RUN if self.plan() else SKIP
+        self.choice = RUN if self.plan_ops() else SKIP
         self.accept()
 
     def _skip(self):
         self.choice = SKIP
         self.accept()
+
+
+def _choice_texts(old, new, item=None):
+    """保存の確認の表の «これまで／今回» の文。プラグインは bool、その他の項目は値の文字列。"""
+    if item:
+        from core import cleanup_rules as cr
+        return cr.choice_text(item, old), cr.choice_text(item, new)
+    old_t = tr("未判別", "Undecided") if old is None else (tr("削除", "Remove") if old else tr("残す", "Keep"))
+    return old_t, (tr("削除", "Remove") if new else tr("残す", "Keep"))
 
 
 class StaleRegisterDialog(QDialog):
@@ -544,7 +727,8 @@ class StaleRegisterDialog(QDialog):
     プラグインごとに «これまで → 今回» を表で出す。"""
 
     def __init__(self, preset, rows, parent=None):
-        """rows = [(プラグイン名, これまで(None=未判別/True=削除/False=残す), 今回(bool))]"""
+        """rows = [(名前, これまで, 今回[, 項目])]。プラグインは None/True/False、
+        その他の項目（4 つ目に項目名）は "remove"/"require"/"keep" と None（未判別）。"""
         super().__init__(parent)
         self.setWindowTitle(tr("Maya File Manager — 判別の保存", "Maya File Manager — Save choices"))
         self.setObjectName("mfmStaleRegister")
@@ -562,16 +746,17 @@ class StaleRegisterDialog(QDialog):
         lay.addWidget(self.message)
 
         fm = self.fontMetrics()
-        w_name = min(320, max([_adv(fm, r[0]) for r in rows] + [_adv(fm, tr("プラグイン", "Plug-in"))]) + 20)
+        w_name = min(380, max([_adv(fm, r[0]) for r in rows] + [_adv(fm, tr("項目", "Item"))]) + 20)
         w_st = max(_adv(fm, t) for t in (tr("これまで", "Before"), tr("未判別", "Undecided"),
-                                         tr("削除", "Remove"), tr("残す", "Keep"))) + 18
+                                         tr("削除", "Remove"), tr("残す", "Keep"),
+                                         tr("B: mayaUsd を読み込む", "B: Load mayaUsd"))) + 18
         table = QFrame()
         table.setObjectName("mfmStaleCard")
         tl = QVBoxLayout(table)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(0)
         head, hl = _strip("mfmStaleColHead")
-        hl.addWidget(_lab(tr("プラグイン", "Plug-in"), w_name, "mfmStaleHead"))
+        hl.addWidget(_lab(tr("項目", "Item"), w_name, "mfmStaleHead"))
         hl.addWidget(_lab(tr("これまで", "Before"), w_st, "mfmStaleHead"))
         hl.addWidget(_lab(tr("今回", "Now"), w_st, "mfmStaleHead"))
         hl.addStretch(1)
@@ -582,7 +767,9 @@ class StaleRegisterDialog(QDialog):
         il.setContentsMargins(0, 0, 0, 0)
         il.setSpacing(0)
         self.row_texts = []
-        for i, (name, old, new) in enumerate(rows):
+        for i, r in enumerate(rows):
+            name, old, new = r[0], r[1], r[2]
+            item = r[3] if len(r) > 3 else None
             row = QFrame()
             row.setObjectName("mfmStaleRow")
             row.setProperty("alt", i % 2 == 1)
@@ -591,8 +778,7 @@ class StaleRegisterDialog(QDialog):
             rl.setContentsMargins(8, 0, 8, 0)
             rl.setSpacing(10)
             rl.addWidget(_lab(name, w_name))
-            old_t = tr("未判別", "Undecided") if old is None else (tr("削除", "Remove") if old else tr("残す", "Keep"))
-            new_t = tr("削除", "Remove") if new else tr("残す", "Keep")
+            old_t, new_t = _choice_texts(old, new, item)
             rl.addWidget(_lab(old_t, w_st, "mfmStaleNew" if old is None else "mfmStaleDim"))
             rl.addWidget(_lab(new_t, w_st, "mfmStaleChanged" if old is not None else None))
             rl.addStretch(1)
@@ -629,8 +815,8 @@ class StaleProgressDialog(QDialog):
 
     def __init__(self, total, kind="open", parent=None):
         super().__init__(parent)
-        self.setWindowTitle(tr("Maya File Manager — プラグインの記述を消しています",
-                               "Maya File Manager — Removing plug-in entries"))
+        self.setWindowTitle(tr("Maya File Manager — シーンクリーンアップ中",
+                               "Maya File Manager — Scene cleanup in progress"))
         self.setObjectName("mfmStaleProgress")
         self.setStyleSheet(_qss())
         self.setWindowModality(Qt.ApplicationModal)

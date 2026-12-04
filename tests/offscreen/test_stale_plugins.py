@@ -337,8 +337,8 @@ def s1():
         ed = QuickNavEditor(sm)
         ed._load_stale_for("default")
         tabs = [ed._tabs.tabText(i) for i in range(ed._tabs.count())]
-        check("プラグイン整理情報" in tabs or "Plug-in cleanup" in tabs,
-              "設定のタブ名は «プラグイン整理情報»（%r）" % tabs)
+        check("シーンクリーンアップ" in tabs or "Scene cleanup" in tabs,
+              "設定のタブ名は «シーンクリーンアップ»（%r）" % tabs)
         keys = [r.property("stale_key") for r in ed._stale_rows]
         check(set(keys) == {"fooplug", "oldrender2011", "refonlyold"}, "設定のプラグイン欄に並ぶ（%r）" % keys)
         ed._current_preset = "default"
