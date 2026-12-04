@@ -9,7 +9,7 @@
 2) Manager の p4 where にファイルのパスを渡すと、作業フォルダにファイルを指定して
    «ディレクトリ名が無効です» で実行すらできていなかった。
 3) スクリプトエディターで Manager の行と Maya の行を見分けられるようにする。
-4) ヘルプ › ログを書き出して報告（GitHub／メール）。
+4) ヘルプ › ログを書き出して報告（メールのみ。フォルダ名・ファイル名は既定で伏せる）。
 """
 import io
 import os
@@ -150,10 +150,29 @@ def s1():
           and "error.log" in names, "直近のログとエラーが入る（%r）" % names)
     check("logs/mfm_old.log" not in names, "古いログは入れない")
     check(len(zipfile.ZipFile(z).read("logs/mfm_big.log")) < 25000, "大きいログは末尾だけ")
-    u = lr.issue_url(z)
-    check(u.startswith(lr.ISSUE_NEW_URL + "?") and "body=" in u, "GitHub の Issue を開く URL")
+    check(not hasattr(lr, "issue_url") and not hasattr(lr, "ISSUE_NEW_URL"),
+          "GitHub への報告は無い（内容が公開されるため。2026-12-04 の指示）")
     m = lr.mailto_url(z)
     check(m.startswith("mailto:akira-shimazoe@pointlights.co.jp?"), "メールの宛先")
+    # フォルダ名・ファイル名を伏せる（既定）
+    secret = "C:/GameStudio/Projects/SecretShow/Seq01/c001/Anim/hero_c001.ma"
+    io.open(os.path.join(base, "logs", "mfm_new.log"), "w").write("open %s\nopen %s\n" % (secret, secret))
+    zm = lr.make_zip(os.path.join(d, "masked"), base=base)
+    txt = zipfile.ZipFile(zm).read("logs/mfm_new.log").decode("utf-8")
+    check("SecretShow" not in txt and "hero_c001" not in txt and "GameStudio" not in txt,
+          "既定はフォルダ名・ファイル名を伏せる（%r）" % txt[:80])
+    lines = txt.splitlines()
+    check(len(lines) == 2 and lines[0] == lines[1] and lines[0].endswith(".ma") and "C:/" in lines[0],
+          "同じパスは同じ記号、ドライブと拡張子は残す（%r）" % lines[:1])
+    zp = lr.make_zip(os.path.join(d, "plain"), base=base, mask=False)
+    check("SecretShow" in zipfile.ZipFile(zp).read("logs/mfm_new.log").decode("utf-8"),
+          "伏せない時はそのまま")
+    from urllib.parse import unquote
+    body_plain = unquote(lr.mailto_url(zp, True, masked=False))
+    body_mask = unquote(lr.mailto_url(zm, True, masked=True))
+    check("フォルダ名・ファイル名が含まれます" in body_plain and "許可" in body_plain and "秘密保持" in body_plain,
+          "伏せない時のメールに、作者が見ることの許可と秘密保持への同意を書く")
+    check("伏せてあります" in body_mask, "伏せた時のメールにその旨を書く")
 
     from ui.main_window import MainWindow
     import core.file_operations as fo
@@ -171,6 +190,21 @@ def s1():
     finally:
         fo.reveal_in_explorer = _rev
     check(res and os.path.isfile(res[0]) and res[1] is None, "書き出しのみで zip ができる")
+    # メールアプリが開けない時はクリップボードへ（実機 2026-12-04 «メールは開きませんでした»）
+    from core.compat import QtGui as _QG, QMessageBox as _QMB, QApplication as _QA
+    _open, _info = _QG.QDesktopServices.openUrl, _QMB.information
+    infos = []
+    _QG.QDesktopServices.openUrl = staticmethod(lambda url: False)
+    _QMB.information = staticmethod(lambda *a, **k: infos.append(a))
+    fo.reveal_in_explorer = lambda p: None
+    try:
+        res2 = w._report_with_logs(dest=os.path.join(d, "mail_out.zip"), choice="mail", mask=True)
+    finally:
+        _QG.QDesktopServices.openUrl, _QMB.information = _open, _info
+        fo.reveal_in_explorer = _rev
+    clip = _QA.clipboard().text()
+    check(res2 and infos and "akira-shimazoe@pointlights.co.jp" in clip and "伏せてあります" in clip,
+          "メールアプリが開けない時は宛先・件名・本文をコピーして知らせる")
     w.close()
     finish(not fails)
 

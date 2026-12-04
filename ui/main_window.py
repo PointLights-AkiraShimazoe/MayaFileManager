@@ -1354,33 +1354,45 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             pm = pm.scaledToWidth(width, Qt.SmoothTransformation)
         return pm
 
-    def _report_with_logs(self, dest=None, choice=None):
-        """ログを zip に書き出し、報告先（GitHub／メール）を開く（r157）。
-        dest・choice はテスト用（渡すとダイアログを出さない）。"""
+    def _report_with_logs(self, dest=None, choice=None, mask=None):
+        """ログを zip に書き出し、メールで報告する（r157）。
+        ユーザー指示 2026-12-04: GitHub は無し／フォルダ名・ファイル名を伏せるのが既定／
+        伏せない時は README の秘密保持に同意した上で送る旨を出す。
+        dest・choice・mask はテスト用（渡すとダイアログを出さない）。"""
         import os
         from core import log_report as lr
         from core.i18n import current_lang
+        from core.compat import QCheckBox
         ja = (current_lang() or "ja").startswith("ja")
         if choice is None:
             box = QMessageBox(self)
             box.setWindowTitle(tr("Maya File Manager — 不具合の報告",
                                   "Maya File Manager — Report a problem"))
-            box.setText(tr("ログを zip に書き出して報告します。報告先を選んでください。",
-                           "The logs are zipped for your report. Choose where to send it."))
+            box.setText(tr("ログを zip に書き出して、作者へメールで報告します。",
+                           "The logs are zipped and sent to the author by e-mail."))
             box.setInformativeText(tr(
-                "GitHub: 公開されます（ログ内のフォルダ名・ファイル名も見えます）\n"
-                "メール: 作者だけが読みます（zip は自分で添付してください）",
-                "GitHub: public (folder and file names in the logs are visible)\n"
-                "E-mail: only the author reads it (attach the zip yourself)"))
-            b_gh = box.addButton("GitHub", QMessageBox.AcceptRole)
-            b_mail = box.addButton(tr("メール", "E-mail"), QMessageBox.AcceptRole)
-            b_zip = box.addButton(tr("書き出しのみ", "Export only"), QMessageBox.AcceptRole)
+                "フォルダ名・ファイル名を伏せると、伏せた名前（d1, f1.ma など）で zip にします。\n"
+                "伏せない方が原因を突き止める精度は上がります。伏せずに送る場合は、README の"
+                "「ログの報告と秘密保持」に同意した上で送ってください。\n"
+                "メールは作者だけが読みます。zip はご自身で添付してください。",
+                "Hiding folder/file names replaces them with tokens (d1, f1.ma, ...).\n"
+                "Leaving them visible helps find the cause. If you send them unhidden, you agree to "
+                "the README section \"Log reports and confidentiality\".\n"
+                "Only the author reads the mail. Attach the zip yourself."))
+            cb = QCheckBox(tr("フォルダ名・ファイル名を伏せる", "Hide folder and file names"))
+            cb.setChecked(True)
+            box.setCheckBox(cb)
+            b_mail = box.addButton(tr("メールで報告", "Report by e-mail"), QMessageBox.AcceptRole)
+            b_zip = box.addButton(tr("ログ書き出しのみ", "Export logs only"), QMessageBox.AcceptRole)
             box.addButton(tr("キャンセル", "Cancel"), QMessageBox.RejectRole)
-            box.exec()
+            box.exec()      # モーダルのまま: 報告のしかたが決まるまで書き出さない
             c = box.clickedButton()
-            choice = {b_gh: "github", b_mail: "mail", b_zip: "zip"}.get(c)
+            choice = {b_mail: "mail", b_zip: "zip"}.get(c)
             if choice is None:
                 return None
+            mask = cb.isChecked()
+        if mask is None:
+            mask = True
         if dest is None:
             from ui.dialog_util import pick_save_file
             start = os.path.join(os.path.expanduser("~"), "Desktop", lr.default_name())
@@ -1391,7 +1403,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             if not dest:
                 return None
         try:
-            path = lr.make_zip(dest)
+            path = lr.make_zip(dest, mask=mask)
         except Exception as e:
             QMessageBox.warning(self, "Maya File Manager",
                                 tr("ログを書き出せませんでした: %s", "Could not export logs: %s") % e)
@@ -1401,14 +1413,28 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             reveal_in_explorer(path)
         except Exception as _e:
             _swallow(_e, "ui/main_window.py _report_with_logs(reveal)")
-        url = (lr.issue_url(path, ja) if choice == "github"
-               else lr.mailto_url(path, ja) if choice == "mail" else None)
+        url = lr.mailto_url(path, ja, mask) if choice == "mail" else None
         if url:
+            opened = False
             try:
                 from core.compat import QtGui as _QG, QtCore as _QC
-                _QG.QDesktopServices.openUrl(_QC.QUrl(url))
+                opened = bool(_QG.QDesktopServices.openUrl(_QC.QUrl(url)))
             except Exception as _e:
                 _swallow(_e, "ui/main_window.py _report_with_logs(url)")
+            if not opened:
+                # メールアプリが無い／関連付けが無い時は、何も起きずに終わらせない
+                # （実機 2026-12-04: «メールは開きませんでした»）
+                try:
+                    QApplication.clipboard().setText(lr.mail_text(path, ja, mask))
+                except Exception as _e:
+                    _swallow(_e, "ui/main_window.py _report_with_logs(clipboard)")
+                QMessageBox.information(
+                    self, tr("Maya File Manager — 不具合の報告", "Maya File Manager — Report a problem"),
+                    tr("メールアプリを開けませんでした。\n宛先・件名・本文をクリップボードにコピーしたので、"
+                       "お使いのメールに貼り付け、zip を添付して %s へ送ってください。",
+                       "Could not open a mail app.\nThe address, subject and body are copied to the "
+                       "clipboard. Paste them into your mail, attach the zip and send it to %s.")
+                    % lr.REPORT_EMAIL)
         self.statusBar().showMessage(
             tr("ログを書き出しました: %s", "Logs exported: %s") % path)
         return path, url
