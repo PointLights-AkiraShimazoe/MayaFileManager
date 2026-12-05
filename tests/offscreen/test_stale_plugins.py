@@ -230,9 +230,13 @@ def s1():
     check(off_go == ["go"], "OFF の時は点検せずにそのまま開く")
     g = w._action_blk.layout()
     pos = {name: g.getItemPosition(g.indexOf(wd)) for name, wd in
-           (("click", w._action_blk.click_combo), ("dnd", w._action_blk.dnd_combo), ("cleanup", cb))}
+           (("click", w._action_blk.click_combo), ("dnd", w._action_blk.dnd_combo),
+            ("cleanup", cb.parentWidget()))}
     check(pos["click"][0] == pos["dnd"][0] == 0 and pos["cleanup"][0] == 1,
           "クリック動作と D&D 動作は 1 段目に並び、2 段目にスイッチ（%r）" % pos)
+    rl = cb.parentWidget().layout()
+    check(rl.indexOf(cb) == rl.count() - 1 and rl.indexOf(w._action_blk.cleanup_label) == rl.count() - 2,
+          "スイッチは右端、そのすぐ左がラベル（2026-12-05 の指摘）")
     cb.setChecked(True)
     check(sm.get("stale_plugin_check") is True, "スイッチで ON にすると設定に入る")
     quick = []

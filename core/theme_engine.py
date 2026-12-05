@@ -768,6 +768,10 @@ QWidget#mfmDccBlock, QWidget#mfmActionBlock {{ background-color: {plane_header};
     padding: 0px 6px;
 }}
 #mfmDccBlock QComboBox:hover, #mfmActionBlock QComboBox:hover {{ background-color: {fill_subtle}; }}
+#mfmActionBlock QWidget#mfmCleanupRow {{ background-color: transparent; }}
+#mfmActionBlock QLabel#mfmCleanupLabel {{
+    color: {on_surface_variant}; font-size: {label_px}px; border: none; padding: 0px;
+}}
 #mfmDccBlock QToolButton, #mfmActionBlock QLabel {{
     color: {on_surface_dim};
     background-color: transparent;

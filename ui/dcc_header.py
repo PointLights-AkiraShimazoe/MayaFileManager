@@ -879,15 +879,29 @@ class ActionBlock(QWidget):
         g.addWidget(self.click_combo, 0, 1)
         g.addWidget(self.dnd_icon, 0, 2, Qt.AlignCenter)
         g.addWidget(self.dnd_combo, 0, 3)
+        # 2 段目: ラベル → スイッチ（右端に揃える。ユーザー指示 2026-12-05）。文字はコンボと同じ大きさ・色
         from core.compat import QCheckBox as _QCB
-        self.cleanup_cb = _QCB(tr("シーンクリーンアップ", "Scene cleanup"))
+        tip = tr("ON の時、Maya で開く・インポート・リファレンスする前にシーンを点検し、\n"
+                 "無いプラグインやよく出る警告の元を一覧で出して直せるようにします",
+                 "When on, scenes are checked before opening/importing/referencing in Maya,\n"
+                 "and missing plug-ins and common warning sources are listed for fixing")
+        row = QWidget()
+        row.setObjectName("mfmCleanupRow")
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(6)
+        rl.addStretch(1)
+        self.cleanup_label = QLabel(tr("シーンクリーンアップ", "Scene cleanup"))
+        self.cleanup_label.setObjectName("mfmCleanupLabel")
+        self.cleanup_label.setToolTip(tip)
+        self.cleanup_cb = _QCB()
         self.cleanup_cb.setObjectName("mfmCleanupSwitch")
-        self.cleanup_cb.setToolTip(tr(
-            "ON の時、Maya で開く・インポート・リファレンスする前にシーンを点検し、\n"
-            "無いプラグインやよく出る警告の元を一覧で出して直せるようにします",
-            "When on, scenes are checked before opening/importing/referencing in Maya,\n"
-            "and missing plug-ins and common warning sources are listed for fixing"))
-        g.addWidget(self.cleanup_cb, 1, 0, 1, 4)
+        self.cleanup_cb.setToolTip(tip)
+        self.cleanup_label.setBuddy(self.cleanup_cb)
+        self.cleanup_label.mousePressEvent = lambda _e: self.cleanup_cb.toggle()
+        rl.addWidget(self.cleanup_label)
+        rl.addWidget(self.cleanup_cb)
+        g.addWidget(row, 1, 0, 1, 4)
 
 
 def _elastic_width(w, minimum: int, maximum: int):
