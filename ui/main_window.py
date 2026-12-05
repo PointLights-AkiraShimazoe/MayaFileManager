@@ -559,6 +559,10 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             self._dnd_combo.setCurrentIndex(action_map.index(dnd_action))
         self._dnd_combo.currentIndexChanged.connect(
             lambda idx: self._sm.set("dnd_action", action_map[idx]))
+        # シーンクリーンアップ（既定 OFF。ユーザー指示 2026-12-05）
+        self._cleanup_cb = self._action_blk.cleanup_cb
+        self._cleanup_cb.setChecked(bool(self._sm.get(self.STALE_CHECK_KEY, False)))
+        self._cleanup_cb.toggled.connect(lambda on: self._sm.set(self.STALE_CHECK_KEY, bool(on)))
 
         # クイックナビ（プリセット）行は各ブラウザエリアが個別に持つ
         self._quick_nav = self._areas[0].quick_nav if self._areas else None

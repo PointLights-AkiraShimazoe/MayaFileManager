@@ -880,6 +880,49 @@ class StaleProgressDialog(QDialog):
         super().keyPressEvent(ev)
 
 
+class StaleBusyDialog(QDialog):
+    """点検の間に出す «点検しています» の窓（終わるまで閉じられない。進み具合は分からないので動く帯）。"""
+
+    def __init__(self, path, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("Maya File Manager — シーンクリーンアップ", "Maya File Manager — Scene cleanup"))
+        self.setObjectName("mfmStaleBusy")
+        self.setStyleSheet(_qss())
+        self.setWindowFlags((self.windowFlags() | Qt.CustomizeWindowHint | Qt.WindowTitleHint)
+                            & ~Qt.WindowCloseButtonHint)
+        self._running = True
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(6)
+        head = QLabel(tr("シーンを点検しています…", "Checking the scene…"))
+        f = head.font()
+        f.setBold(True)
+        head.setFont(f)
+        lay.addWidget(head)
+        self.name = QLabel(os.path.basename(str(path)))
+        lay.addWidget(self.name)
+        self.bar = _QtW.QProgressBar()
+        self.bar.setRange(0, 0)            # 動く帯
+        self.bar.setTextVisible(False)
+        lay.addWidget(self.bar)
+        self.setMinimumWidth(420)
+
+    def finish(self):
+        self._running = False
+        self.close()
+
+    def closeEvent(self, ev):
+        if self._running:
+            ev.ignore()
+            return
+        super().closeEvent(ev)
+
+    def keyPressEvent(self, ev):
+        if self._running and ev.key() == Qt.Key_Escape:
+            return
+        super().keyPressEvent(ev)
+
+
 class StalePump(QObject):
     """別スレッドの進み具合を UI スレッドへ渡す。"""
     sig = Signal(object)

@@ -114,10 +114,37 @@ def check_extras(path, refs, budget_sec=1.5):
     return found, top_unit
 
 
+_CACHE = {}
+
+
+def _cache_key(path, available):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns,
+            hash(frozenset(sp.plugin_key(a) for a in available)))
+
+
 def check(path, available, budget_sec=1.5):
-    """stale_plugins.check にプラグイン以外の項目（extras）を足す。何も無ければ None。"""
+    """stale_plugins.check にプラグイン以外の項目（extras）を足す。何も無ければ None。
+    同じファイル（大きさ・更新時刻が同じ）は覚えておき、2 回目からは読まない。"""
     if not str(path).lower().endswith((".ma", ".mb")) or available is None:
         return None
+    key = _cache_key(path, available)
+    if key is not None and key in _CACHE:
+        import copy
+        return copy.deepcopy(_CACHE[key])
+    res = _check(path, available, budget_sec)
+    if key is not None and (res is None or res.get("complete", True)):
+        import copy
+        if len(_CACHE) > 64:
+            _CACHE.clear()
+        _CACHE[key] = copy.deepcopy(res)
+    return res
+
+
+def _check(path, available, budget_sec=1.5):
     info = sp.check(path, available, budget_sec)
     refs, ns = [], {}
     if path.lower().endswith(".ma"):
@@ -161,100 +188,134 @@ def apply(path, ops, progress=None):
 
 
 def _rewrite_ma(path, names, ops, progress, res):
+    """直す所だけを探して（mmap）、その間はまとめて写す。数百 MB でも 1 行ずつ読まない
+    （実機 2026-12-05: «処理に時間がかかりすぎている»）。"""
     want = {n.lower() for n in names}
     head = sp.read_header(path)
-    drop = set()
-    for name, s, e in sp.requires_of(head):
+    edits = []                       # [(開始, 終了, 置き換え)]
+    off = 0
+    req_maya_end = None
+    for i, ln in enumerate(head):
+        b = ln.encode("utf-8", "surrogateescape")
+        if ln.startswith("requires maya ") and req_maya_end is None:
+            req_maya_end = off + len(b)
+        off += len(b)
+    # 先頭の requires（プラグイン）
+    offs = []
+    o = 0
+    for ln in head:
+        offs.append(o)
+        o += len(ln.encode("utf-8", "surrogateescape"))
+    offs.append(o)
+    for name, st, en in sp.requires_of(head):
         if name.lower() in want:
-            drop.update(range(s, e + 1))
+            edits.append((offs[st], offs[en + 1], b""))
             res["plugins"] += 1
-    add_req = ops.get("usd") == "require"
-    total = os.path.getsize(path)
-    tmp = path + ".mfmtmp"
-    done = 0
-    last_pct = [-1]
-
-    def _prog():
-        if progress:
-            pct = int(100 * done / total) if total else 100
-            if pct != last_pct[0]:
-                last_pct[0] = pct
-                progress(done, total)
+    if ops.get("usd") == "require" and req_maya_end is not None:
+        nl = b"\r\n" if head and head[0].endswith("\r\n") else b"\n"
+        edits.append((req_maya_end, req_maya_end, b'requires "%s" "1.0";' % USD_PLUGIN.encode() + nl))
+        res["usd"] = 1
+    f, mm = _mm(path)
+    if mm is None:
+        return res
     try:
-        with open(path, "rb") as src, open(tmp, "wb") as dst:
-            # 先頭（requires の並ぶ所）
-            for i, ln in enumerate(head):
-                b = ln.encode("utf-8", "surrogateescape")
-                done += len(b)
-                if i in drop:
-                    continue
-                dst.write(b)
-                if add_req and ln.startswith("requires maya "):
-                    nl = "\r\n" if ln.endswith("\r\n") else "\n"
-                    dst.write(('requires "%s" "1.0";%s' % (USD_PLUGIN, nl)).encode("utf-8"))
-                    res["usd"] = 1
-                    add_req = False
-            src.seek(done)
-            in_ed = False          # dataReferenceEdits の中
-            group = None           # [見出し行の位置(出力内), 件数, 消した数, 見出し行] を後で直す
-            buf = []               # 参照編集の塊は書き換えが要るので溜めてから出す
-            skip_usd = False
-            prev_select_shared = False
-            pending_lock = None
-            for raw in src:
-                done += len(raw)
-                if done % (8 * 1024 * 1024) < len(raw):
-                    _prog()
-                # USD の設定ノードの塊を消す（createNode 行から、次の «字下げで始まらない行» の手前まで。
-                # 直後の «lockNode -l 1 ;» もこのノードのもの）
-                if skip_usd:
-                    if raw.startswith(b"\t") or raw.startswith(b"lockNode -l 1"):
-                        continue
-                    skip_usd = False
-                if ops.get("usd") == "remove" and raw.startswith(USD_NODE):
-                    skip_usd = True
+        size = len(mm)
+
+        def line_at(pos):
+            ls = mm.rfind(b"\n", 0, pos) + 1
+            le = mm.find(b"\n", pos)
+            return ls, (size if le < 0 else le + 1)
+        if ops.get("usd") == "remove":
+            i = mm.find(USD_NODE)
+            while i >= 0:
+                if i == 0 or mm[i - 1:i] == b"\n":
+                    _ls, e = line_at(i)
+                    while e < size:
+                        ns, ne = e, line_at(e)[1]
+                        nxt = mm[ns:ne]
+                        if nxt.startswith(b"\t") or nxt.startswith(b"lockNode -l 1"):
+                            e = ne
+                            continue
+                        break
+                    edits.append((i, e, b""))
                     res["usd"] += 1
-                    continue
-                # 共有ノードの select の直後の lockNode -l 0 -lu 1;
-                if ops.get("locknode"):
-                    if raw.startswith(b"select -ne :"):
-                        prev_select_shared = True
-                    elif raw.startswith(b"lockNode -l 0 -lu 1;") and prev_select_shared:
-                        prev_select_shared = False
-                        res["locknode"] += 1
-                        continue
-                    elif not raw.startswith(b"\t"):
-                        prev_select_shared = False
-                # 参照編集
-                if ops.get("techenum"):
-                    if not in_ed and raw.lstrip().startswith(b'setAttr ".ed" -type "dataReferenceEdits"'):
-                        in_ed = True
-                        buf = [raw]
-                        continue
-                    if in_ed:
-                        buf.append(raw)
-                        if raw.rstrip().endswith(b";"):
-                            in_ed = False
-                            out, n = _fix_ref_edits(buf)
-                            res["techenum"] += n
-                            dst.write(b"".join(out))
-                            buf = []
-                        continue
-                dst.write(raw)
-            if buf:
-                dst.write(b"".join(buf))
-        _prog()
+                i = mm.find(USD_NODE, i + 1)
+        if ops.get("techenum"):
+            key = b'" "techniqueEnum" "te" " -e'
+            heads = {}
+            i = mm.find(key)
+            while i >= 0:
+                ls, le = line_at(i)
+                line = mm[ls:le]
+                if TECH_EDIT.match(line) and not line.rstrip().endswith(b";"):
+                    e = le
+                    ns, ne = le, line_at(le)[1] if le < size else le
+                    if le < size and mm[ns:ne].strip() == b"":
+                        e = ne                       # 直後の区切りの空行も
+                    edits.append((ls, e, b""))
+                    res["techenum"] += 1
+                    # このグループの見出し（"名前" 件数）を上へ探す
+                    p = ls
+                    while p > 0:
+                        ps = mm.rfind(b"\n", 0, p - 1) + 1
+                        prev = mm[ps:p]
+                        if _GROUP_HEAD.match(prev):
+                            h = heads.setdefault(ps, [p, prev, 0])
+                            h[2] += 1
+                            break
+                        if prev.lstrip().startswith(b'setAttr ".ed"'):
+                            break
+                        p = ps
+                i = mm.find(key, le)
+            for ps, (pe, line, cut) in heads.items():
+                edits.append((ps, pe, _recount(line, cut)))
+        if ops.get("locknode"):
+            for m in LOCK_AFTER_SHARED.finditer(mm):
+                ls, le = line_at(m.end() - 1)
+                edits.append((ls, le, b""))
+                res["locknode"] += 1
+        edits.sort(key=lambda x: (x[0], x[1]))
+        tmp = path + ".mfmtmp"
         try:
-            os.chmod(tmp, os.stat(path).st_mode)
-        except OSError:
-            pass
-        os.replace(tmp, path)
+            with open(tmp, "wb") as dst:
+                pos = 0
+                done = 0
+                chunk = 8 * 1024 * 1024
+
+                def pour(a, b_):
+                    nonlocal done
+                    while a < b_:
+                        e_ = min(b_, a + chunk)
+                        dst.write(mm[a:e_])
+                        done += e_ - a
+                        a = e_
+                        if progress:
+                            progress(done, size)
+                for st, en, rep in edits:
+                    if st < pos:             # 重なり（同じ所を 2 度）は飛ばす
+                        continue
+                    pour(pos, st)
+                    dst.write(rep)
+                    done += en - st
+                    pos = en
+                pour(pos, size)
+                if progress:
+                    progress(size, size)
+        except BaseException:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            raise
     finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+        mm.close()
+        f.close()
+    try:
+        os.chmod(tmp, os.stat(path).st_mode)
+    except OSError:
+        pass
+    os.replace(tmp, path)
     return res
 
 

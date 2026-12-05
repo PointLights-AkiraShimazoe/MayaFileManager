@@ -164,6 +164,19 @@ def s1():
     lines = txt.splitlines()
     check(len(lines) == 2 and lines[0] == lines[1] and lines[0].endswith(".ma") and "C:/" in lines[0],
           "同じパスは同じ記号、ドライブと拡張子は残す（%r）" % lines[:1])
+    # 実機 2026-12-05: 伏せた zip に案件名が残っていた経路をすべて塞ぐ
+    leak = ("[10:00:00 pid=1] p4: fstat ws='hero.a_PC01-SecretShow' dir='A:\\SecretShow\\Assets'\r\n"
+            "K_CHR_Heroine'\r\n"                                   # 行が割れた名前の切れ端
+            "[10:00:01] send tag='開く CHR_SecretDance.ma' thread=x\r\n"  # パスの無いファイル名
+            "[10:00:02] p4: where 'P:\\Shared drives\\SecretGeneral' rc=1\r\n"  # 空白入りのフォルダ
+            "[10:00:03] add //depot/master/SecretAssets/CHR/a.py#1\r\n"  # デポのパス
+            "[10:00:04] code 'try:\\n    pass'\r\n")              # «y:\» はドライブではない
+    io.open(os.path.join(base, "logs", "mfm_leak.log"), "w", newline="").write(leak)
+    zl = lr.make_zip(os.path.join(d, "leak"), base=base)
+    lt = zipfile.ZipFile(zl).read("logs/mfm_leak.log").decode("utf-8")
+    for kw in ("SecretShow", "hero.a", "PC01", "Heroine", "SecretDance", "SecretGeneral", "SecretAssets"):
+        check(kw not in lt, "伏せた zip に «%s» が残らない（%r）" % (kw, lt[:200]))
+    check("try:\\n    pass" in lt, "コードの «try:\\n» は壊さない（%r）" % lt[-60:])
     zp = lr.make_zip(os.path.join(d, "plain"), base=base, mask=False)
     check("SecretShow" in zipfile.ZipFile(zp).read("logs/mfm_new.log").decode("utf-8"),
           "伏せない時はそのまま")

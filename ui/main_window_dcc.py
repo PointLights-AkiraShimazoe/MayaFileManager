@@ -1889,7 +1889,8 @@ class MainWindowDccMixin:
     def _stale_gate(self, path, kind, go):
         """開く・インポート・リファレンスの前の点検。問題が無ければそのまま go()。"""
         low = str(path).lower()
-        if not low.endswith((".ma", ".mb")) or not self._sm.get(self.STALE_CHECK_KEY, True):
+        # 既定 OFF（ユーザー指示 2026-12-05: ヘッダの «シーンクリーンアップ» で ON にした時だけ）
+        if not low.endswith((".ma", ".mb")) or not self._sm.get(self.STALE_CHECK_KEY, False):
             return go()
         from core import stale_plugins as sp
         # 使えるプラグインの一覧は Maya ごとに 1 回だけ聞いて覚える。まだ覚えていない
@@ -1904,7 +1905,27 @@ class MainWindowDccMixin:
                 avail = None
             from core import scene_cleanup as sc
             return sc.check(path, avail) if avail is not None else None
-        self._run_bg(_work, lambda info: self._stale_after_check(path, kind, go, info))
+        # 点検の間も «Manager が何かしている» ことを必ず見せる（ユーザー指示 2026-12-05:
+        # «コンパクトになった後、何のリアクションもないまま何も起きないのはバグに見える»）
+        busy = None
+        try:
+            from ui.stale_plugin_dialog import StaleBusyDialog
+            busy = StaleBusyDialog(path, parent=self)
+            busy.show()
+            busy.raise_()
+        except Exception as _e:
+            _swallow(_e, "ui/main_window_dcc.py _stale_gate(busy)")
+        self.statusBar().showMessage(tr("シーンを点検しています: %s", "Checking the scene: %s")
+                                     % Path(path).name)
+
+        def _done(info):
+            if busy is not None:
+                try:
+                    busy.finish()
+                except Exception as _e:
+                    _swallow(_e, "ui/main_window_dcc.py _stale_gate(busy close)")
+            self._stale_after_check(path, kind, go, info)
+        self._run_bg(_work, _done)
         return None
 
     def _stale_after_check(self, path, kind, go, info):

@@ -35,22 +35,70 @@ def app_dir():
 # Windows のドライブ（C:\ / C:/）、UNC（\\server\share）、mac/Linux のホーム等で始まる
 # パスを見つけ、各段の名前を記号に置き換える。同じ名前は zip の中でいつも同じ記号。
 # ドライブ文字と拡張子は残す（どの種類のファイルで起きたかは追えるように）。
+_PATH_BODY = r"(?:[^\s\"'<>|*?,;()\[\]{}]+|[ ](?=[^\\/\n\"'<>|=]{0,40}[\\/]))*"
 _PATH_RE = re.compile(
-    r"(?:[A-Za-z]:[\\/]|\\\\[^\\/\s\"'<>|]+[\\/]|/(?:Users|home|mnt|Volumes|private|tmp|opt)/)"
-    r"[^\s\"'<>|*?,;()\[\]{}]*")
+    # ドライブ（直前が英数字でないこと。«try:\n» の «y:\» をドライブと見ないため）／UNC／
+    # Perforce のデポ（//depot/...）／mac・Linux のホーム等。空白入りのフォルダ（Shared drives 等）も続ける
+    r"(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\[^\\/\s\"'<>|]+[\\/]|(?<![:A-Za-z0-9_/])//(?=[A-Za-z0-9_])|"
+    r"/(?:Users|home|mnt|Volumes|private|tmp|opt)/)" + _PATH_BODY)
+# パスの付かないファイル名（tag='開く 名前.ma' 等）。素材・シーンの拡張子だけ
+_BARE_FILE_RE = re.compile(
+    r"(?<![\\/A-Za-z0-9_.-])([^\s\"'<>|*?,;:()\[\]{}\\/]+?)\.{1,2}"
+    r"(ma|mb|fbx|obj|abc|usd|usda|usdc|usdz|blend|png|jpe?g|exr|tga|tiff?|psd|hdr|mov|mp4|wav|uasset|umap|fx|hlsl)\b",
+    re.IGNORECASE)
+
+
+_SPACED_ROOTS = (("Program Files (x86)", "ProgramFilesX86"), ("Program Files", "ProgramFiles"))
+# Perforce のワークスペース名（ws=… ／ ws 名前 -> ／ client '…'）。案件名・PC 名が入る
+_WS_RE = re.compile(r"(?i)(\bws\s*=\s*'?|\bws\s+|\bclient(?:s)?\s*[=:]?\s*'|\bworkspace\s*[=:]\s*'?)"
+                    r"([^\s'\"\]\[(),]+)")
+
+
+_FRAG_RE = re.compile(r"(?m)(^)(?![\[\s])([^\s]*[A-Za-z][^\s]*['\\/][^\s]*|[^\s]*['\\/][^\s]*[A-Za-z][^\s]*)(\r?$)")
 
 
 class Masker:
-    """パスの中のフォルダ名・ファイル名を d1, d2… / f1.ext… に置き換える。"""
+    """フォルダ名・ファイル名を d1, d2… / f1.ext… に置き換える。
+
+    実機 2026-12-05（伏せた zip にまだ案件名が残っていた）:
+      * Perforce のワークスペース名（ws=…）に案件名・ユーザー名・PC 名が入る → ws1… に
+      * 途中で行が割れたログではパスの頭（ドライブ）が無く、パスとして見つからない →
+        zip 全体のパスから名前を先に集め（learn）、残った同じ名前もまとめて伏せる
+      * «Program Files» の空白の後ろが伏せられていなかった
+      * Windows のユーザー名・PC 名（環境変数）も伏せる"""
+
+    MIN_NAME = 3
+    # 名前の後追い（パスの外の断片）では伏せない、どこにでもある名前（パスの中では伏せる）
+    GENERIC = frozenset("""
+        maya python qt bin lib lib64 scripts script plug-ins plugins plugin prefs presets icons shelves
+        users user documents desktop downloads appdata local roaming temp tmp programfiles programfilesx86
+        windows system32 autodesk logs log file files manager core ui tools tool data images image
+        settings setting assets asset scenes scene models model shaders shader textures texture sourceimages
+        cache caches backup backups config configs site-packages packages package include share
+        common default new old test tests main version versions build builds release releases
+        open save import export reference references error errors warning info debug none true false
+        maya_file_manager mayafilemanager usr opt home private volumes mnt var etc
+        status path paths root roots name names dir dirs folder folders
+    """.split())
+    MIN_GLOBAL = 4      # 後追いで伏せる名前の最短の長さ（短い名前は普通の語と区別できない）
 
     def __init__(self):
         self.dirs = {}
         self.files = {}
         self.hosts = {}
+        self.ws = {}
+        self.ids = {}
+        self._names_re = None
+        for env, head in (("USERNAME", "user"), ("USER", "user"), ("COMPUTERNAME", "pc"),
+                          ("P4USER", "user"), ("P4CLIENT", "ws")):
+            v = (os.environ.get(env) or "").strip()
+            if len(v) >= self.MIN_NAME and v.lower() not in self.ids:
+                self.ids[v.lower()] = "%s%d" % (head, len([1 for t in self.ids.values() if t.startswith(head)]) + 1)
 
     def _tok(self, table, key, head):
         if key not in table:
             table[key] = "%s%d" % (head, len(table) + 1)
+            self._names_re = None
         return table[key]
 
     def _name(self, comp, last):
@@ -68,19 +116,71 @@ class Masker:
     def path(self, p):
         if re.match(r"^[A-Za-z]:[\\/]", p):
             head, rest = p[:3], p[3:]
+        elif p.startswith("//"):
+            head, rest = "//", p[2:]
         elif p.startswith("\\\\"):
-            host, _sep, rest = p[2:].partition(p[2:][len(re.split(r"[\\/]", p[2:])[0])] if re.search(r"[\\/]", p[2:]) else "\\")
+            body = p[2:]
+            m = re.search(r"[\\/]", body)
+            host, rest = (body[:m.start()], body[m.start() + 1:]) if m else (body, "")
             head = "\\\\" + self._tok(self.hosts, host.lower(), "host") + "\\"
         else:
             head, rest = "/", p[1:]
         parts = re.split(r"([\\/])", rest)
-        names = [i for i in range(0, len(parts), 2)]
-        last = max([i for i in names if parts[i]] or [-1])
+        last = max([i for i in range(0, len(parts), 2) if parts[i]] or [-1])
         out = [self._name(x, i == last) if i % 2 == 0 else x for i, x in enumerate(parts)]
         return head + "".join(out)
 
+    @staticmethod
+    def _pre(s):
+        for a, b in _SPACED_ROOTS:
+            s = s.replace(a, b)
+        return s
+
+    def learn(self, s):
+        """パスを見て名前を覚える（伏せる前に zip 全体で 1 回ずつ呼ぶ）。"""
+        s = self._pre(s)
+        for m in _PATH_RE.finditer(s):
+            self.path(m.group(0))
+        for m in _WS_RE.finditer(s):
+            self._tok(self.ws, m.group(2).lower(), "ws")
+        for m in _BARE_FILE_RE.finditer(_PATH_RE.sub(" ", s)):
+            self._tok(self.files, (m.group(1) + "." + m.group(2)).lower(), "f")
+
+    def _names_pattern(self):
+        if self._names_re is None:
+            def _keep(k):
+                stem = k.rsplit(".", 1)[0] if k in self.files else k
+                return (len(k) >= self.MIN_GLOBAL and k not in self.GENERIC and stem not in self.GENERIC
+                        and not re.fullmatch(r"[\d._-]+", k))
+            names = [k for k in list(self.dirs) + list(self.files) if _keep(k)]
+            names += [k for k in list(self.ws) + list(self.ids) if len(k) >= self.MIN_NAME]
+            names.sort(key=len, reverse=True)
+            self._names_re = re.compile(
+                r"(?i)(?<![A-Za-z0-9_])(" + "|".join(re.escape(n) for n in names) + r")(?![A-Za-z0-9_])"
+            ) if names else None
+        return self._names_re
+
+    def _token_of(self, name):
+        k = name.lower()
+        for table in (self.ws, self.ids, self.files, self.dirs):
+            if k in table:
+                return table[k] if table is not self.files else table[k] + (
+                    "." + name.rsplit(".", 1)[1] if "." in name else "")
+        return name
+
     def text(self, s):
-        return _PATH_RE.sub(lambda m: self.path(m.group(0)), s)
+        s = self._pre(s)
+        s = _WS_RE.sub(lambda m: m.group(1) + self._tok(self.ws, m.group(2).lower(), "ws"), s)
+        s = _PATH_RE.sub(lambda m: self.path(m.group(0)), s)
+        s = _BARE_FILE_RE.sub(lambda m: self._tok(self.files, (m.group(1) + "." + m.group(2)).lower(), "f")
+                              + "." + m.group(2), s)
+        pat = self._names_pattern()
+        if pat is not None:
+            s = pat.sub(lambda m: self._token_of(m.group(1)), s)
+        # 行が割れて残った名前の切れ端（空白の無い 1 語だけの行で、時刻で始まらないもの）は丸ごと伏せる
+        # （実機 2026-12-05: «K_CHR_…'» のような頭の欠けた名前が残っていた）
+        s = _FRAG_RE.sub(lambda m: m.group(1) + "<fragment>" + m.group(3), s)
+        return s
 
     def data(self, b):
         return self.text(b.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
@@ -146,16 +246,27 @@ def make_zip(dest, base=None, days=DAYS, per_file_max=PER_FILE_MAX, mask=True):
         dest += ".zip"
     files = collect(base, days)
     mk = Masker() if mask else None
+    info = system_info() + ("Masked: yes (folder/file names hidden)\n" if mask else "Masked: no\n")
+    datas = []
+    for p, arc in files:
+        try:
+            datas.append((arc, _tail(p, per_file_max), None))
+        except OSError as e:
+            datas.append((arc, None, str(e)))
+    if mk:
+        # 先に zip 全体から名前を集める（行が割れたログの断片も伏せるため）
+        mk.learn(info)
+        for _arc, data, _err in datas:
+            if data is not None:
+                mk.learn(data.decode("utf-8", "surrogateescape"))
     tmp = dest + ".tmp"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-        info = system_info() + ("Masked: yes (folder/file names hidden)\n" if mask else "Masked: no\n")
         z.writestr("system_info.txt", mk.text(info) if mk else info)
-        for p, arc in files:
-            try:
-                data = _tail(p, per_file_max)
+        for arc, data, err in datas:
+            if err is not None:
+                z.writestr(arc + ".error.txt", mk.text(err) if mk else err)
+            else:
                 z.writestr(arc, mk.data(data) if mk else data)
-            except OSError as e:
-                z.writestr(arc + ".error.txt", str(e))
     os.replace(tmp, dest)
     return dest
 

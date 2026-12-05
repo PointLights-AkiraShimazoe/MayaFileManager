@@ -847,7 +847,7 @@ class DccHeader(QWidget):
 
 
 class ActionBlock(QWidget):
-    """右端: クリック動作 / D&D動作（アイコン＋コンボを2段重ね）。"""
+    """右端: 1 段目にクリック動作 / D&D動作（アイコン＋コンボ）、2 段目にシーンクリーンアップのスイッチ。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -873,10 +873,21 @@ class ActionBlock(QWidget):
             # 広い時は「何もしない (None)」が見切れない 150px（r69）、
             # 狭い時は 96px まで詰まる（r144）
             _elastic_width(c, 96, 150)
+        # ユーザー指示 2026-12-05: クリック動作と D&D 動作は最上部に 1 行で並べ、その下に
+        # «シーンクリーンアップ» のスイッチ（既定 OFF）
         g.addWidget(self.click_icon, 0, 0, Qt.AlignCenter)
         g.addWidget(self.click_combo, 0, 1)
-        g.addWidget(self.dnd_icon, 1, 0, Qt.AlignCenter)
-        g.addWidget(self.dnd_combo, 1, 1)
+        g.addWidget(self.dnd_icon, 0, 2, Qt.AlignCenter)
+        g.addWidget(self.dnd_combo, 0, 3)
+        from core.compat import QCheckBox as _QCB
+        self.cleanup_cb = _QCB(tr("シーンクリーンアップ", "Scene cleanup"))
+        self.cleanup_cb.setObjectName("mfmCleanupSwitch")
+        self.cleanup_cb.setToolTip(tr(
+            "ON の時、Maya で開く・インポート・リファレンスする前にシーンを点検し、\n"
+            "無いプラグインやよく出る警告の元を一覧で出して直せるようにします",
+            "When on, scenes are checked before opening/importing/referencing in Maya,\n"
+            "and missing plug-ins and common warning sources are listed for fixing"))
+        g.addWidget(self.cleanup_cb, 1, 0, 1, 4)
 
 
 def _elastic_width(w, minimum: int, maximum: int):

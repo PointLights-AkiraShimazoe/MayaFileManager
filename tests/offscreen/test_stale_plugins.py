@@ -220,7 +220,21 @@ def s1():
 
     # ── 5) Manager の流れ（開く前に聞き、直してから開く）──────────────
     from ui.main_window import MainWindow
+    sm.set("stale_plugin_check", None, save=False)
     w = MainWindow(settings_manager=sm)
+    # 既定は OFF（ユーザー指示 2026-12-05）。ヘッダの 2 段目にスイッチ
+    cb = w._action_blk.cleanup_cb
+    check(not cb.isChecked(), "シーンクリーンアップは既定で OFF")
+    off_go = []
+    w._stale_gate(shot, "open", lambda: off_go.append("go"))
+    check(off_go == ["go"], "OFF の時は点検せずにそのまま開く")
+    g = w._action_blk.layout()
+    pos = {name: g.getItemPosition(g.indexOf(wd)) for name, wd in
+           (("click", w._action_blk.click_combo), ("dnd", w._action_blk.dnd_combo), ("cleanup", cb))}
+    check(pos["click"][0] == pos["dnd"][0] == 0 and pos["cleanup"][0] == 1,
+          "クリック動作と D&D 動作は 1 段目に並び、2 段目にスイッチ（%r）" % pos)
+    cb.setChecked(True)
+    check(sm.get("stale_plugin_check") is True, "スイッチで ON にすると設定に入る")
     quick = []
     # 実機の Maya（20261 等）には絶対に聞かない。«聞けなかった» を差し替えで作る
     # （以前は環境任せで、開いている Maya に聞いて一覧の窓を出していた）。
@@ -233,6 +247,22 @@ def s1():
         if quick:
             break
     check(quick == ["go"], "Maya に聞けない時は点検せずに開く（止まらない）")
+    # 点検の間は «点検しています» の窓を出す（実機 2026-12-05 の指摘）
+    from ui import stale_plugin_dialog as _spd
+    busy_seen = []
+    _bshow = _spd.StaleBusyDialog.show
+    _spd.StaleBusyDialog.show = lambda self: (busy_seen.append(self.name.text()), _bshow(self))[1]
+    slow_go = []
+    w._maya_avail_plugins = lambda *a, **k: (QTest.qWait(0), None)[1]
+    w._stale_gate(shot, "open", lambda: slow_go.append("go"))
+    for _i in range(80):
+        QTest.qWait(25)
+        if slow_go:
+            break
+    _spd.StaleBusyDialog.show = _bshow
+    check(busy_seen == ["shot.ma"] and slow_go == ["go"]
+          and not any(x.isVisible() for x in app.topLevelWidgets() if isinstance(x, _spd.StaleBusyDialog)),
+          "点検の間は «点検しています» を出し、終わったら閉じる（%r）" % busy_seen)
     # 最初の 1 回（一覧をまだ覚えていない時）も点検する（実機 2026-12-02 の指摘）
     asked_avail = []
     w._maya_avail_plugins = lambda *a, **k: (asked_avail.append(1), {"mtoa"})[1]
