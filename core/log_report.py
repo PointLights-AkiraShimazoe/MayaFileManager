@@ -70,6 +70,21 @@ _WS_RE = re.compile(r"(?i)(\bws\s*=\s*'?|\bws\s+|\bclient(?:s)?\s*[=:]?\s*'|\bwo
                     r"([^\s'\"\]\[(),]+)")
 
 
+def _chunks(s, size=64 * 1024):
+    """行の区切りで約 size 文字ずつに分ける（間で他のスレッドに譲る）。"""
+    import time as _t
+    if len(s) <= size:
+        yield s
+        return
+    pos = 0
+    while pos < len(s):
+        end = s.find("\n", min(len(s), pos + size))
+        end = len(s) if end < 0 else end + 1
+        yield s[pos:end]
+        pos = end
+        _t.sleep(0)
+
+
 def _trie_pattern(words):
     """語の一覧を、頭の共通部分でまとめた正規表現にする（数百語の «a|b|c…» は遅いため）。"""
     trie = {}
@@ -182,6 +197,10 @@ class Masker:
 
     def learn(self, s):
         """パスを見て名前を覚える（伏せる前に zip 全体で 1 回ずつ呼ぶ）。"""
+        for part in _chunks(s):
+            self._learn(part)
+
+    def _learn(self, s):
         s = self._pre(s)
         for m in _PATH_RE.finditer(s):
             self.path(m.group(0))
@@ -213,6 +232,11 @@ class Masker:
         return name
 
     def text(self, s):
+        # 長いログは行の区切りで小分けにする（1 回の正規表現が長く GIL を握ると画面が描けなくなる。
+        # 実機 2026-12-06: «ログを書き出しています» の窓が白いままだった）
+        return "".join(self._text(part) for part in _chunks(s))
+
+    def _text(self, s):
         s = self._pre(s)
         s = _WS_RE.sub(lambda m: m.group(1) + self._tok(self.ws, m.group(2).lower(), "ws"), s)
         s = _PATH_RE.sub(lambda m: self.path(m.group(0)), s)
@@ -328,15 +352,16 @@ def _body(zip_path, ja=True, masked=True):
     if masked:
         info = Masker().text(info)
     if ja:
+        # 伏せずに送る同意は、書き出す前の画面で取る（ユーザー指示 2026-12-06: 本文にしれっと書いても
+        # 許可を取ったことにならない）。本文には事実だけを書く
         note = ("（ログのフォルダ名・ファイル名は伏せてあります）" if masked else
-                "このログにはフォルダ名・ファイル名が含まれます。このメールを送ることで、作者が"
-                "それを見ることを許可し、%s に同意したものとします。" % README_PRIVACY)
+                "（ログのフォルダ名・ファイル名は伏せていません。%s に同意して送ります）" % README_PRIVACY)
         return ("■ 何が起きたか\n\n\n■ どの操作で起きたか（手順）\n\n\n"
                 "■ ログ\n%s を添付してください。\n%s\n\n■ 環境\n%s"
                 % (os.path.basename(zip_path), note, info))
     note = ("(Folder and file names in the logs are hidden.)" if masked else
-            "These logs contain folder and file names. By sending this mail you allow the author "
-            "to read them and agree to the README section \"Log reports and confidentiality\".")
+            "(Folder and file names are NOT hidden. Sent with consent to the README section "
+            "\"Log reports and confidentiality\".)")
     return ("- What happened\n\n\n- Steps\n\n\n- Logs\nPlease attach %s.\n%s\n\n"
             "- Environment\n%s" % (os.path.basename(zip_path), note, info))
 

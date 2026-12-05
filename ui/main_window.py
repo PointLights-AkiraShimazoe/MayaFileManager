@@ -1396,6 +1396,8 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             if choice is None:
                 return None
             mask = cb.isChecked()
+            if not mask and not self._confirm_unmasked_report():
+                return None
         if mask is None:
             mask = True
         if dest is None:
@@ -1423,6 +1425,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
                                message=tr("ログを書き出しています…", "Exporting logs…"))
         busy.show()
         busy.raise_()
+        QApplication.processEvents()      # 白いまま出ないよう、先に描かせてから始める
 
         def _work():
             try:
@@ -1441,6 +1444,22 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._run_bg(_work, _done)
         return None
 
+    def _confirm_unmasked_report(self):
+        """伏せずに書き出す前に、作者が名前を見ることへの同意を取る（ユーザー指示 2026-12-06）。"""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(tr("Maya File Manager — 不具合の報告", "Maya File Manager — Report a problem"))
+        box.setText(tr("フォルダ名・ファイル名を伏せずに書き出します。",
+                       "Logs will be exported without hiding folder and file names."))
+        box.setInformativeText(tr(
+            "作者がログ内のフォルダ名・ファイル名を見ることを許可し、README の「ログの報告と秘密保持」に同意しますか？",
+            "Do you allow the author to read the folder and file names in the logs, and agree to the README "
+            "section \"Log reports and confidentiality\"?"))
+        yes = box.addButton(tr("同意して書き出す", "Agree and export"), QMessageBox.AcceptRole)
+        box.addButton(tr("キャンセル", "Cancel"), QMessageBox.RejectRole)
+        box.exec()      # モーダルのまま: 同意が無ければ書き出さない
+        return box.clickedButton() is yes
+
     def _report_after_zip(self, path, choice, mask, ja, interactive=True):
         """zip ができた後: フォルダを開き、メールなら本文を必ずクリップボードへ入れて見せる。
         ユーザー指示 2026-12-06（«伏せない時の一文がメールに出ない»）: メールアプリによっては本文が
@@ -1455,30 +1474,15 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         if url:
             text = lr.mail_text(path, ja, mask)
             try:
-                QApplication.clipboard().setText(text)
-            except Exception as _e:
-                _swallow(_e, "ui/main_window.py _report_after_zip(clipboard)")
-            opened = False
-            try:
                 from core.compat import QtGui as _QG, QtCore as _QC
-                opened = bool(_QG.QDesktopServices.openUrl(_QC.QUrl(url)))
+                _QG.QDesktopServices.openUrl(_QC.QUrl(url))
             except Exception as _e:
                 _swallow(_e, "ui/main_window.py _report_after_zip(url)")
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Information)
-            box.setWindowTitle(tr("Maya File Manager — 不具合の報告", "Maya File Manager — Report a problem"))
-            box.setText((tr("メールアプリを開きました。", "The mail app was opened.") if opened else
-                         tr("メールアプリを開けませんでした。", "Could not open a mail app."))
-                        + "\n" + tr("宛先・件名・本文はクリップボードにもコピーしてあります。本文が入っていない時は貼り付け、"
-                                    "zip を添付して %s へ送ってください。",
-                                    "The address, subject and body are also on the clipboard. Paste them if the body "
-                                    "is missing, attach the zip and send it to %s.") % lr.REPORT_EMAIL)
-            box.setInformativeText(path)
-            box.setDetailedText(text)
             if interactive:
-                box.exec()      # モーダルのまま: 送る前に本文を確かめてもらう
+                from ui.report_dialog import ReportMailDialog
+                ReportMailDialog(path, text, parent=self).exec()   # モーダルのまま: 本文を写してから閉じる
             else:
-                QMessageBox.information(self, box.windowTitle(), box.text())
+                QApplication.clipboard().setText(text)
         self.statusBar().showMessage(
             tr("ログを書き出しました: %s", "Logs exported: %s") % path)
         return path, url

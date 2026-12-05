@@ -183,8 +183,8 @@ def s1():
     from urllib.parse import unquote
     body_plain = unquote(lr.mailto_url(zp, True, masked=False))
     body_mask = unquote(lr.mailto_url(zm, True, masked=True))
-    check("フォルダ名・ファイル名が含まれます" in body_plain and "許可" in body_plain and "秘密保持" in body_plain,
-          "伏せない時のメールに、作者が見ることの許可と秘密保持への同意を書く")
+    check("伏せていません" in body_plain and "秘密保持" in body_plain,
+          "伏せない時のメールには «伏せていない・同意して送る» の事実だけを書く")
     check("伏せてあります" in body_mask, "伏せた時のメールにその旨を書く")
 
     from ui.main_window import MainWindow
@@ -216,8 +216,8 @@ def s1():
         _QG.QDesktopServices.openUrl, _QMB.information = _open, _info
         fo.reveal_in_explorer = _rev
     clip = _QA.clipboard().text()
-    check(res2 and infos and "akira-shimazoe@pointlights.co.jp" in clip and "伏せてあります" in clip,
-          "メールアプリが開けない時は宛先・件名・本文をコピーして知らせる")
+    check(res2 and "akira-shimazoe@pointlights.co.jp" in clip and "伏せてあります" in clip,
+          "メールアプリが開けなくても宛先・件名・本文を写せる")
     # 伏せない時の一文は、メールアプリが開けても必ずクリップボードに入る（実機 2026-12-06 «4 でません»）
     _QG.QDesktopServices.openUrl = staticmethod(lambda url: True)
     _QMB.information = staticmethod(lambda *a, **k: infos.append(a))
@@ -226,8 +226,30 @@ def s1():
     finally:
         _QG.QDesktopServices.openUrl, _QMB.information = _open, _info
     clip = _QA.clipboard().text()
-    check("フォルダ名・ファイル名が含まれます" in clip and "許可" in clip,
-          "伏せない時はメールが開いても本文（許可の一文）をクリップボードに入れる")
+    check("伏せていません" in clip, "伏せない時の本文をクリップボードに入れる（テスト用の流れ）")
+    # 伏せない時は書き出す前に同意を取る（2026-12-06 «本文にしれっと書いても許可にならない»）
+    import ui.main_window as _mw0
+    _ex0 = _mw0.QMessageBox.exec
+    asked = []
+
+    def _cancel_exec(box):
+        asked.append(box.informativeText())
+        return 0
+    _mw0.QMessageBox.exec = _cancel_exec
+    try:
+        ok_consent = w._confirm_unmasked_report()
+    finally:
+        _mw0.QMessageBox.exec = _ex0
+    check(ok_consent is False and asked and "許可" in asked[0] and "秘密保持" in asked[0],
+          "伏せない時は «許可・同意» を聞き、同意しなければ書き出さない（%r）" % asked[:1])
+    # 最後の窓: 本文を見える状態で出し、コピーのボタン
+    from ui.report_dialog import ReportMailDialog
+    rd = ReportMailDialog(res2[0], "本文テスト")
+    check(rd.body.toPlainText() == "本文テスト" and rd.body.isReadOnly()
+          and rd.message.text().startswith(("zip を添付して", "Attach the zip")), "本文は最初から見える")
+    rd.copy()
+    check(_QA.clipboard().text() == "本文テスト", "コピーのボタンで本文がクリップボードに入る")
+    rd.close()
     # 書き出しは画面の処理（メインスレッド）で動かさない（実機 2026-12-05 に 6.7 秒止まった）
     import threading
     seen_threads = []

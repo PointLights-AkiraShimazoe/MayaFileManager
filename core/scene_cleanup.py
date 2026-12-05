@@ -47,6 +47,43 @@ def _mm(path):
         return None, None
 
 
+_WINDOW = 8 * 1024 * 1024
+
+
+def _find(mm, needle, start=0):
+    """mm.find を 8 MB ずつ区切って行う（1 回の C 呼び出しで GIL を長く握らない。
+    実機 2026-12-06: 点検中の窓が白いままだった）。"""
+    import time as _t
+    n = len(mm)
+    pos = start
+    while pos < n:
+        end = min(n, pos + _WINDOW + len(needle))
+        i = mm.find(needle, pos, end)
+        if i >= 0:
+            return i
+        pos += _WINDOW
+        _t.sleep(0)
+    return -1
+
+
+def _finditer(mm, pattern, overlap=256 * 1024):
+    """正規表現を 8 MB ずつ（重なりつき）の区切りで探す。開始位置の重複は除く。"""
+    import time as _t
+    n = len(mm)
+    pos = 0
+    seen = set()
+    while pos < n:
+        end = min(n, pos + _WINDOW + overlap)
+        for m in pattern.finditer(mm, pos, end):
+            if m.start() not in seen and (m.end() < end or end == n):
+                seen.add(m.start())
+                yield m
+        if end == n:
+            break
+        pos += _WINDOW
+        _t.sleep(0)
+
+
 def time_unit(header_lines):
     for ln in header_lines:
         m = re.match(r"currentUnit .*-t (\w+)", ln)
@@ -75,17 +112,17 @@ def scan_ma(path, is_ref=False):
     if mm is None:
         return out
     try:
-        if not has_usd_req and mm.find(USD_NODE) >= 0:
+        if not has_usd_req and _find(mm, USD_NODE) >= 0:
             out["usd"] = True
         key = b'" "techniqueEnum" "te" " -e'
-        i = mm.find(key)
+        i = _find(mm, key)
         while i >= 0:
             ls = mm.rfind(b"\n", 0, i) + 1
             if TECH_EDIT.match(mm[ls:i + len(key)]):
                 out["techenum"] += 1
-            i = mm.find(key, i + 1)
+            i = _find(mm, key, i + 1)
         if is_ref:
-            out["locknode"] = len(LOCK_AFTER_SHARED.findall(mm))
+            out["locknode"] = sum(1 for _m in _finditer(mm, LOCK_AFTER_SHARED))
     finally:
         mm.close()
         f.close()
@@ -226,7 +263,7 @@ def _rewrite_ma(path, names, ops, progress, res):
             le = mm.find(b"\n", pos)
             return ls, (size if le < 0 else le + 1)
         if ops.get("usd") == "remove":
-            i = mm.find(USD_NODE)
+            i = _find(mm, USD_NODE)
             while i >= 0:
                 if i == 0 or mm[i - 1:i] == b"\n":
                     _ls, e = line_at(i)
@@ -239,11 +276,11 @@ def _rewrite_ma(path, names, ops, progress, res):
                         break
                     edits.append((i, e, b""))
                     res["usd"] += 1
-                i = mm.find(USD_NODE, i + 1)
+                i = _find(mm, USD_NODE, i + 1)
         if ops.get("techenum"):
             key = b'" "techniqueEnum" "te" " -e'
             heads = {}
-            i = mm.find(key)
+            i = _find(mm, key)
             while i >= 0:
                 ls, le = line_at(i)
                 line = mm[ls:le]
@@ -266,11 +303,11 @@ def _rewrite_ma(path, names, ops, progress, res):
                         if prev.lstrip().startswith(b'setAttr ".ed"'):
                             break
                         p = ps
-                i = mm.find(key, le)
+                i = _find(mm, key, le)
             for ps, (pe, line, cut) in heads.items():
                 edits.append((ps, pe, _recount(line, cut)))
         if ops.get("locknode"):
-            for m in LOCK_AFTER_SHARED.finditer(mm):
+            for m in _finditer(mm, LOCK_AFTER_SHARED):
                 ls, le = line_at(m.end() - 1)
                 edits.append((ls, le, b""))
                 res["locknode"] += 1

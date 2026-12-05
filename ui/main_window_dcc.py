@@ -1913,6 +1913,8 @@ class MainWindowDccMixin:
             busy = StaleBusyDialog(path, parent=self)
             busy.show()
             busy.raise_()
+            from core.compat import QApplication as _QA
+            _QA.processEvents()      # 白いまま出ないよう、先に描かせてから点検を始める（実機 2026-12-06）
         except Exception as _e:
             _swallow(_e, "ui/main_window_dcc.py _stale_gate(busy)")
         self.statusBar().showMessage(tr("シーンを点検しています: %s", "Checking the scene: %s")
