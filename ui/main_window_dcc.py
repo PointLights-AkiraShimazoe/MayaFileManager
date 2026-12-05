@@ -1892,7 +1892,6 @@ class MainWindowDccMixin:
         # 既定 OFF（ユーザー指示 2026-12-05: ヘッダの «シーンクリーンアップ» で ON にした時だけ）
         if not low.endswith((".ma", ".mb")) or not self._sm.get(self.STALE_CHECK_KEY, False):
             return go()
-        from core import stale_plugins as sp
         # 使えるプラグインの一覧は Maya ごとに 1 回だけ聞いて覚える。まだ覚えていない
         # 時（起動直後の最初の 1 回）だけ、裏で聞いてから点検する（最大 2 秒。Maya が
         # 応答しなければ点検せずに開く）。2 回目からは聞かずに点検する。
@@ -1998,7 +1997,7 @@ class MainWindowDccMixin:
         self.statusBar().showMessage(tr("今回の判別をプリセット «%s» に保存しました",
                                         "Saved the choices to preset \"%s\"") % preset)
 
-    def _stale_apply(self, plan, go, done=None):
+    def _stale_apply(self, plan, go):
         """plan = [(ファイル, [プラグイン名])]（参照先が先、開くファイルが最後）を直してから go()。
 
         ユーザー指示 2026-12-02: «何の反応もない状態で処理するのは最悪。参照先を先に

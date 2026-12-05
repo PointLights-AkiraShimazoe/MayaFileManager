@@ -36,7 +36,7 @@ def verb_texts(kind):
 
 def _sel_icon(kind, size=18):
     """選択ボタンの絵（全選択＝チェック入りの箱／全解除＝空の箱／トグル＝半分の箱）。"""
-    from core.compat import QPixmap, QPainter, QPen, QColor, QIcon, QBrush
+    from core.compat import QColor, QIcon
     from core.theme_engine import qss_vars
     v = qss_vars()
     icon = QIcon()

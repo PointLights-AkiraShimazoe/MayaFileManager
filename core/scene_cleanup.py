@@ -31,7 +31,6 @@ USD_PLUGIN = "mayaUsdPlugin"
 USD_NODE = b"createNode UsdDefaultSettings "
 TECH_EDIT = re.compile(rb'^\t+1 "[^"]*" "techniqueEnum" "te" ')
 LOCK_AFTER_SHARED = re.compile(rb"(?m)^select -ne :[^\n]*\n(?:\t[^\n]*\n)*lockNode -l 0 -lu 1;\r?$")
-CATS = ("plugin", "usd", "techenum", "locknode", "fps")
 TIME_UNITS = {"game": 15, "film": 24, "pal": 25, "ntsc": 30, "show": 48, "palf": 50, "ntscf": 60}
 
 
@@ -357,39 +356,6 @@ def _rewrite_ma(path, names, ops, progress, res):
 
 
 _GROUP_HEAD = re.compile(rb'^(\t+)"([^"]*)" (\d+)(\r?\n)$')
-
-
-def _fix_ref_edits(lines):
-    """dataReferenceEdits の塊から techniqueEnum の addAttr（種類 1）を消し、
-    各グループの件数を直す。(新しい行, 消した数)。"""
-    out = []
-    removed = 0
-    head_idx = None
-    cut = 0
-    i = 0
-    while i < len(lines):
-        ln = lines[i]
-        m = _GROUP_HEAD.match(ln)
-        if m:
-            if head_idx is not None and cut:
-                out[head_idx] = _recount(out[head_idx], cut)
-            head_idx, cut = len(out), 0
-            out.append(ln)
-            i += 1
-            continue
-        if TECH_EDIT.match(ln) and not ln.rstrip().endswith(b";"):
-            removed += 1
-            cut += 1
-            i += 1
-            # 直後の空の区切り行（字下げだけ）も一緒に消す
-            if i < len(lines) and lines[i].strip() == b"":
-                i += 1
-            continue
-        out.append(ln)
-        i += 1
-    if head_idx is not None and cut:
-        out[head_idx] = _recount(out[head_idx], cut)
-    return out, removed
 
 
 def _recount(line, cut):

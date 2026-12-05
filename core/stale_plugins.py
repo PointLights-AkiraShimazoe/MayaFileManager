@@ -152,19 +152,6 @@ def _refs_raw(lines, scene_path=""):
     return out
 
 
-def missing_plugins(reqs, available):
-    """available（小文字の名前の集合）に無いプラグイン名（重複なし・順番どおり）。"""
-    out, seen = [], set()
-    avail = {plugin_key(a) for a in (available or ())}
-    for name, _s, _e in reqs:
-        k = plugin_key(name)
-        if k in avail or k in seen:
-            continue
-        seen.add(k)
-        out.append(name)
-    return out
-
-
 def file_requires(path, max_lines=HEADER_MAX_LINES):
     """.ma / .mb のプラグイン名の一覧（maya 以外）。読めなければ []。"""
     low = path.lower()

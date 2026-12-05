@@ -8,7 +8,6 @@
     上がる。伏せずに送る時は README の «ログの報告と秘密保持» に同意した上で送る）
   * メール本文に、ログにフォルダ名・ファイル名が入ること（＝作者が見ることの許可）を書く
 """
-import io
 import os
 import platform
 import re

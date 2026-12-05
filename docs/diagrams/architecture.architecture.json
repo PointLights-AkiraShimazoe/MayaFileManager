@@ -304,6 +304,17 @@
         "UI スレッドで filePath()/isdir は禁止",
         "読み取り専用の付け外しは is_read_only / set_read_only（プロパティ窓）"
       ]
+    },
+    {
+      "dot": "amber",
+      "title": "シーンクリーンアップ・報告",
+      "items": [
+        "core/scene_cleanup.py: 開く前の点検と書き換え（mmap で直す所だけ）",
+        "core/stale_plugins.py: requires の読み書き（.ma / .mb の HEAD）",
+        "ui/stale_plugin_dialog.py: 一覧・進み具合・判別の保存",
+        "core/log_report.py: ログの zip（名前を伏せる Masker）",
+        "core/settings_share.py: 設定の書き出し／読み込み・プロファイル"
+      ]
     }
   ]
 }

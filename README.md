@@ -15,6 +15,7 @@ PySide2（Maya 2023/2024）/ PySide6（Maya 2025〜2027）両対応。
 - **Miller カラム**でのブラウジング（深さ上限・カラム幅記憶・平坦表示）
 - **サムネイル表示**（画像／Maya のスウォッチ。表示サイズはモード毎に記憶）
 - **DCC 連携** — Maya / Blender へ Open・Import・Reference。対象形式のみ反応
+- **シーンクリーンアップ** — Maya で開く前に、エラー・警告の元（無いプラグイン等）を一覧にして直す
 - **圧縮ファイルの閲覧** — zip / tar の中身をカラムでたどる（読み取り専用）
 - **外部連携バッジ** — Git / Subversion / Perforce / クラウドの状態表示
 - **ファイル操作** — コピー・移動・削除（Undo 可）・バッチリネーム
@@ -142,6 +143,7 @@ Plug-in Manager → MayaFileManager/main.py を登録
 | **Maya 連携** | Maya でOpen / Import / Reference |
 | | FBX Import / Export |
 | | D&D でインポート・オープン |
+| | シーンクリーンアップ（開く前に、無いプラグイン・USD の設定ノード・dx11Shader の参照編集などを点検して直す。既定 OFF） |
 | **ブックマーク** | フォルダ・ディレクトリ・ファイルのブックマーク |
 | | D&D で並べ替え・フォルダ整理 |
 | | カラーラベル |

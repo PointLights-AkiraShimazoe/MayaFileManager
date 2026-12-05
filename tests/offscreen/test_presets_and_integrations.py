@@ -69,7 +69,13 @@ def s1():
     _mwd.scan_ports = lambda *a, **k: ([20261], [])
     _mb.MayaBridge.send_python = fake_send
     got = []
-    w._bridge_notify.conn_list.connect(lambda items, dcc: got.append((list(items), dcc)))
+    # 起動時の接続の更新（実際の PC のポートを調べる）が後から届いて混ざると、PC に Maya が
+    # 起動しているかで結果が変わる（Windows の全件実行 2026-12-06 で 1 回落ちた）。
+    # 差し替えたポート（20261）だけの一覧と空の一覧だけを数える。
+    def _mine(items):
+        return all(it[0] == 20261 for it in items)
+    w._bridge_notify.conn_list.connect(
+        lambda items, dcc: got.append((list(items), dcc)) if _mine(list(items)) else None)
     # r118: 固定 sleep だとワーカーの完了に間に合わず環境次第で落ちていた。
     # 期待件数が届くまで待つ（上限 6 秒）。
     def _wait(n):

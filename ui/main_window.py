@@ -1483,7 +1483,10 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
                 from ui.report_dialog import ReportMailDialog
                 # メールアプリが本文入りで開いた時は «確かめて記入して送る» だけ。開けない時だけ本文を見せて写させる
                 # （ユーザー指示 2026-12-06: 同じ本文を貼り付けさせるのは無駄）
-                ReportMailDialog(path, text, opened=opened, parent=self).exec()   # モーダルのまま
+                # Manager を止める理由が無いので、モーダルにしない（閉じるまで参照を持つ）
+                self._report_dlg = ReportMailDialog(path, text, opened=opened, parent=self)
+                self._report_dlg.show()
+                self._report_dlg.raise_()
             else:
                 QApplication.clipboard().setText(text)
         self.statusBar().showMessage(
