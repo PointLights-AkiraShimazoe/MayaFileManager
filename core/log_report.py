@@ -42,10 +42,26 @@ _PATH_RE = re.compile(
     r"(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\[^\\/\s\"'<>|]+[\\/]|(?<![:A-Za-z0-9_/])//(?=[A-Za-z0-9_])|"
     r"/(?:Users|home|mnt|Volumes|private|tmp|opt)/)" + _PATH_BODY)
 # パスの付かないファイル名（tag='開く 名前.ma' 等）。素材・シーンの拡張子だけ
-_BARE_FILE_RE = re.compile(
-    r"(?<![\\/A-Za-z0-9_.-])([^\s\"'<>|*?,;:()\[\]{}\\/]+?)\.{1,2}"
-    r"(ma|mb|fbx|obj|abc|usd|usda|usdc|usdz|blend|png|jpe?g|exr|tga|tiff?|psd|hdr|mov|mp4|wav|uasset|umap|fx|hlsl)\b",
-    re.IGNORECASE)
+_BARE_EXT_RE = re.compile(
+    r"\.{1,2}(ma|mb|fbx|obj|abc|usd|usda|usdc|usdz|blend|png|jpe?g|exr|tga|tiff?|psd|hdr|mov|mp4|wav|"
+    r"uasset|umap|fx|hlsl)(?![A-Za-z0-9_])", re.IGNORECASE)
+_NAME_STOP = set(" \t\r\n\"'<>|*?,;:()[]{}\\/")
+
+
+def _bare_files(s):
+    """パスの付かないファイル名 [(開始, 終了, 名前, 拡張子)]。拡張子から前へ辿る（どんな長さの行でも線形）。"""
+    out = []
+    last_end = 0
+    for m in _BARE_EXT_RE.finditer(s):
+        e = m.start()
+        st = e
+        while st > last_end and s[st - 1] not in _NAME_STOP:
+            st -= 1
+        if st == e or (st > 0 and s[st - 1] in "\\/"):
+            continue
+        out.append((st, m.end(), s[st:e].rstrip("."), m.group(1)))
+        last_end = m.end()
+    return out
 
 
 _SPACED_ROOTS = (("Program Files (x86)", "ProgramFilesX86"), ("Program Files", "ProgramFiles"))
@@ -54,7 +70,35 @@ _WS_RE = re.compile(r"(?i)(\bws\s*=\s*'?|\bws\s+|\bclient(?:s)?\s*[=:]?\s*'|\bwo
                     r"([^\s'\"\]\[(),]+)")
 
 
-_FRAG_RE = re.compile(r"(?m)(^)(?![\[\s])([^\s]*[A-Za-z][^\s]*['\\/][^\s]*|[^\s]*['\\/][^\s]*[A-Za-z][^\s]*)(\r?$)")
+def _trie_pattern(words):
+    """語の一覧を、頭の共通部分でまとめた正規表現にする（数百語の «a|b|c…» は遅いため）。"""
+    trie = {}
+    for w in words:
+        node = trie
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = True
+
+    def build(node):
+        end = "" in node
+        alts = []
+        for ch in sorted(k for k in node if k):
+            alts.append(re.escape(ch) + build(node[ch]))
+        if not alts:
+            return ""
+        body = alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
+        return "(?:" + body + ")?" if end else body
+    return build(trie)
+
+
+def _mask_fragment(line):
+    """時刻で始まらず、空白の無い 1 語だけで、英字と区切り（' \\ /）を含む行は名前の切れ端として伏せる。"""
+    body = line.rstrip("\r\n")
+    if not body or body[0] in "[ \t" or any(c.isspace() for c in body):
+        return line
+    if not any(c in "'\\/" for c in body) or not any(c.isalpha() for c in body):
+        return line
+    return "<fragment>" + line[len(body):]
 
 
 class Masker:
@@ -143,8 +187,8 @@ class Masker:
             self.path(m.group(0))
         for m in _WS_RE.finditer(s):
             self._tok(self.ws, m.group(2).lower(), "ws")
-        for m in _BARE_FILE_RE.finditer(_PATH_RE.sub(" ", s)):
-            self._tok(self.files, (m.group(1) + "." + m.group(2)).lower(), "f")
+        for _st, _en, name, ext in _bare_files(_PATH_RE.sub(" ", s)):
+            self._tok(self.files, (name + "." + ext).lower(), "f")
 
     def _names_pattern(self):
         if self._names_re is None:
@@ -156,7 +200,7 @@ class Masker:
             names += [k for k in list(self.ws) + list(self.ids) if len(k) >= self.MIN_NAME]
             names.sort(key=len, reverse=True)
             self._names_re = re.compile(
-                r"(?i)(?<![A-Za-z0-9_])(" + "|".join(re.escape(n) for n in names) + r")(?![A-Za-z0-9_])"
+                r"(?i)(?<![A-Za-z0-9_])(" + _trie_pattern(names) + r")(?![A-Za-z0-9_])"
             ) if names else None
         return self._names_re
 
@@ -172,15 +216,19 @@ class Masker:
         s = self._pre(s)
         s = _WS_RE.sub(lambda m: m.group(1) + self._tok(self.ws, m.group(2).lower(), "ws"), s)
         s = _PATH_RE.sub(lambda m: self.path(m.group(0)), s)
-        s = _BARE_FILE_RE.sub(lambda m: self._tok(self.files, (m.group(1) + "." + m.group(2)).lower(), "f")
-                              + "." + m.group(2), s)
+        parts, pos = [], 0
+        for st, en, name, ext in _bare_files(s):
+            parts.append(s[pos:st])
+            parts.append(self._tok(self.files, (name + "." + ext).lower(), "f") + "." + ext)
+            pos = en
+        parts.append(s[pos:])
+        s = "".join(parts)
         pat = self._names_pattern()
         if pat is not None:
             s = pat.sub(lambda m: self._token_of(m.group(1)), s)
         # 行が割れて残った名前の切れ端（空白の無い 1 語だけの行で、時刻で始まらないもの）は丸ごと伏せる
         # （実機 2026-12-05: «K_CHR_…'» のような頭の欠けた名前が残っていた）
-        s = _FRAG_RE.sub(lambda m: m.group(1) + "<fragment>" + m.group(3), s)
-        return s
+        return "".join(_mask_fragment(ln) for ln in s.splitlines(True))
 
     def data(self, b):
         return self.text(b.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")

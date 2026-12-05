@@ -171,7 +171,7 @@ def s1():
             "[10:00:02] p4: where 'P:\\Shared drives\\SecretGeneral' rc=1\r\n"  # 空白入りのフォルダ
             "[10:00:03] add //depot/master/SecretAssets/CHR/a.py#1\r\n"  # デポのパス
             "[10:00:04] code 'try:\\n    pass'\r\n")              # «y:\» はドライブではない
-    io.open(os.path.join(base, "logs", "mfm_leak.log"), "w", newline="").write(leak)
+    io.open(os.path.join(base, "logs", "mfm_leak.log"), "w", encoding="utf-8", newline="").write(leak)
     zl = lr.make_zip(os.path.join(d, "leak"), base=base)
     lt = zipfile.ZipFile(zl).read("logs/mfm_leak.log").decode("utf-8")
     for kw in ("SecretShow", "hero.a", "PC01", "Heroine", "SecretDance", "SecretGeneral", "SecretAssets"):
