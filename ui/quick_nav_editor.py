@@ -568,6 +568,7 @@ class QuickNavPresetEditor(QDialog):
         self._stale_layout = QVBoxLayout(self._stale_box)
         self._stale_layout.setContentsMargins(0, 0, 0, 0)
         self._stale_layout.setSpacing(2)
+        self._stale_layout.addStretch(1)      # 行が少ない時に間が空かないよう、行は上に詰める
         area = _QtWidgets.QScrollArea()
         area.setWidgetResizable(True)
         area.setWidget(self._stale_box)
@@ -632,7 +633,7 @@ class QuickNavPresetEditor(QDialog):
         row.setProperty("stale_key", key)
         row.setProperty("stale_name", rule.get("name", key))
         row._combo = combo
-        self._stale_layout.addWidget(row)
+        self._stale_layout.insertWidget(self._stale_layout.count() - 1, row)
         self._stale_rows.append(row)
 
     def _remove_stale_row(self, row):
