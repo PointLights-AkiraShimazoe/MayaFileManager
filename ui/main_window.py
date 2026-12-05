@@ -1368,6 +1368,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         from core.i18n import current_lang
         from core.compat import QCheckBox
         ja = (current_lang() or "ja").startswith("ja")
+        interactive = choice is None
         if choice is None:
             box = QMessageBox(self)
             box.setWindowTitle(tr("Maya File Manager — 不具合の報告",
@@ -1406,39 +1407,78 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
                                       start, "zip (*.zip)")
             if not dest:
                 return None
-        try:
-            path = lr.make_zip(dest, mask=mask)
-        except Exception as e:
-            QMessageBox.warning(self, "Maya File Manager",
-                                tr("ログを書き出せませんでした: %s", "Could not export logs: %s") % e)
-            return None
+        if not interactive:
+            try:
+                path = lr.make_zip(dest, mask=mask)
+            except Exception as e:
+                QMessageBox.warning(self, "Maya File Manager",
+                                    tr("ログを書き出せませんでした: %s", "Could not export logs: %s") % e)
+                return None
+            return self._report_after_zip(path, choice, mask, ja, interactive=False)
+        # 書き出し（名前を伏せる処理を含む）は画面を止めないよう別のスレッドで。その間は窓を出す
+        # （実機 2026-12-05: 画面の処理の中で動かして Manager が 6.7 秒止まっていた）
+        from ui.stale_plugin_dialog import StaleBusyDialog
+        busy = StaleBusyDialog(dest, parent=self,
+                               title=tr("Maya File Manager — 不具合の報告", "Maya File Manager — Report a problem"),
+                               message=tr("ログを書き出しています…", "Exporting logs…"))
+        busy.show()
+        busy.raise_()
+
+        def _work():
+            try:
+                return (True, lr.make_zip(dest, mask=mask))
+            except Exception as e:
+                return (False, str(e))
+
+        def _done(res):
+            busy.finish()
+            if not (isinstance(res, tuple) and res[0] is True):
+                QMessageBox.warning(self, "Maya File Manager",
+                                    tr("ログを書き出せませんでした: %s", "Could not export logs: %s")
+                                    % (res[1] if isinstance(res, tuple) else res))
+                return
+            self._report_after_zip(res[1], choice, mask, ja, interactive=True)
+        self._run_bg(_work, _done)
+        return None
+
+    def _report_after_zip(self, path, choice, mask, ja, interactive=True):
+        """zip ができた後: フォルダを開き、メールなら本文を必ずクリップボードへ入れて見せる。
+        ユーザー指示 2026-12-06（«伏せない時の一文がメールに出ない»）: メールアプリによっては本文が
+        入らない・開かないため、本文は必ずクリップボードにも入れ、画面にも出す。"""
+        from core import log_report as lr
         try:
             from core.file_operations import reveal_in_explorer
             reveal_in_explorer(path)
         except Exception as _e:
-            _swallow(_e, "ui/main_window.py _report_with_logs(reveal)")
+            _swallow(_e, "ui/main_window.py _report_after_zip(reveal)")
         url = lr.mailto_url(path, ja, mask) if choice == "mail" else None
         if url:
+            text = lr.mail_text(path, ja, mask)
+            try:
+                QApplication.clipboard().setText(text)
+            except Exception as _e:
+                _swallow(_e, "ui/main_window.py _report_after_zip(clipboard)")
             opened = False
             try:
                 from core.compat import QtGui as _QG, QtCore as _QC
                 opened = bool(_QG.QDesktopServices.openUrl(_QC.QUrl(url)))
             except Exception as _e:
-                _swallow(_e, "ui/main_window.py _report_with_logs(url)")
-            if not opened:
-                # メールアプリが無い／関連付けが無い時は、何も起きずに終わらせない
-                # （実機 2026-12-04: «メールは開きませんでした»）
-                try:
-                    QApplication.clipboard().setText(lr.mail_text(path, ja, mask))
-                except Exception as _e:
-                    _swallow(_e, "ui/main_window.py _report_with_logs(clipboard)")
-                QMessageBox.information(
-                    self, tr("Maya File Manager — 不具合の報告", "Maya File Manager — Report a problem"),
-                    tr("メールアプリを開けませんでした。\n宛先・件名・本文をクリップボードにコピーしたので、"
-                       "お使いのメールに貼り付け、zip を添付して %s へ送ってください。",
-                       "Could not open a mail app.\nThe address, subject and body are copied to the "
-                       "clipboard. Paste them into your mail, attach the zip and send it to %s.")
-                    % lr.REPORT_EMAIL)
+                _swallow(_e, "ui/main_window.py _report_after_zip(url)")
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Information)
+            box.setWindowTitle(tr("Maya File Manager — 不具合の報告", "Maya File Manager — Report a problem"))
+            box.setText((tr("メールアプリを開きました。", "The mail app was opened.") if opened else
+                         tr("メールアプリを開けませんでした。", "Could not open a mail app."))
+                        + "\n" + tr("宛先・件名・本文はクリップボードにもコピーしてあります。本文が入っていない時は貼り付け、"
+                                    "zip を添付して %s へ送ってください。",
+                                    "The address, subject and body are also on the clipboard. Paste them if the body "
+                                    "is missing, attach the zip and send it to %s.") % lr.REPORT_EMAIL)
+            box.setInformativeText(path)
+            box.setDetailedText(text)
+            if interactive:
+                box.exec()      # モーダルのまま: 送る前に本文を確かめてもらう
+            else:
+                QMessageBox.information(self, box.windowTitle(), box.text())
         self.statusBar().showMessage(
             tr("ログを書き出しました: %s", "Logs exported: %s") % path)
         return path, url

@@ -218,6 +218,54 @@ def s1():
     clip = _QA.clipboard().text()
     check(res2 and infos and "akira-shimazoe@pointlights.co.jp" in clip and "伏せてあります" in clip,
           "メールアプリが開けない時は宛先・件名・本文をコピーして知らせる")
+    # 伏せない時の一文は、メールアプリが開けても必ずクリップボードに入る（実機 2026-12-06 «4 でません»）
+    _QG.QDesktopServices.openUrl = staticmethod(lambda url: True)
+    _QMB.information = staticmethod(lambda *a, **k: infos.append(a))
+    try:
+        w._report_after_zip(res2[0], "mail", False, True, interactive=False)
+    finally:
+        _QG.QDesktopServices.openUrl, _QMB.information = _open, _info
+    clip = _QA.clipboard().text()
+    check("フォルダ名・ファイル名が含まれます" in clip and "許可" in clip,
+          "伏せない時はメールが開いても本文（許可の一文）をクリップボードに入れる")
+    # 書き出しは画面の処理（メインスレッド）で動かさない（実機 2026-12-05 に 6.7 秒止まった）
+    import threading
+    seen_threads = []
+    _mz = lr.make_zip
+    lr.make_zip = lambda dest, mask=True, **k: (seen_threads.append(threading.current_thread().name),
+                                                _mz(dest, base=base, mask=mask))[1]
+    fo.reveal_in_explorer = lambda p: None
+    try:
+        import ui.main_window as _mw
+        _box_exec = _mw.QMessageBox.exec
+        clicks = []
+
+        def _fake_exec(box):
+            # 最初の窓では «ログ書き出しのみ» を押す。完了後の窓は出ない（書き出しのみ）
+            for b in box.buttons():
+                if b.text() in ("ログ書き出しのみ", "Export logs only"):
+                    clicks.append(b.text())
+                    box._clicked = b
+            return 0
+        _mw.QMessageBox.exec = _fake_exec
+        _mw.QMessageBox.clickedButton = lambda box: getattr(box, "_clicked", None)
+        import ui.dialog_util as _du
+        _psf = _du.pick_save_file
+        _du.pick_save_file = lambda *a, **k: (os.path.join(d, "async_out.zip"), "")
+        w._report_with_logs()
+        for _i in range(200):
+            QTest.qWait(25)
+            if os.path.isfile(os.path.join(d, "async_out.zip")):
+                break
+        QTest.qWait(100)
+    finally:
+        lr.make_zip = _mz
+        _mw.QMessageBox.exec = _box_exec
+        del _mw.QMessageBox.clickedButton
+        _du.pick_save_file = _psf
+        fo.reveal_in_explorer = _rev
+    check(clicks and os.path.isfile(os.path.join(d, "async_out.zip")) and seen_threads
+          and seen_threads[0] != "MainThread", "ログの書き出しは別のスレッドで動く（%r）" % seen_threads)
     w.close()
     finish(not fails)
 

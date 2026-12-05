@@ -883,9 +883,9 @@ class StaleProgressDialog(QDialog):
 class StaleBusyDialog(QDialog):
     """点検の間に出す «点検しています» の窓（終わるまで閉じられない。進み具合は分からないので動く帯）。"""
 
-    def __init__(self, path, parent=None):
+    def __init__(self, path, parent=None, title=None, message=None):
         super().__init__(parent)
-        self.setWindowTitle(tr("Maya File Manager — シーンクリーンアップ", "Maya File Manager — Scene cleanup"))
+        self.setWindowTitle(title or tr("Maya File Manager — シーンクリーンアップ", "Maya File Manager — Scene cleanup"))
         self.setObjectName("mfmStaleBusy")
         self.setStyleSheet(_qss())
         self.setWindowFlags((self.windowFlags() | Qt.CustomizeWindowHint | Qt.WindowTitleHint)
@@ -894,7 +894,7 @@ class StaleBusyDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(6)
-        head = QLabel(tr("シーンを点検しています…", "Checking the scene…"))
+        head = QLabel(message or tr("シーンを点検しています…", "Checking the scene…"))
         f = head.font()
         f.setBold(True)
         head.setFont(f)
