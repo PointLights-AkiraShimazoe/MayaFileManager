@@ -244,9 +244,13 @@ def s1():
           "伏せない時は «許可・同意» を聞き、同意しなければ書き出さない（%r）" % asked[:1])
     # 最後の窓: 本文を見える状態で出し、コピーのボタン
     from ui.report_dialog import ReportMailDialog
-    rd = ReportMailDialog(res2[0], "本文テスト")
-    check(rd.body.toPlainText() == "本文テスト" and rd.body.isReadOnly()
-          and rd.message.text().startswith(("zip を添付して", "Attach the zip")), "本文は最初から見える")
+    rd = ReportMailDialog(res2[0], "本文テスト", opened=False)
+    check(rd.body.toPlainText() == "本文テスト" and rd.body.isReadOnly() and not rd.body.isHidden()
+          and "コピー" in rd.message.text(), "メールアプリが開けない時は本文を見せてコピーさせる")
+    ro = ReportMailDialog(res2[0], "本文テスト", opened=True)
+    check(ro.body.isHidden() and "コピー" not in ro.message.text() and "記入" in ro.message.text(),
+          "メールアプリが本文入りで開いた時は «確かめて記入して送る» だけ（貼り付けさせない）")
+    ro.close()
     rd.copy()
     check(_QA.clipboard().text() == "本文テスト", "コピーのボタンで本文がクリップボードに入る")
     rd.close()

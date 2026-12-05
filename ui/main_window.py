@@ -1473,14 +1473,17 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         url = lr.mailto_url(path, ja, mask) if choice == "mail" else None
         if url:
             text = lr.mail_text(path, ja, mask)
+            opened = False
             try:
                 from core.compat import QtGui as _QG, QtCore as _QC
-                _QG.QDesktopServices.openUrl(_QC.QUrl(url))
+                opened = bool(_QG.QDesktopServices.openUrl(_QC.QUrl(url)))
             except Exception as _e:
                 _swallow(_e, "ui/main_window.py _report_after_zip(url)")
             if interactive:
                 from ui.report_dialog import ReportMailDialog
-                ReportMailDialog(path, text, parent=self).exec()   # モーダルのまま: 本文を写してから閉じる
+                # メールアプリが本文入りで開いた時は «確かめて記入して送る» だけ。開けない時だけ本文を見せて写させる
+                # （ユーザー指示 2026-12-06: 同じ本文を貼り付けさせるのは無駄）
+                ReportMailDialog(path, text, opened=opened, parent=self).exec()   # モーダルのまま
             else:
                 QApplication.clipboard().setText(text)
         self.statusBar().showMessage(
