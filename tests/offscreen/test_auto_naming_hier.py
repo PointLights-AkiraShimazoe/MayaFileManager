@@ -165,6 +165,21 @@ def s1():
     dlg3 = SaveDialog("maya", "save", deep, "scene.ma", sm=sm)
     app.processEvents()
     check(dlg3._incr_available, "ルールが ON ならスイッチを出す")
+    # 2026-12-12: 名前が最新表記なのにスイッチが OFF だと、既存の cur を退避せずに上書きする
+    check(dlg3._incr_cb.isChecked() and dlg3.incremental_on(),
+          "ルールが ON ならスイッチは最初から ON（名前の最新表記と揃う）")
+    check(dlg3._name_edit.text() == "SampleProject_A01_02_003_cur.ma",
+          "最初の名前は最新表記（%s）" % dlg3._name_edit.text())
+    # 最新ファイルが既にある時は «上書き» ではなく «退避してから保存» と出す
+    _cur = os.path.join(deep, "SampleProject_A01_02_003_cur.ma")
+    open(_cur, "w").close()
+    dlg3._update_preview()
+    _pv = dlg3._preview.text()
+    check("退避" in _pv and "上書き" not in _pv and "_v004.ma" in _pv,
+          "インクリメンタルで最新へ保存する時は退避先を出す（%s）" % _pv)
+    check(dlg3._incremental_archive_name() == "SampleProject_A01_02_003_v004.ma",
+          "退避先の名前（%r）" % dlg3._incremental_archive_name())
+    os.remove(_cur)
     dlg3._incr_cb.setChecked(True)
     app.processEvents()
     check(dlg3._name_edit.text() == "SampleProject_A01_02_003_cur.ma",

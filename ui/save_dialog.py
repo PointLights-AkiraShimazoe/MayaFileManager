@@ -161,6 +161,12 @@ class SaveDialog(QDialog):
         # 保存される形式は変わらない（effective_ext がファイル名から判定する）。
         self._incr_available = self.incremental_available()
         self._incr_cb.setVisible(self._incr_available)
+        # 2026-12-12（動画の撮影中に発見）: ルールが ON の時、名前は最新表記（cur）で
+        # 提案するのにスイッチが OFF のままだった。そのまま保存すると既存の cur を
+        # 退避せずに上書きしてしまう。スイッチは名前と揃えて最初から ON にする。
+        self._incr_cb.blockSignals(True)
+        self._incr_cb.setChecked(self._incr_available)
+        self._incr_cb.blockSignals(False)
         try:
             self._auto_lbl.setText(self._auto_rule_text())
         except Exception as _e:
@@ -404,8 +410,32 @@ class SaveDialog(QDialog):
             return
         self._ok.setEnabled(True)
         exists = os.path.isfile(p)
-        self._preview.setText(
-            "→ %s%s" % (p, tr("  （既存: 上書きします）", "  (exists: will overwrite)") if exists else ""))
+        note = tr("  （既存: 上書きします）", "  (exists: will overwrite)") if exists else ""
+        # 2026-12-12: インクリメンタルセーブで最新ファイルへ保存する時は、上書きではなく
+        # «今の最新を番号付きで退避してから保存» なので、そう書く（上書きの確認も出さない）。
+        arch = self._incremental_archive_name(p)
+        if arch:
+            note = tr("  （今の最新は %s へ退避してから保存）",
+                      "  (the current latest is kept as %s first)") % arch
+        self._preview.setText("→ %s%s" % (p, note))
+
+    def _incremental_archive_name(self, p=None) -> str:
+        """インクリメンタルセーブで、保存先が今の最新ファイルなら退避先の名前。違えば ""。"""
+        if not self.incremental_on():
+            return ""
+        from core import auto_name as _an
+        rule, values = self._auto_rule()
+        if not rule:
+            return ""
+        try:
+            latest, dst = _an.archive_target(self._folder, rule, values)
+        except Exception as _e:
+            _swallow(_e, "ui/save_dialog.py _incremental_archive_name")
+            return ""
+        p = p if p is not None else self.path()
+        if not latest or os.path.normcase(os.path.basename(p)) != os.path.normcase(latest):
+            return ""
+        return dst
 
     def path(self) -> str:
         name = self._name_edit.text().strip()
@@ -427,7 +457,7 @@ class SaveDialog(QDialog):
             QMessageBox.warning(self, self.windowTitle(),
                                 tr("未対応の拡張子です: %s", "Unsupported extension: %s") % ext)
             return
-        if os.path.isfile(p):
+        if os.path.isfile(p) and not self._incremental_archive_name(p):
             ret = QMessageBox.question(
                 self, self.windowTitle(),
                 tr("%s は既に存在します。上書きしますか？", "%s already exists. Overwrite?")

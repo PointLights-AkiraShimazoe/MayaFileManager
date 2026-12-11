@@ -78,6 +78,9 @@ app.processEvents()
 items = row.var_tags()
 check(items == ["{Chara}", "{Cut}", "{ver}"],
       "対象階層を書き替えたら追従する（%r）" % (items,))
+from core.compat import QToolButton as _QTB
+_vis = [b.text() for b in row._var_box.findChildren(_QTB) if b.isVisible()]
+check(_vis == items, "書き替えた直後に古いタグが残って重ならない（見えているタグ %r）" % (_vis,))
 
 # 同じ変数を 2 段で使っても重複して並ばない
 row._levels_edit.setText("{Sec}/{Sec}/{Cut}")

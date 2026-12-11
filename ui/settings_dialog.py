@@ -463,6 +463,7 @@ class AutoNamingRuleRow(QFrame):
             return
         for b in self._var_tags:
             self._var_flow.removeWidget(b)
+            b.hide()                              # 消えるまでの間に古いタグが重なって見えないように
             b.deleteLater()
         self._var_tags = []
         for text in names:

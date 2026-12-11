@@ -234,6 +234,19 @@ def suggest_name(directory: str, rule, values, incremental: bool) -> str:
     return expand(stem_template(rule), dict(values, ver=ver))
 
 
+def archive_target(directory: str, rule, values):
+    """インクリメンタルセーブで退避する (最新ファイル名, 退避先の名前)。
+    最新ファイルが無ければ ("", "")。ファイルには触らない（表示用、2026-12-12）。"""
+    v = ver_settings(rule)
+    numbers, latest = scan_versions(directory, rule, values)
+    if not latest:
+        return "", ""
+    nxt = (max(numbers) + 1) if numbers else 1
+    ver = "%s%0*d" % (v["prefix"], v["digits"], nxt)
+    return latest, (expand(stem_template(rule), dict(values, ver=ver))
+                    + os.path.splitext(latest)[1])
+
+
 def archive_latest(directory: str, rule, values):
     """インクリメンタルセーブ: 既存の最新ファイルを «次の番号» へ複製する。
 
