@@ -1,26 +1,32 @@
 # -*- coding: utf-8 -*-
-"""Google ドライブ（パソコン版ドライブ）の右クリック項目を、純正の右クリック拡張から
-そのまま取り出して実行する（2026-12-11、ユーザー指示「アイコンや文言は純正と合わせて」）。
+"""クラウド（Google ドライブ・OneDrive・Dropbox）の右クリック項目を、エクスプローラーの
+純正の右クリックからそのまま取り出して実行する（2026-12-11、ユーザー指示
+«アイコンや文言は純正と合わせて» «Dropbox・OneDrive の中のメニューが通常といっしょになってない»）。
 
-パソコン版ドライブは Windows のクラウドファイル属性を使わないので、«オフラインで使用
-可能にする» 等を外から切り替える手段は、エクスプローラーと同じ右クリック拡張
-（IContextMenu）を呼ぶことしかない。拡張を直接読み込み、その項目（文言・チェック・
-サブメニュー）を一覧にし、選ばれた項目を拡張に実行させる。文言は拡張自身が返すので、
-言語・版が変わっても純正と一致する。
+外から «オフラインで使用可能にする» 等を切り替える手段は、エクスプローラーと同じ右クリックの
+仕組み（IContextMenu）を呼ぶことしかないサービスがある。項目（文言・絵・チェック・サブメニュー）は
+拡張自身が返すので、言語・版が変わっても純正と一致する。
 
-    session = open_menu([path], hwnd)      # 取れなければ None
-    session.items                           # [MenuItem, ...]（子は .children）
-    session.invoke(item)                    # 拡張に実行させる
-    session.close()
+    session = open_current("OneDrive", [path], hwnd)   # 取れなければ None
+    session.items                                       # [MenuItem, ...]（子は .children）
+    session.invoke(item)                                # 拡張に実行させる
 
-- 拡張はレジストリの右クリック拡張の登録から、DLL の場所が «Drive File Stream» の
-  ものを探す（CLSID を決め打ちしない）。
+取り出し方:
+- Google ドライブ … パソコン版ドライブの右クリック拡張だけを読み込む（DLL の場所が
+  «Drive File Stream» のもの。CLSID を決め打ちしない）。速い（数十 ms）
+- OneDrive・Dropbox … エクスプローラーと同じ右クリック全体を作り、区切り線で分かれた
+  まとまりのうち、そのサービスのまとまりを丸ごと使う。
+    OneDrive … 命令名 MakeAvailableOffline / MakeAvailableOnline（Windows のクラウド
+               ファイルの命令、言語に依らない）を含むまとまり
+    Dropbox  … 文言に «Dropbox» を含むまとまり
 - COM は呼んだスレッド（UI スレッド、STA）で作り・使い・解放する。
-- Windows 以外・拡張が無い・失敗した時は None（呼び出し側は従来の項目に戻す）。
+- Windows 以外・取れない時は None（呼び出し側は従来の項目に戻す）。
 """
 import ctypes
 import os
+import queue
 import sys
+import threading
 
 _IS_WIN = os.name == "nt"
 
@@ -28,13 +34,14 @@ _IS_WIN = os.name == "nt"
 def _log(msg):
     try:
         from core.integrations.manager import _ilog
-        _ilog("gdrive_shell: " + msg)
+        _ilog("cloud_shell: " + msg)
     except Exception:
         pass
 
 
 class MenuItem(object):
-    __slots__ = ("text", "cmd", "checked", "enabled", "separator", "children", "image", "raw")
+    __slots__ = ("text", "cmd", "checked", "enabled", "separator", "children", "image", "raw",
+                 "verb")
 
     def __init__(self, text="", cmd=-1, checked=False, enabled=True,
                  separator=False, children=None, image=None):
@@ -46,6 +53,7 @@ class MenuItem(object):
         self.children = children or []
         self.image = image              # 拡張のアイコン (幅, 高さ, BGRA の bytes)。無ければ None
         self.raw = None                 # 調べ用（fType, hbmpItem, hbmpUnchecked, hbmpChecked）
+        self.verb = ""                  # 命令名（GetCommandString。一番上の段だけ）
 
     def __repr__(self):
         return "MenuItem(%r, cmd=%d, checked=%r, children=%d)" % (
@@ -55,15 +63,16 @@ class MenuItem(object):
 # ── 拡張の場所（CLSID）──────────────────────────────────────────────
 _HANDLER_PARENTS = ("*", "AllFilesystemObjects", "Directory", "Folder", "Drive")
 _DLL_MARK = "drive file stream"
-_clsid_cache = []
+_clsid_cache = {}
 
 
-def find_handler_clsids():
-    """右クリック拡張の登録から、パソコン版ドライブの拡張の CLSID を返す（重複なし）。"""
+def find_handler_clsids(mark=_DLL_MARK):
+    """右クリック拡張の登録から、DLL の場所に mark を含む拡張の CLSID を返す（重複なし）。
+    既定はパソコン版ドライブ。"""
     if not _IS_WIN:
         return []
-    if _clsid_cache:
-        return list(_clsid_cache[0])
+    if mark in _clsid_cache:
+        return list(_clsid_cache[mark])
     import winreg
     found = []
     for parent in _HANDLER_PARENTS:
@@ -100,10 +109,10 @@ def find_handler_clsids():
                         dll = ""
                     if dll:
                         break
-                if _DLL_MARK in dll.lower():
+                if mark in dll.lower():
                     found.append(clsid)
-    _clsid_cache.append(list(found))
-    _log("拡張 %s" % (found or "なし"))
+    _clsid_cache[mark] = list(found)
+    _log("拡張（%s） %s" % (mark, found or "なし"))
     return list(found)
 
 
@@ -218,8 +227,15 @@ class ShellMenuSession(object):
         self._hmenu = hmenu
         self._hwnd = hwnd
         self.items = items
+        self.via_worker = False         # 専用スレッドで作った物は実行もそこで
 
     def invoke(self, item):
+        if self.via_worker:
+            submit(lambda: self._invoke(item))
+            return True
+        return self._invoke(item)
+
+    def _invoke(self, item):
         if not self._cm or item is None or item.cmd < 0:
             return False
         info = _CMINVOKECOMMANDINFO()
@@ -279,7 +295,20 @@ def _bitmap_bytes(hbmp):
     return (w, h, bytes(data))
 
 
-def _read_menu(hmenu, cm2, cm3, depth=0):
+def _verb_of(cm, cmd):
+    """項目の命令名（言語に依らない）。取れなければ ""。"""
+    if not cm or cmd < 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(260)
+    try:
+        hr = _method(cm, 5, _HRESULT, ctypes.c_size_t, _wt.UINT, ctypes.c_void_p,
+                     ctypes.c_wchar_p, _wt.UINT)(cm, cmd, 0x4, None, buf, 260)   # GCS_VERBW
+    except Exception:
+        return ""
+    return buf.value if hr == 0 else ""
+
+
+def _read_menu(hmenu, cm2, cm3, depth=0, cm=None):
     items = []
     n = _user32.GetMenuItemCount(hmenu)
     for i in range(max(0, n)):
@@ -334,6 +363,8 @@ def _read_menu(hmenu, cm2, cm3, depth=0):
             children=children,
             image=image)
         it.raw = (mii.fType, mii.hbmpItem or 0, mii.hbmpUnchecked or 0, mii.hbmpChecked or 0)
+        if depth == 0 and cm:
+            it.verb = _verb_of(cm, it.cmd)
         items.append(it)
     # 先頭・末尾・連続の区切りを落とす
     out = []
@@ -353,8 +384,10 @@ def _safe_bitmap(hbmp):
         return None
 
 
-def _data_object(paths, hwnd):
-    """同じフォルダの paths の IDataObject と、親フォルダの PIDL（呼び出し側で ILFree）。"""
+def _data_object(paths, hwnd, iid=None):
+    """同じフォルダの paths の UI オブジェクト（既定は IDataObject。IContextMenu なら
+    エクスプローラーと同じ右クリック全体）と、親フォルダの PIDL（呼び出し側で ILFree）。"""
+    iid = iid or _IID_IDataObject
     pidls = []
     try:
         for p in paths:
@@ -384,7 +417,7 @@ def _data_object(paths, hwnd):
             hr = _method(folder.value, 10, _HRESULT, _wt.HWND, _wt.UINT,
                          ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_GUID),
                          ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
-                folder.value, hwnd or None, len(pidls), kids, ctypes.byref(_IID_IDataObject),
+                folder.value, hwnd or None, len(pidls), kids, ctypes.byref(iid),
                 None, ctypes.byref(pdo))
             if hr != 0 or not pdo.value:
                 raise OSError("GetUIObjectOf hr=0x%08X" % (hr & 0xFFFFFFFF))
@@ -399,20 +432,31 @@ def _data_object(paths, hwnd):
             _shell32.ILFree(p)
 
 
-def open_menu(paths, hwnd=None):
-    """paths（同じフォルダのもの）に対する純正の項目。取れなければ None。"""
-    if not _IS_WIN or not paths:
-        return None
+def _same_dir(paths):
     paths = [p for p in paths if p]
+    if not paths:
+        return []
     first_dir = os.path.dirname(os.path.normpath(paths[0]))
-    paths = [p for p in paths if os.path.dirname(os.path.normpath(p)) == first_dir][:64]
-    clsids = find_handler_clsids()
-    if not clsids:
-        return None
+    return [p for p in paths if os.path.dirname(os.path.normpath(p)) == first_dir][:64]
+
+
+def _co_init():
     try:
         _ole32.CoInitializeEx(None, 0x2)            # STA（既に初期化済みでも可）
     except Exception:
         pass
+
+
+def open_menu(paths, hwnd=None, mark=_DLL_MARK):
+    """paths（同じフォルダのもの）に対する、DLL の場所に mark を含む拡張だけの項目。
+    既定はパソコン版ドライブ。取れなければ None。"""
+    if not _IS_WIN or not paths:
+        return None
+    paths = _same_dir(paths)
+    clsids = find_handler_clsids(mark)
+    if not clsids or not paths:
+        return None
+    _co_init()
     try:
         pdo, parent = _data_object(paths, hwnd)
     except Exception as e:
@@ -471,14 +515,93 @@ def open_menu(paths, hwnd=None):
             _shell32.ILFree(parent)
 
 
+def split_groups(items):
+    """一番上の段を区切り線ごとのまとまりに分ける。"""
+    groups = [[]]
+    for it in items:
+        if it.separator:
+            if groups[-1]:
+                groups.append([])
+            continue
+        groups[-1].append(it)
+    return [g for g in groups if g]
+
+
+def _pick_onedrive(group):
+    return any(i.verb.lower() in ("makeavailableoffline", "makeavailableonline") for i in group)
+
+
+def _pick_dropbox(group):
+    return any("dropbox" in (i.text or "").lower() for i in group)
+
+
+GROUP_PICKERS = {"OneDrive": _pick_onedrive, "Dropbox": _pick_dropbox}
+
+
+def open_group_menu(paths, hwnd=None, pick=None):
+    """エクスプローラーと同じ右クリック全体を作り、pick(まとまり) が真の最初のまとまりだけを
+    項目にする。取れなければ None。"""
+    if not _IS_WIN or not paths or pick is None:
+        return None
+    paths = _same_dir(paths)
+    if not paths:
+        return None
+    _co_init()
+    try:
+        cm, parent = _data_object(paths, hwnd, _IID_IContextMenu)
+    except Exception as e:
+        _log("右クリック全体を作れない %r" % (e,))
+        return None
+    if parent:
+        _shell32.ILFree(parent)
+    hmenu = None
+    try:
+        hmenu = _user32.CreatePopupMenu()
+        hr = _method(cm, 3, _HRESULT, _wt.HMENU, _wt.UINT, _wt.UINT, _wt.UINT,
+                     _wt.UINT)(cm, hmenu, 0, _ID_FIRST, _ID_LAST, 0)
+        if hr < 0:
+            _log("全体 QueryContextMenu hr=0x%08X" % (hr & 0xFFFFFFFF))
+            return None
+        cm3 = _qi(cm, _IID_IContextMenu3)
+        cm2 = None if cm3 else _qi(cm, _IID_IContextMenu2)
+        try:
+            items = _read_menu(hmenu, cm2, cm3, cm=cm)
+        finally:
+            _release(cm3)
+            _release(cm2)
+        for g in split_groups(items):
+            if pick(g):
+                _log("まとまり %s" % [i.text for i in g])
+                sess = ShellMenuSession(cm, hmenu, hwnd, g)
+                cm = None
+                hmenu = None
+                return sess
+        _log("該当のまとまりなし")
+        return None
+    finally:
+        if hmenu:
+            _user32.DestroyMenu(hmenu)
+        _release(cm)
+
+
+def open_for_service(service, paths, hwnd=None):
+    """サービスの純正の項目。取れなければ None。"""
+    if service == "Google Drive":
+        return open_menu(paths, hwnd)
+    pick = GROUP_PICKERS.get(service)
+    if pick is None:
+        return None
+    return open_group_menu(paths, hwnd, pick)
+
+
 # 直近のセッション（メニューを作り直すたびに前のものを閉じる）
 _current = []
 
 
-def open_current(paths, hwnd=None):
+def open_current(service, paths, hwnd=None):
     close_current()
     try:
-        s = open_menu(paths, hwnd)
+        s = open_for_service(service, paths, hwnd)
     except Exception as e:
         _log("失敗 %r" % (e,))
         s = None
@@ -493,3 +616,100 @@ def close_current():
             _current.pop().close()
         except Exception:
             pass
+
+
+# ── 専用スレッド（STA）──────────────────────────────────────────────
+# エクスプローラーと同じ右クリック全体を作るのは 0.4〜2 秒かかる（全部の拡張を読むため）。
+# UI を止めないよう、COM を専用のスレッドで作り・使い・解放する。実行（invoke）もそのスレッド。
+
+class Future(object):
+    def __init__(self):
+        self._ev = threading.Event()
+        self.result = None
+
+    def set(self, value):
+        self.result = value
+        self._ev.set()
+
+    def done(self):
+        return self._ev.is_set()
+
+    def wait(self, timeout=None):
+        self._ev.wait(timeout)
+        return self.result if self._ev.is_set() else None
+
+
+class _Worker(threading.Thread):
+    def __init__(self):
+        threading.Thread.__init__(self, name="mfm-cloud-shell")
+        self.daemon = True
+        self.q = queue.Queue()
+
+    def run(self):
+        _co_init()
+        while True:
+            try:
+                fn, fut = self.q.get(timeout=0.03)
+            except queue.Empty:
+                _pump()
+                continue
+            try:
+                res = fn()
+            except Exception as e:
+                _log("専用スレッドで失敗 %r" % (e,))
+                res = None
+            fut.set(res)
+            _pump()
+
+
+def _pump():
+    """STA のメッセージを回す（拡張がこのスレッドに窓やメッセージを使うため）。"""
+    if not _IS_WIN:
+        return
+    try:
+        msg = _wt.MSG()
+        while _user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):    # PM_REMOVE
+            _user32.TranslateMessage(ctypes.byref(msg))
+            _user32.DispatchMessageW(ctypes.byref(msg))
+    except Exception:
+        pass
+
+
+_worker = []
+_worker_lock = threading.Lock()
+_worker_sessions = []          # 専用スレッドの中だけで触る
+
+
+def submit(fn):
+    """fn を専用スレッドで実行する。Future を返す。"""
+    fut = Future()
+    if not _IS_WIN:
+        fut.set(None)
+        return fut
+    with _worker_lock:
+        if not _worker:
+            w = _Worker()
+            w.start()
+            _worker.append(w)
+        w = _worker[0]
+    w.q.put((fn, fut))
+    return fut
+
+
+def open_async(service, paths, hwnd=None):
+    """専用スレッドでサービスの純正の項目を作る。Future（結果は ShellMenuSession か None）。
+    前のメニューの物は閉じる。"""
+    paths = list(paths or [])
+
+    def job():
+        while _worker_sessions:
+            try:
+                _worker_sessions.pop().close()
+            except Exception:
+                pass
+        s = open_for_service(service, paths, hwnd)
+        if s is not None:
+            s.via_worker = True
+            _worker_sessions.append(s)
+        return s
+    return submit(job)

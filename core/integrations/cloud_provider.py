@@ -127,28 +127,9 @@ def _active_hwnd():
         return None
 
 
-def _gdrive_shell_actions(paths):
-    """パソコン版ドライブの純正の右クリック項目を、右クリックの項目の形にする。
-    取れなければ []（呼び出し側は従来の項目にする）。"""
-    if not paths or os.environ.get("MFM_NO_SHELL_EXT"):
-        return []
-    try:
-        import time
-        from core.integrations import gdrive_shell
-        t0 = time.perf_counter()
-        sess = gdrive_shell.open_current(list(paths), _active_hwnd())
-        if sess is None:
-            return []
-        try:
-            from core.integrations.manager import _ilog
-            _ilog("gdrive_shell: 取得 %.0fms" % ((time.perf_counter() - t0) * 1000))
-        except Exception:
-            pass
-    except Exception as _e:
-        _swallow(_e, "core/integrations/cloud_provider.py _gdrive_shell_actions")
-        return []
-
-    def conv(items, top):
+def _session_actions(sess):
+    """純正の項目（ShellMenuSession）を右クリックの項目の形にする。"""
+    def conv(items):
         out = []
         for it in items:
             if it.separator:
@@ -156,15 +137,13 @@ def _gdrive_shell_actions(paths):
                 continue
             extra = {}
             if it.image:
-                extra["image"] = it.image          # 拡張自身のアイコン（Gemini 等も純正どおり）
-            elif top:
-                extra["icon"] = "cloud:Google Drive"
+                extra["image"] = it.image          # 純正の絵（無い項目は純正も絵無し）
             if it.checked:
                 extra["checked"] = True
             if not it.enabled:
                 extra["enabled"] = False
             if it.children:
-                extra["children"] = conv(it.children, False)
+                extra["children"] = conv(it.children)
                 out.append((it.text, None, extra))
                 continue
 
@@ -172,7 +151,52 @@ def _gdrive_shell_actions(paths):
                 s.invoke(i)
             out.append((it.text, _run, extra))
         return out
-    return conv(sess.items, True)
+    return conv(sess.items)
+
+
+def _shell_actions(service, paths, fallback=None):
+    """サービスの純正の右クリック項目を、右クリックの項目の形にする。
+
+    純正の項目は専用スレッドで作る（OneDrive・Dropbox は 0.4〜2 秒かかる）。
+    0.15 秒以内に出来ればそのまま返す。間に合わなければ «読み込み中…» の項目を返し、
+    出来たらメニュー側で差し替える（extra["pending"]）。出来なかった時は fallback() の項目。
+    取れなければ []（呼び出し側は従来の項目にする）。"""
+    if not paths or os.environ.get("MFM_NO_SHELL_EXT"):
+        return []
+    try:
+        import time
+        from core.i18n import tr
+        from core.integrations import cloud_shell
+        t0 = time.perf_counter()
+        fut = cloud_shell.open_async(service, list(paths), _active_hwnd())
+        sess = fut.wait(0.15)
+    except Exception as _e:
+        _swallow(_e, "core/integrations/cloud_provider.py _shell_actions")
+        return []
+
+    def _log_time(what):
+        try:
+            from core.integrations.manager import _ilog
+            _ilog("cloud_shell: %s %s %.0fms" % (service, what, (time.perf_counter() - t0) * 1000))
+        except Exception:
+            pass
+    if fut.done():
+        _log_time("取得" if sess is not None else "取れない")
+        return _session_actions(sess) if sess is not None else []
+
+    def resolve():
+        s = fut.result
+        _log_time("取得（後から）" if s is not None else "取れない（後から）")
+        acts = _session_actions(s) if s is not None else []
+        if not acts and fallback is not None:
+            try:
+                acts = fallback()
+            except Exception as _e:
+                _swallow(_e, "core/integrations/cloud_provider.py _shell_actions fallback")
+                acts = []
+        return acts
+    return [(tr("読み込み中…", "Loading…"), None,
+             {"enabled": False, "pending": (fut, resolve)})]
 
 
 def service_app_exe(service):
@@ -382,13 +406,19 @@ class CloudProvider(Provider):
         paths = list(paths)
         svc = self.service_for(root)
         name = svc[0] if svc else "Cloud"
+        # 2026-12-11（ユーザー指示「アイコンや文言は純正と合わせて」「Dropbox・OneDrive の
+        # 中のメニューが通常といっしょになってない」）: エクスプローラーの純正の右クリックから
+        # そのサービスの項目をそのまま取り出す（文言・絵・チェック・サブメニューまで純正どおり）。
+        shell_acts = _shell_actions(name, paths,
+                                    lambda: self._plain_actions(root, paths, name))
+        if shell_acts:
+            return shell_acts
+        return self._plain_actions(root, paths, name)
+
+    def _plain_actions(self, root, paths, name):
+        """純正の右クリックが使えない時の項目。"""
+        from core.i18n import tr
         if name == "Google Drive":
-            # 2026-12-11（ユーザー指示「アイコンや文言は純正と合わせて」）:
-            # パソコン版ドライブの右クリック拡張から純正の項目をそのまま取り出す
-            # （文言・チェック・«オフライン アクセス» のサブメニューまで純正どおり）。
-            shell_acts = _gdrive_shell_actions(paths)
-            if shell_acts:
-                return shell_acts
             # 拡張が使えない時（Windows 以外・未インストール等）:
             # Drive for desktop は «常に保持／空き領域を増やす» を外から切り替えられない
             # （attrib が効かない）。効かない項目は出さず、Web で開く・エクスプローラーで

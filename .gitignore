@@ -78,4 +78,6 @@ mfm_tests_sel.log
 design/
 tests/offscreen/_hold_*
 .run_watcher_error.log
-mfm_diag_gdrive_menu.png
+mfm_diag_cloud_*.png
+.mfm_real_shell*
+mfm_tests_progress.log

@@ -44,7 +44,7 @@
     "core/integrations/__init__.py",
     "core/integrations/base.py",
     "core/integrations/cloud_provider.py",
-    "core/integrations/gdrive_shell.py",
+    "core/integrations/cloud_shell.py",
     "core/integrations/git_provider.py",
     "core/integrations/manager.py",
     "core/integrations/p4_provider.py",

@@ -213,6 +213,12 @@ class ContextMenuMixin:
             if text is None:
                 sub.addSeparator()
                 continue
+            if extra.get("pending"):
+                # 後から出来る項目（純正の右クリック。2026-12-11）: 出来たら差し替える
+                ph = sub.addAction(text)
+                ph.setEnabled(False)
+                self._fill_when_ready(sub, ph, extra["pending"], label, paths)
+                continue
             icon = None
             if extra.get("image"):
                 icon = _bgra_icon(extra["image"])
@@ -239,6 +245,37 @@ class ContextMenuMixin:
             a.triggered.connect(
                 lambda _c=False, f=cb, e=extra, l=label, ps=list(paths):
                 self._run_integration_action(f, e, l, ps))
+
+    def _fill_when_ready(self, sub, placeholder, pending, label, paths, timeout_ms=15000):
+        """pending=(future, resolve) が出来たら、placeholder を resolve() の項目に差し替える。
+        メニューが閉じて消えていたら何もしない。"""
+        fut, resolve = pending
+        timer = QTimer(sub)
+        timer.setInterval(40)
+        state = {"left": max(1, timeout_ms // 40)}
+
+        def _tick():
+            state["left"] -= 1
+            if not fut.done() and state["left"] > 0:
+                return
+            timer.stop()
+            try:
+                acts = resolve() if fut.done() else []
+            except Exception as _e:
+                _swallow(_e, "ui/browser_context_menu_mixin.py _fill_when_ready")
+                acts = []
+            try:
+                if not acts:
+                    placeholder.setText(tr("（取得できませんでした）", "(unavailable)"))
+                    return
+                sub.removeAction(placeholder)
+                self._add_integration_items(sub, acts, label, paths)
+                if sub.isVisible():
+                    sub.adjustSize()
+            except RuntimeError:
+                pass                       # メニューが既に消えた
+        timer.timeout.connect(_tick)
+        timer.start()
 
     def _run_integration_action(self, cb, extra=None, label="", paths=None):
         """連携操作の実行（外部GUIの起動は即返る／CLIは内部でワーカー化済み）。

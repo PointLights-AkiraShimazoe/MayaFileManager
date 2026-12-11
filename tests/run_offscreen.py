@@ -83,10 +83,28 @@ except Exception:
         say("PySide2=%s" % PySide2.__version__)
     except Exception:
         say("PySide: なし")
+# 2026-12-11（実機: 全テストの途中で PC ごと固まり、どのテストか分からなかった）:
+# 1 本ごとに «始め／終わり» を別のファイルへ追記して、すぐディスクへ書く。
+# 固まっても、最後に始まったテストが残る。
+PROGRESS = os.path.join(ROOT, "mfm_tests_progress.log")
+
+
+def _progress(msg, reset=False):
+    try:
+        with open(PROGRESS, "w" if reset else "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError:
+        pass
+
+
+_progress("suite start (%d 本)" % len(tests), reset=True)
 bad = 0
 for t in tests:
     t0 = time.time()
     rc = None
+    _progress("start " + os.path.basename(t))
     try:
         # r128: -u （非バッファ）を忘れないこと。パイプ出力は既定で
         # ブロックバッファなので、子がクラッシュ（segfault/abort）すると
@@ -103,6 +121,7 @@ for t in tests:
     ok = ("ALL OK" in out and "FAILED" not in out
           and "TIMEOUT" not in out and "Traceback" not in head)
     bad += 0 if ok else 1
+    _progress("end   %s %s %.1fs" % (os.path.basename(t), "PASS" if ok else "FAIL", time.time() - t0))
     say("%-40s %s (%.1fs)" % (os.path.basename(t), "PASS" if ok else "FAIL", time.time() - t0))
     if not ok:
         # r128: «出力が空っぽの FAIL» の正体を見分けられるよう、
