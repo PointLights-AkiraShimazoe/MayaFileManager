@@ -21,6 +21,18 @@ from core.compat import (
 from core.file_operations import open_with_default_app, MAYA_EXTENSIONS
 
 from ui.dcc_header import glyph_icon, integration_icon  # r142: アイコン列を揃える
+
+
+def _bgra_icon(img):
+    """(幅, 高さ, BGRA) → QIcon。作れなければ None（2026-12-11、右クリック拡張の絵）。"""
+    try:
+        from core.compat import QtGui
+        w, h, data = img
+        qi = QtGui.QImage(data, w, h, w * 4, QtGui.QImage.Format_ARGB32_Premultiplied).copy()
+        return QtGui.QIcon(QtGui.QPixmap.fromImage(qi))
+    except Exception as _e:
+        _swallow(_e, "ui/browser_context_menu_mixin.py _bgra_icon")
+        return None
 from ui.browser_util import _mfm_warn, _mfm_log
 from ui.browser_column_view import CappedColumnView
 
@@ -185,6 +197,48 @@ class ContextMenuMixin:
                 menu.deleteLater()
             except Exception as _e:
                 _swallow(_e, "ui/browser_panel.py menu.deleteLater")
+
+    def _add_integration_items(self, sub, acts, label, paths):
+        """連携の項目をメニューへ足す。
+
+        項目は (文言, 実行, extra)。extra は任意で:
+          enabled=False / tooltip … 実行不可（灰色＋理由、r58）
+          image     … アイコンの絵 (幅, 高さ, BGRA)（右クリック拡張の純正の絵）
+          icon      … integration_icon のキー（2026-12-11、純正のアイコン）
+          checked   … チェック付き（«オンラインでのみ使用可能にする» 等）
+          children  … 子の項目（サブメニュー、同じ形）"""
+        for item in acts:
+            text, cb = item[0], item[1]
+            extra = item[2] if len(item) > 2 and isinstance(item[2], dict) else {}
+            if text is None:
+                sub.addSeparator()
+                continue
+            icon = None
+            if extra.get("image"):
+                icon = _bgra_icon(extra["image"])
+            if icon is None and extra.get("icon"):
+                icon = integration_icon(extra["icon"])
+            if extra.get("children"):
+                child = sub.addMenu(icon, text) if icon is not None else sub.addMenu(text)
+                child.setToolTipsVisible(True)
+                self._add_integration_items(child, extra["children"], label, paths)
+                continue
+            a = sub.addAction(icon, text) if icon is not None else sub.addAction(text)
+            if extra.get("checked"):
+                a.setCheckable(True)
+                a.setChecked(True)
+            # r58: 事前チェック（実行不可＝灰色＋理由 / 確認文）
+            if extra.get("enabled") is False:
+                a.setEnabled(False)
+                if extra.get("tooltip"):
+                    a.setToolTip(extra["tooltip"])
+                    a.setText(text + tr("（不可）", " (unavailable)"))
+                continue
+            if cb is None:
+                continue
+            a.triggered.connect(
+                lambda _c=False, f=cb, e=extra, l=label, ps=list(paths):
+                self._run_integration_action(f, e, l, ps))
 
     def _run_integration_action(self, cb, extra=None, label="", paths=None):
         """連携操作の実行（外部GUIの起動は即返る／CLIは内部でワーカー化済み）。
@@ -373,23 +427,7 @@ class ContextMenuMixin:
                 pkey = grp[2] if len(grp) > 2 else ""
                 sub = menu.addMenu(integration_icon(pkey), label)
                 sub.setToolTipsVisible(True)
-                for item in acts:
-                    text, cb = item[0], item[1]
-                    extra = item[2] if len(item) > 2 and isinstance(item[2], dict) else {}
-                    if text is None:
-                        sub.addSeparator()
-                        continue
-                    a = sub.addAction(text)
-                    # r58: 事前チェック（実行不可＝灰色＋理由 / 確認文）
-                    if extra.get("enabled") is False:
-                        a.setEnabled(False)
-                        if extra.get("tooltip"):
-                            a.setToolTip(extra["tooltip"])
-                            a.setText(text + tr("（不可）", " (unavailable)"))
-                        continue
-                    a.triggered.connect(
-                        lambda _c=False, f=cb, e=extra, l=label, ps=list(paths):
-                        self._run_integration_action(f, e, l, ps))
+                self._add_integration_items(sub, acts, label, paths)
             refresh_act = menu.addAction(glyph_icon("🔄"), tr("連携状態を更新", "Refresh integration status"))
             refresh_act.triggered.connect(
                 lambda: self._refresh_integration_status(paths))

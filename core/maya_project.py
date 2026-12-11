@@ -59,7 +59,7 @@ def setproject_code(path: str, indent: str = "") -> str:
     #
     # r145 までは «ファイルの場所» と «現在» を別々の段落で長々と出していて、
     # どこが違うのかを目で追う必要があった。実際のパスは
-    # D:/users/OneDrive - PointLights/Projects/… のように頭が長く同じなので、
+    # D:/users/OneDrive - <会社名>/Projects/… のように頭が長く同じなので、
     # **共通の親をいったん括り出し、違うところだけを並べる**。
     # confirmDialog は飾りの付かない素のテキストなので、できるのは
     #   * 区切りを Windows の \\ に揃える

@@ -51,7 +51,170 @@ def _gdrive_roots():
             roots.append(p)
     except Exception as _e:
         _swallow(_e, "core/integrations/cloud_provider.py:50 _gdrive_roots")
+    # Drive for desktop が割り当てたドライブ文字（レジストリ）。ボリューム名や
+    # ドライブの種類が環境で違い、上の判定だけでは見つからないことがあった
+    # （ユーザー報告 2026-12-09: Google Drive のファイルで右クリックの動作が出ない）。
+    for letter in _gdrive_registry_letters():
+        r = letter + ":\\"                     # ドライブ直下（"P:" だと相対パスになる）
+        if r.rstrip("\\") not in roots and r not in roots and os.path.isdir(r):
+            roots.append(r)
     return roots
+
+
+def _gdrive_registry_letters():
+    """HKCU\\Software\\Google\\DriveFS の割り当て文字（無ければ []）。"""
+    out = []
+    if os.name != "nt":
+        return out
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Google\DriveFS") as k:
+            for name in ("DefaultMountPoint", "MountPoint"):
+                try:
+                    v, _t = winreg.QueryValueEx(k, name)
+                    if isinstance(v, str) and v[:1].isalpha():
+                        out.append(v[:1].upper())
+                except OSError:
+                    pass
+            try:
+                v, _t = winreg.QueryValueEx(k, "PerAccountPreferences")
+                for acc in (json.loads(v) or {}).get("per_account_preferences", []):
+                    mp = ((acc or {}).get("value") or {}).get("mount_point_path", "")
+                    if isinstance(mp, str) and mp[:1].isalpha():
+                        out.append(mp[:1].upper())
+            except (OSError, ValueError, AttributeError):
+                pass
+    except OSError:
+        pass
+    except Exception as _e:
+        _swallow(_e, "core/integrations/cloud_provider.py _gdrive_registry_letters")
+    return list(dict.fromkeys(out))
+
+
+# Google Drive の仮想ドライブの直下にあるフォルダ名（英語・日本語）。パスがこれで
+# 始まっていれば、そのドライブを Google Drive として扱う（ドライブを調べに行かない）。
+_GDRIVE_TOP = {"my drive", "shared drives", "other computers",
+               "マイドライブ", "共有ドライブ", "パソコン"}
+
+
+def _gdrive_root_by_path(path, force=False):
+    """パスがドライブ直下の «Shared drives»«マイドライブ» 等（Google Drive の直下の名前）で
+    始まっていれば、そのドライブ直下を返す。Windows 以外は None（force はテスト用）。"""
+    import ntpath
+    if (os.name != "nt" and not force) or not path:
+        return None
+    p = ntpath.normpath(path)
+    drive, rest = ntpath.splitdrive(p)
+    if len(drive) != 2 or drive[1] != ":":
+        return None
+    first = rest.strip("\\/").split("\\")[0].lower() if rest.strip("\\/") else ""
+    return (drive.upper() + "\\") if first in _GDRIVE_TOP else None
+
+
+def _active_hwnd():
+    """拡張の画面（共有など）の親にする窓。取れなければ None。"""
+    try:
+        from PySide6.QtWidgets import QApplication
+    except Exception:
+        try:
+            from PySide2.QtWidgets import QApplication  # type: ignore
+        except Exception:
+            return None
+    try:
+        w = QApplication.activeWindow()
+        return int(w.winId()) if w is not None else None
+    except Exception:
+        return None
+
+
+def _gdrive_shell_actions(paths):
+    """パソコン版ドライブの純正の右クリック項目を、右クリックの項目の形にする。
+    取れなければ []（呼び出し側は従来の項目にする）。"""
+    if not paths or os.environ.get("MFM_NO_SHELL_EXT"):
+        return []
+    try:
+        import time
+        from core.integrations import gdrive_shell
+        t0 = time.perf_counter()
+        sess = gdrive_shell.open_current(list(paths), _active_hwnd())
+        if sess is None:
+            return []
+        try:
+            from core.integrations.manager import _ilog
+            _ilog("gdrive_shell: 取得 %.0fms" % ((time.perf_counter() - t0) * 1000))
+        except Exception:
+            pass
+    except Exception as _e:
+        _swallow(_e, "core/integrations/cloud_provider.py _gdrive_shell_actions")
+        return []
+
+    def conv(items, top):
+        out = []
+        for it in items:
+            if it.separator:
+                out.append((None, None))
+                continue
+            extra = {}
+            if it.image:
+                extra["image"] = it.image          # 拡張自身のアイコン（Gemini 等も純正どおり）
+            elif top:
+                extra["icon"] = "cloud:Google Drive"
+            if it.checked:
+                extra["checked"] = True
+            if not it.enabled:
+                extra["enabled"] = False
+            if it.children:
+                extra["children"] = conv(it.children, False)
+                out.append((it.text, None, extra))
+                continue
+
+            def _run(s=sess, i=it):
+                s.invoke(i)
+            out.append((it.text, _run, extra))
+        return out
+    return conv(sess.items, True)
+
+
+def service_app_exe(service):
+    """クラウドのサービスのアプリ本体（右クリックの見出しにアプリ自身のアイコンを出すため）。
+    無ければ None。ファイルを開かず、場所を調べるだけ。"""
+    import glob
+    env = os.environ.get
+    cands = []
+    if service == "Google Drive":
+        for base in (env("ProgramFiles"), env("ProgramW6432")):
+            if base:
+                cands += sorted(glob.glob(os.path.join(base, "Google", "Drive File Stream", "*",
+                                                       "GoogleDriveFS.exe")), reverse=True)
+    elif service == "OneDrive":
+        for base in (env("LOCALAPPDATA"),):
+            if base:
+                cands.append(os.path.join(base, "Microsoft", "OneDrive", "OneDrive.exe"))
+        for base in (env("ProgramFiles"), env("ProgramFiles(x86)")):
+            if base:
+                cands.append(os.path.join(base, "Microsoft OneDrive", "OneDrive.exe"))
+    elif service == "Dropbox":
+        for base in (env("ProgramFiles"), env("ProgramFiles(x86)"), env("LOCALAPPDATA")):
+            if base:
+                cands.append(os.path.join(base, "Dropbox", "Client", "Dropbox.exe"))
+    for c in cands:
+        try:
+            if os.path.isfile(c):
+                return c
+        except OSError:
+            pass
+    return None
+
+
+def _onedrive_home(account_key, spo_resource):
+    """OneDrive の Web のホーム。会社・学校のアカウント（Business1 等）は SharePoint の
+    個人用サイト、個人のアカウントは onedrive.live.com。"""
+    spo = (spo_resource or "").strip()
+    if spo.startswith("https://"):
+        return spo.rstrip("/") + "/_layouts/15/onedrive.aspx"
+    if str(account_key).lower().startswith("business"):
+        return "https://www.office.com/onedrive"
+    return "https://onedrive.live.com/"
 
 
 class CloudProvider(Provider):
@@ -61,6 +224,7 @@ class CloudProvider(Provider):
     def __init__(self):
         super().__init__()
         self.roots = []      # [(service, root_path), ...]
+        self._web_home = {}  # {norm(root): Web のアドレス}（OneDrive の会社のアカウント等）
 
     def detect(self):
         try:
@@ -87,6 +251,11 @@ class CloudProvider(Provider):
                                     uf, _t = winreg.QueryValueEx(sk, "UserFolder")
                                     if uf and os.path.isdir(uf):
                                         roots.append(("OneDrive", os.path.normpath(uf)))
+                                        try:
+                                            spo, _t = winreg.QueryValueEx(sk, "SPOResourceId")
+                                        except OSError:
+                                            spo = ""
+                                        self._web_home[norm(uf)] = _onedrive_home(sub, spo)
                             except OSError:
                                 pass
                 except Exception as _e:
@@ -114,7 +283,9 @@ class CloudProvider(Provider):
                 if k not in seen:
                     seen.add(k)
                     self.roots.append((svc, r))
-            self.available = bool(self.roots) and os.name == "nt"
+            # Windows なら常に有効。登録の無い Google Drive もパス（«Shared drives» 等）から
+            # 見つけられるようにする（service_for）。判定は文字列だけなので軽い。
+            self.available = os.name == "nt"
             self.info = {"roots": self.roots}
         except Exception:
             self.available = False
@@ -127,6 +298,11 @@ class CloudProvider(Provider):
             if is_under(d, k):                   # r137: ドライブ直下のルート対応
                 if best is None or len(k) > len(norm(best[1])):
                     best = (svc, r)
+        if best is None:
+            g = _gdrive_root_by_path(path)
+            if g:
+                best = ("Google Drive", g)
+                self.roots.append(best)          # 次からは一覧で見つかる
         return best
 
     def find_root(self, directory: str):
@@ -135,6 +311,11 @@ class CloudProvider(Provider):
 
     def fetch_status(self, root: str, directory: str):
         out = {}
+        svc = self.service_for(root)
+        if svc and svc[0] == "Google Drive":
+            # Drive for desktop は Windows のクラウド属性を付けないので、属性から
+            # «ローカルにあり» と出すと誤り。状態は出さない（正直に非対応）。
+            return out
         try:
             names = os.listdir(directory)
         except OSError:
@@ -173,28 +354,65 @@ class CloudProvider(Provider):
         return _go
 
     def _web_url(self, svc, root, path):
-        rel = os.path.relpath(path, root).replace("\\", "/")
+        from urllib.parse import quote
+        import ntpath                           # Windows のパスとして扱う（テストは Linux でも回る）
+        if root.endswith(":"):
+            root += "\\"                       # "P:" はそのドライブの現在のフォルダを指してしまう
+        try:
+            rel = ntpath.relpath(path, root).replace("\\", "/")
+        except ValueError:
+            rel = ""
         if rel == ".":
             rel = ""
         if svc == "Dropbox":
-            from urllib.parse import quote
             return "https://www.dropbox.com/home/" + quote(rel)
         if svc == "OneDrive":
-            return "https://onedrive.live.com/"
-        return "https://drive.google.com/drive/my-drive"
+            return self._web_home.get(norm(root)) or "https://onedrive.live.com/"
+        # Google Drive: ファイルの ID は手元から取れないので、名前で検索した画面を開く
+        name = ntpath.basename(path.rstrip("\\/"))
+        parts = [x for x in rel.split("/") if x and x != "."]
+        if len(parts) <= 1:                     # ドライブ直下・«共有ドライブ» 等そのもの
+            if parts and parts[0].lower() in ("shared drives", "共有ドライブ"):
+                return "https://drive.google.com/drive/shared-drives"
+            return "https://drive.google.com/drive/my-drive"
+        return "https://drive.google.com/drive/search?q=" + quote(name)
 
     def actions(self, root: str, paths):
         from core.i18n import tr
         paths = list(paths)
         svc = self.service_for(root)
         name = svc[0] if svc else "Cloud"
-        acts = [
-            (tr("常にこのデバイスに保持", "Always keep on this device"),
-             self._attrib(["+P", "-U"], paths)),
-            (tr("空き領域を増やす（オンラインのみ）", "Free up space (online-only)"),
-             self._attrib(["-P", "+U"], paths)),
-            (None, None),
-        ]
+        if name == "Google Drive":
+            # 2026-12-11（ユーザー指示「アイコンや文言は純正と合わせて」）:
+            # パソコン版ドライブの右クリック拡張から純正の項目をそのまま取り出す
+            # （文言・チェック・«オフライン アクセス» のサブメニューまで純正どおり）。
+            shell_acts = _gdrive_shell_actions(paths)
+            if shell_acts:
+                return shell_acts
+            # 拡張が使えない時（Windows 以外・未インストール等）:
+            # Drive for desktop は «常に保持／空き領域を増やす» を外から切り替えられない
+            # （attrib が効かない）。効かない項目は出さず、Web で開く・エクスプローラーで
+            # 表示（そこの右クリックで «オフラインで使用可能» を選べる）を出す。
+            acts = []
+            if paths:
+                target = paths[0]
+
+                def _reveal(p=target):
+                    try:
+                        import subprocess
+                        subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+                    except Exception as _e:
+                        _swallow(_e, "core/integrations/cloud_provider.py _reveal")
+                acts.append((tr("エクスプローラーで表示（オフライン設定はそこの右クリック）",
+                                "Show in Explorer (set offline there)"), _reveal))
+        else:
+            acts = [
+                (tr("常にこのデバイスに保持", "Always keep on this device"),
+                 self._attrib(["+P", "-U"], paths)),
+                (tr("空き領域を増やす（オンラインのみ）", "Free up space (online-only)"),
+                 self._attrib(["-P", "+U"], paths)),
+                (None, None),
+            ]
         if paths:
             url = self._web_url(name, root, paths[0])
 
@@ -204,5 +422,8 @@ class CloudProvider(Provider):
                     webbrowser.open(u)
                 except Exception as _e:
                     _swallow(_e, "core/integrations/cloud_provider.py:203 _open")
-            acts.append((tr("%s の Web で表示", "View on %s web") % name, _open))
+            if name == "Google Drive" and "/search?" in url:
+                acts.append((tr("Google ドライブの Web で探す", "Find on Google Drive web"), _open))
+            else:
+                acts.append((tr("%s の Web で表示", "View on %s web") % name, _open))
         return acts

@@ -28,6 +28,43 @@ import time
 from core import stale_plugins as sp
 
 USD_PLUGIN = "mayaUsdPlugin"
+
+
+def clog(msg):
+    """点検の記録（~/.maya_file_manager/logs/mfm_cleanup.log）。どこで時間が掛かったか・
+    止まったかを後から追えるようにする（実機 2026-12-11: 参照の多い大きなシーンで点検が終わらなかった）。"""
+    try:
+        import threading
+        from core.log_dir import user_log_dir
+        p = os.path.join(user_log_dir(), "mfm_cleanup.log")
+        try:
+            if os.path.getsize(p) > 2 * 1024 * 1024:
+                os.replace(p, p + ".1")
+        except OSError:
+            pass
+        with open(p, "a", encoding="utf-8") as f:
+            f.write("[%s %s] %s\n" % (time.strftime("%m-%d %H:%M:%S"),
+                                      threading.current_thread().name, msg))
+    except Exception:
+        pass
+
+
+def readable(path):
+    """点検で中身を読んでよいか。無いファイルと «オンラインのみ»（読むとダウンロードが
+    始まり、終わるまで止まる）は読まない。"""
+    try:
+        if not os.path.isfile(path):
+            return False
+    except OSError:
+        return False
+    try:
+        from core import cloud_state
+        if cloud_state.is_online_only(path):
+            clog("オンラインのみのため読まない: %s" % path)
+            return False
+    except Exception:
+        pass
+    return True
 USD_NODE = b"createNode UsdDefaultSettings "
 TECH_EDIT = re.compile(rb'^\t+1 "[^"]*" "techniqueEnum" "te" ')
 LOCK_AFTER_SHARED = re.compile(rb"(?m)^select -ne :[^\n]*\n(?:\t[^\n]*\n)*lockNode -l 0 -lu 1;\r?$")
@@ -102,7 +139,7 @@ def fps_text(unit):
 def scan_ma(path, is_ref=False):
     """1 つの .ma の点検。{"usd": bool, "techenum": 件数, "locknode": 件数, "unit": 時間単位}。"""
     out = {"usd": False, "techenum": 0, "locknode": 0, "unit": ""}
-    if not path.lower().endswith(".ma") or not os.path.isfile(path):
+    if not path.lower().endswith(".ma") or not readable(path):
         return out
     head = sp.read_header(path)
     out["unit"] = time_unit(head)
@@ -134,16 +171,20 @@ def check_extras(path, refs, budget_sec=1.5):
     t0 = time.monotonic()
     found = {}
     top = scan_ma(path, is_ref=False)
+    clog("開くファイル %.2f 秒: %s" % (time.monotonic() - t0, path))
     top_unit = top.get("unit", "")
     if top["usd"] or top["techenum"]:
         found[path] = top
     for r in refs:
         if time.monotonic() - t0 > budget_sec:
             break
+        t1 = time.monotonic()
         try:
             s = scan_ma(r, is_ref=True)
-        except Exception:
+        except Exception as e:
+            clog("参照先の点検で例外: %s (%s)" % (r, e))
             continue
+        clog("参照先 %.2f 秒: %s" % (time.monotonic() - t1, r))
         s["fps_diff"] = bool(s["unit"] and top_unit and s["unit"] != top_unit)
         if s["usd"] or s["techenum"] or s["locknode"] or s["fps_diff"]:
             found[r] = s
@@ -181,7 +222,14 @@ def check(path, available, budget_sec=1.5):
 
 
 def _check(path, available, budget_sec=1.5):
+    t0 = time.monotonic()
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = -1
+    clog("点検の開始: %s (%d バイト)" % (path, size))
     info = sp.check(path, available, budget_sec)
+    clog("プラグインの点検 %.2f 秒" % (time.monotonic() - t0))
     refs, ns = [], {}
     if path.lower().endswith(".ma"):
         try:
@@ -194,6 +242,7 @@ def _check(path, available, budget_sec=1.5):
         extras, unit = check_extras(path, refs, budget_sec)
     except Exception:
         extras, unit = {}, ""
+    clog("点検の終了 %.2f 秒（参照先 %d）" % (time.monotonic() - t0, len(refs)))
     if info is None and not extras:
         return None
     if info is None:

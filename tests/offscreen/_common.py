@@ -57,6 +57,9 @@ os.environ["MAYA_APP_DIR"] = _mk_tmp("mfm_test_maya_appdir_")
 # ログに試験用の行（Maya 2099、MFM-WRAPPER-FAILED-ON-PURPOSE など）が混ざって、
 # 実機の調査の邪魔になっていた。core/log_dir.py が MFM_LOG_DIR を見る。
 os.environ["MFM_LOG_DIR"] = _mk_tmp("mfm_test_logs_")
+# 2026-12-11: 試験では本物の右クリック拡張（パソコン版ドライブ等）を読み込まない。
+# 読み込む試験は自分でこの変数を外し、項目を読むだけにする（実行しない）。
+os.environ["MFM_NO_SHELL_EXT"] = "1"
 
 # r146: ACCESS_VIOLATION（0xC0000005）で «出力なし» のまま落ちるテストが
 # 間欠的に出る（2026-10-14）。素の mayapy は落ちた場所を何も残さないので、
@@ -77,6 +80,110 @@ from core import i18n  # noqa: E402
 from core.settings_manager import SettingsManager  # noqa: E402
 sm = SettingsManager()
 sm.set("single_click_action", "none", save=False)
+
+
+# ── 人の画面に窓・ダイアログを出さない（2026-12-11）──────────────────
+# テストの途中で «本物の» エクスプローラー／既定のアプリ／ブラウザが起動し、消えた一時
+# フォルダを開こうとして «場所が利用できません» が人の画面に出た。オフスクリーンでも
+# explorer.exe・ShellExecute・os.startfile・ブラウザは人のデスクトップに出る。
+# 起動の入口をすべて «記録するだけ» に差し替え、テストが自分で差し替えずにここまで
+# 来たら、そのテストを FAIL にする（finish() が見る）。テストが自分で差し替えた場合は
+# そちらが使われるので、ここには来ない。
+_SHELL_CALLS = []
+
+
+def _note_shell(kind, detail):
+    import traceback
+    stack = "".join(traceback.format_stack(limit=16)[:-2])
+    _SHELL_CALLS.append((kind, detail, stack))
+    print("SHELL-GUARD %s %s" % (kind, detail), flush=True)
+
+
+def shell_calls(clear=False):
+    """差し替えずに呼ばれた起動の記録 [(種類, 内容, 呼び出し元)]。clear=True で空にする
+    （記録されること自体を確かめるテスト用）。"""
+    out = list(_SHELL_CALLS)
+    if clear:
+        del _SHELL_CALLS[:]
+    return out
+
+
+import subprocess as _sp  # noqa: E402
+_RealPopen = _sp.Popen
+_SHELL_EXES = {"explorer", "explorer.exe", "open", "xdg-open", "start", "rundll32", "rundll32.exe"}
+
+
+def _is_shell_cmd(args):
+    try:
+        if isinstance(args, (list, tuple)):
+            toks = [str(x) for x in args]
+        else:
+            import shlex
+            toks = shlex.split(str(args), posix=False)
+        toks = [t.strip('"') for t in toks]
+        if not toks:
+            return False
+        first = os.path.basename(toks[0]).lower()
+        if first in _SHELL_EXES:
+            return True
+        # cmd /c start …
+        low = [t.lower() for t in toks]
+        return first in ("cmd", "cmd.exe") and "start" in low[1:4]
+    except Exception:
+        return False
+
+
+class _GuardedPopen(_RealPopen):
+    def __init__(self, args, *a, **k):
+        if _is_shell_cmd(args):
+            _note_shell("Popen", repr(args)[:200])
+            self._mfm_guard = True
+            self._child_created = False
+            self.args, self.returncode, self.pid = args, 0, 0
+            self.stdin = self.stdout = self.stderr = None
+            return
+        super().__init__(args, *a, **k)
+
+    def poll(self):
+        return 0 if getattr(self, "_mfm_guard", False) else super().poll()
+
+    def wait(self, timeout=None):
+        return 0 if getattr(self, "_mfm_guard", False) else super().wait(timeout)
+
+    def communicate(self, input=None, timeout=None):
+        if getattr(self, "_mfm_guard", False):
+            return (None, None)
+        return super().communicate(input, timeout)
+
+    def __del__(self):
+        if getattr(self, "_mfm_guard", False):
+            return
+        super().__del__()
+
+
+_sp.Popen = _GuardedPopen
+if hasattr(os, "startfile"):
+    os.startfile = lambda path, *a, **k: _note_shell("os.startfile", repr(path)[:200])
+import webbrowser as _wb  # noqa: E402
+for _n in ("open", "open_new", "open_new_tab"):
+    setattr(_wb, _n, (lambda _k: (lambda url, *a, **k: (_note_shell("webbrowser." + _k, repr(url)[:200]), True)[1]))(_n))
+from core.compat import QtGui as _QtGuiG  # noqa: E402
+_QtGuiG.QDesktopServices.openUrl = staticmethod(
+    lambda url: (_note_shell("QDesktopServices.openUrl", repr(getattr(url, "toString", lambda: url)())[:200]), True)[1])
+import core.file_operations as _fo_guard  # noqa: E402
+_fo_guard._windows_shell_open = lambda path: (_note_shell("ShellExecuteEx", repr(path)[:200]), True)[1]
+
+
+def _report_shell_calls():
+    if not _SHELL_CALLS:
+        return True
+    print("FAIL 人の画面に窓を出す呼び出しを、テストが差し替えずに通った（%d 件）" % len(_SHELL_CALLS), flush=True)
+    for kind, detail, stack in _SHELL_CALLS:
+        print("  %s %s\n%s" % (kind, detail, stack), flush=True)
+    return False
+
+
+_atexit.register(lambda: _SHELL_CALLS and _report_shell_calls())
 sm.set("column_widths", None, save=False)
 # テストは日本語文言で判定する（ユーザー設定の ui_language に依存させない。
 # mayapy ではロケール判定が en になり得る）
@@ -283,6 +390,8 @@ def tmpdir(prefix="mfm_tmp_", parent=None):
 
 
 def finish(ok=True):
+    ok = _report_shell_calls() and ok
+    del _SHELL_CALLS[:]          # atexit で同じ報告を二重に出さない
     print("ALL OK" if ok else "FAILED")
     app.quit()
 

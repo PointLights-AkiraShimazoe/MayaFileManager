@@ -424,13 +424,19 @@ class IntegrationManager(QObject):
             if not acts:
                 continue
             label = p.label
+            icon_key = p.key
             if p.key == "cloud":
                 svc = p.service_for(root)
                 label = svc[0] if svc else label
+                if label == "Google Drive":
+                    from core.i18n import tr as _tr
+                    label = _tr("Google ドライブ", "Google Drive")   # 純正の表記（2026-12-11）
+                if svc:
+                    icon_key = "cloud:" + svc[0]     # サービスごとの純正アイコン（2026-12-11）
             if multi_root.get(p.key, 0) > 1:
                 # 同じプロバイダで別ワークスペースが混在 → root 名で区別
                 label = "%s (%s)" % (label, os.path.basename(root.rstrip("/\\")) or root)
-            out.append((label, acts, p.key))
+            out.append((label, acts, icon_key))
         return out
 
     def summary(self):

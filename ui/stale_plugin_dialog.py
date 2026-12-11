@@ -905,7 +905,47 @@ class StaleBusyDialog(QDialog):
         self.bar.setRange(0, 0)            # 動く帯
         self.bar.setTextVisible(False)
         lay.addWidget(self.bar)
+        # 点検が長引いた時に抜けられるボタン（実機 2026-12-11: 点検が終わらず、窓が閉じられ
+        # なかった）。on_skip / on_cancel を渡した時だけ、少し待ってから出す。
+        self.on_skip = None
+        self.on_cancel = None
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.skip_btn = QPushButton(tr("スキップ", "Skip"))
+        self.skip_btn.setToolTip(tr("点検をやめて、そのまま開きます", "Stop checking and open as is"))
+        self.skip_btn.clicked.connect(lambda: self._fire("on_skip"))
+        self.cancel_btn = QPushButton(tr("キャンセル", "Cancel"))
+        self.cancel_btn.setToolTip(tr("開くのをやめます", "Do not open"))
+        self.cancel_btn.clicked.connect(lambda: self._fire("on_cancel"))
+        row.addWidget(self.skip_btn)
+        row.addWidget(self.cancel_btn)
+        lay.addLayout(row)
+        self.skip_btn.hide()
+        self.cancel_btn.hide()
         self.setMinimumWidth(420)
+
+    def offer_exit(self, on_skip, on_cancel, after_ms=2000):
+        """after_ms 後に «スキップ»«キャンセル» を出す（点検がすぐ終われば出ない）。"""
+        self.on_skip, self.on_cancel = on_skip, on_cancel
+        from core.compat import QTimer
+
+        def _show():
+            if self._running:
+                self.skip_btn.show()
+                self.cancel_btn.show()
+        if after_ms <= 0:
+            _show()
+            return
+        t = QTimer(self)                   # 窓と一緒に片付く（閉じた後に呼ばれない）
+        t.setSingleShot(True)
+        t.timeout.connect(_show)
+        t.start(int(after_ms))
+        self._exit_timer = t
+
+    def _fire(self, name):
+        fn = getattr(self, name, None)
+        if fn is not None:
+            fn()
 
     def finish(self):
         self._running = False

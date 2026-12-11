@@ -267,6 +267,102 @@ def s1():
     check(busy_seen == ["shot.ma"] and slow_go == ["go"]
           and not any(x.isVisible() for x in app.topLevelWidgets() if isinstance(x, _spd.StaleBusyDialog)),
           "点検の間は «点検しています» を出し、終わったら閉じる（%r）" % busy_seen)
+    # 点検が終わらなくても必ず抜けられる（実機 2026-12-11: 参照の多い大きなシーンで «点検しています» が
+    # 出たまま終わらなかった）。時間切れで開く／«スキップ» で開く／«キャンセル» で開かない。
+    # 遅れて届いた点検の結果は捨てる（一覧を出さない・2 回開かない）。
+    import threading as _th
+    from core import scene_cleanup as _scm
+    _orig_check = _scm.check
+    _orig_to, _orig_ex = w.STALE_CHECK_TIMEOUT_MS, w.STALE_CHECK_EXIT_MS
+    releases = []
+
+    def _hang(path, avail, *a, **k):
+        ev = _th.Event()
+        releases.append(ev)
+        ev.wait(30)
+        return {"path": path, "top": ["lateOnly"], "refs": {}, "complete": True, "extras": {}}
+    _late_dialogs = []
+    _orig_spd_exec = _spd.StalePluginDialog.exec
+    _spd.StalePluginDialog.exec = lambda self: (_late_dialogs.append(1), 0)[1]
+
+    def _busy_list():
+        return [x for x in app.topLevelWidgets() if isinstance(x, _spd.StaleBusyDialog) and x.isVisible()]
+    try:
+        _scm.check = _hang
+        w._maya_avail_plugins = lambda *a, **k: {"mtoa"}
+        w.STALE_CHECK_TIMEOUT_MS, w.STALE_CHECK_EXIT_MS = 700, 100
+        hung = []
+        w._stale_gate(shot, "open", lambda: hung.append("go"))
+        for _i in range(80):
+            QTest.qWait(25)
+            if hung:
+                break
+        check(hung == ["go"] and not _busy_list(), "点検が終わらない時は時間切れで点検せずに開き、窓を閉じる（%r）" % hung)
+        for ev in releases:
+            ev.set()
+        QTest.qWait(300)
+        check(hung == ["go"] and not _late_dialogs, "時間切れの後に届いた結果は捨てる（2 回開かない・一覧を出さない）")
+        # «スキップ»
+        w.STALE_CHECK_TIMEOUT_MS = 20000
+        skipped = []
+        w._stale_gate(shot, "open", lambda: skipped.append("go"))
+        bl = []
+        for _i in range(40):
+            QTest.qWait(25)
+            bl = _busy_list()
+            if bl and bl[0].skip_btn.isVisible():
+                break
+        check(bl and bl[0].skip_btn.isVisible() and bl[0].cancel_btn.isVisible(),
+              "点検が長引くと «スキップ»«キャンセル» が出る")
+        if bl:
+            bl[0].skip_btn.click()
+        QTest.qWait(100)
+        check(skipped == ["go"] and not _busy_list(), "«スキップ» → 点検をやめて開く")
+        # «キャンセル»
+        cancelled = []
+        w._stale_gate(shot, "open", lambda: cancelled.append("go"))
+        bl = []
+        for _i in range(40):
+            QTest.qWait(25)
+            bl = _busy_list()
+            if bl and bl[0].cancel_btn.isVisible():
+                break
+        if bl:
+            bl[0].cancel_btn.click()
+        QTest.qWait(100)
+        check(cancelled == [] and not _busy_list(), "«キャンセル» → 開かず、窓を閉じる")
+        for ev in releases:
+            ev.set()
+        QTest.qWait(300)
+        check(skipped == ["go"] and cancelled == [] and not _late_dialogs,
+              "スキップ・キャンセルの後に届いた結果も捨てる")
+        # すぐ終わる点検ではボタンを出さない
+        _scm.check = lambda path, avail, *a, **k: None
+        w.STALE_CHECK_EXIT_MS = 2000
+        fast, fast_btn = [], []
+        w._stale_gate(shot, "open", lambda: fast.append("go"))
+        for _i in range(40):
+            QTest.qWait(25)
+            if fast:
+                break
+        check(fast == ["go"] and not _busy_list(), "すぐ終わる点検はボタンを出さずに開く")
+    finally:
+        for ev in releases:
+            ev.set()
+        _scm.check = _orig_check
+        _spd.StalePluginDialog.exec = _orig_spd_exec
+        w.STALE_CHECK_TIMEOUT_MS, w.STALE_CHECK_EXIT_MS = _orig_to, _orig_ex
+    # «オンラインのみ» のファイルは点検で読まない（読むとダウンロードが始まり止まる）
+    from core import cloud_state as _cs
+    _orig_online = _cs.is_online_only
+    try:
+        _cs.is_online_only = lambda p: True
+        check(_scm.scan_ma(shot, is_ref=True) == {"usd": False, "techenum": 0, "locknode": 0, "unit": ""},
+              "オンラインのみの .ma は中身を読まない")
+        f2, done2 = sp.sources([shot], ["fooPlug"], avail={"mtoa"})
+        check(f2 == {} and done2, "オンラインのみの参照先はプラグインの点検でも読まない（%r）" % (f2,))
+    finally:
+        _cs.is_online_only = _orig_online
     # 最初の 1 回（一覧をまだ覚えていない時）も点検する（実機 2026-12-02 の指摘）
     asked_avail = []
     w._maya_avail_plugins = lambda *a, **k: (asked_avail.append(1), {"mtoa"})[1]

@@ -275,13 +275,24 @@ def integration_icon(key: str) -> QIcon:
     ic = _INTEG_ICON_CACHE.get(key)
     if ic is not None:
         return ic
-    ic = app_icon_for(_INTEG_EXE.get(key))
+    exe = _INTEG_EXE.get(key)
+    if exe is None and key.startswith("cloud:"):
+        try:
+            from core.integrations.cloud_provider import service_app_exe
+            exe = service_app_exe(key.split(":", 1)[1])
+        except Exception:
+            exe = None
+    ic = app_icon_for(exe)
+    if ic.isNull() and key.startswith("cloud:"):
+        key_glyph = "cloud"
+    else:
+        key_glyph = key
     if ic.isNull():
-        p = os.path.join(_ICON_DIR, "app_%s.png" % key)
+        p = os.path.join(_ICON_DIR, "app_%s.png" % key_glyph)
         if os.path.isfile(p):
             ic = QIcon(p)
     if ic.isNull():
-        ic = glyph_icon(_INTEG_GLYPH.get(key, "\u2387"))
+        ic = glyph_icon(_INTEG_GLYPH.get(key_glyph, "\u2387"))
     _INTEG_ICON_CACHE[key] = ic
     return ic
 

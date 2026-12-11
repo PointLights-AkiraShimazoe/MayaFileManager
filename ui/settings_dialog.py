@@ -122,6 +122,69 @@ class ExtensionListWidget(QWidget):
 # Auto-naming rule editor (embedded in settings tab)
 # ---------------------------------------------------------------------------
 
+class _ElideLabel(QLabel):
+    """長い文字列を中ほどで «…» にして 1 行に収めるラベル（text() は全文のまま）。
+    見出しの文字が長いと右のボタンが窓の外へ押し出され、アイコンが見えなかった
+    （ユーザー報告 2026-12-11: «開いた時に文字列しか見えず、何も出来ないと思う»）。"""
+
+    def minimumSizeHint(self):
+        sh = super().minimumSizeHint()
+        sh.setWidth(0)
+        return sh
+
+    def sizeHint(self):
+        sh = super().sizeHint()
+        sh.setWidth(min(sh.width(), 200))
+        return sh
+
+    def paintEvent(self, _ev):
+        from core.compat import QPainter
+        p = QPainter(self)
+        fm = self.fontMetrics()
+        r = self.contentsRect()
+        txt = fm.elidedText(self.text(), Qt.ElideMiddle, r.width())
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.drawText(r, int(Qt.AlignVCenter | Qt.AlignLeft), txt)
+        p.end()
+
+
+def _rule_icon(kind, size=16):
+    """見出しのボタンのアイコン（線で描く。フォントの記号は環境で欠けたり形が崩れる）。
+    kind: "open"（▼ 開いている）/ "closed"（▶ 畳んでいる）/ "copy" / "close"。"""
+    from core.compat import QPixmap, QPainter, QPen, QColor, QIcon, QApplication, QPalette
+    try:
+        col = QColor(_tv()["on_surface"])           # テーマの文字色
+    except Exception:
+        col = QApplication.palette().color(QPalette.ButtonText)
+    dpr = 2
+    pm = QPixmap(size * dpr, size * dpr)
+    pm.fill(Qt.transparent)
+    pm.setDevicePixelRatio(dpr)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    pen = QPen(col, 1.6)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    s = float(size)
+    from core.compat import QPoint
+    from core.compat import QtCore as _QC
+    P = _QC.QPointF
+    if kind == "open":
+        p.drawPolyline([P(s * .28, s * .40), P(s * .50, s * .62), P(s * .72, s * .40)])
+    elif kind == "closed":
+        p.drawPolyline([P(s * .40, s * .28), P(s * .62, s * .50), P(s * .40, s * .72)])
+    elif kind == "copy":
+        p.drawRoundedRect(_QC.QRectF(s * .34, s * .34, s * .44, s * .44), 2, 2)
+        p.drawPolyline([P(s * .22, s * .62), P(s * .22, s * .22), P(s * .62, s * .22)])
+    elif kind == "close":
+        p.drawLine(P(s * .30, s * .30), P(s * .70, s * .70))
+        p.drawLine(P(s * .70, s * .30), P(s * .30, s * .70))
+    p.end()
+    return QIcon(pm)
+
+
+
 class AutoNamingRuleRow(QFrame):
     """自動命名ルール 1 件（r140: 階層型）。
 
@@ -170,24 +233,31 @@ class AutoNamingRuleRow(QFrame):
         self._fold_btn.setCheckable(True)
         self._fold_btn.setChecked(True)          # 既定は開いている
         self._fold_btn.setAutoRaise(True)
-        self._fold_btn.setArrowType(Qt.DownArrow)
+        self._fold_btn.setIcon(_rule_icon("open"))
+        self._fold_btn.setFixedSize(24, 24)
         self._fold_btn.setToolTip(tr("この規則を畳む／開く",
                                      "Collapse or expand this rule"))
         self._fold_btn.toggled.connect(self._on_fold_toggled)
         hl.addWidget(self._fold_btn, 0)
-        self._title = QLabel("")
+        self._title = _ElideLabel("")
         self._title.setTextInteractionFlags(Qt.NoTextInteraction)
+        self._title.setCursor(Qt.PointingHandCursor)       # 見出しを押しても畳む／開く
+        self._title.mousePressEvent = lambda _e: self._fold_btn.toggle()
         hl.addWidget(self._title, 1)
         # r146（ユーザー指示 2026-10-16）: ✕ の左隣に «複製»
         head_dup = QToolButton()
-        head_dup.setText("\u29c9")          # ⧉
+        head_dup.setIcon(_rule_icon("copy"))
+        head_dup.setAutoRaise(True)
+        head_dup.setFixedSize(24, 24)
         head_dup.setToolTip(tr("この規則を複製（すぐ下に開く）",
                                "Duplicate this rule (opens below)"))
         head_dup.clicked.connect(lambda: self.duplicate_requested.emit(self))
         hl.addWidget(head_dup, 0)
         self._dup_btn = head_dup
         head_del = QToolButton()
-        head_del.setText("\u2715")
+        head_del.setIcon(_rule_icon("close"))
+        head_del.setAutoRaise(True)
+        head_del.setFixedSize(24, 24)
         head_del.setToolTip(tr("この規則を削除", "Remove this rule"))
         head_del.clicked.connect(lambda: self.remove_requested.emit(self))
         hl.addWidget(head_del, 0)
@@ -205,7 +275,7 @@ class AutoNamingRuleRow(QFrame):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
 
-        layout.addWidget(QLabel(tr("ルート:", "Root:")), 0, 0)
+        layout.addWidget(self._form_label(tr("ルート:", "Root:")), 0, 0)
         self._dir_edit = QLineEdit(directory)
         self._dir_edit.setPlaceholderText(
             "D:/Work/SampleProject")
@@ -224,7 +294,7 @@ class AutoNamingRuleRow(QFrame):
         del_btn.clicked.connect(lambda: self.remove_requested.emit(self))
         layout.addWidget(del_btn, 0, 5)
 
-        layout.addWidget(QLabel(tr("対象階層:", "Levels:")), 1, 0)
+        layout.addWidget(self._form_label(tr("対象階層:", "Levels:")), 1, 0)
         self._levels_edit = QLineEdit(self._rule["levels"])
         self._levels_edit.setPlaceholderText("{Group}/{Set}/n{Item}")
         self._levels_edit.setToolTip(tr(
@@ -240,7 +310,7 @@ class AutoNamingRuleRow(QFrame):
         self._levels_edit.textChanged.connect(self._refresh_hint)
         layout.addWidget(self._levels_edit, 1, 1, 1, 5)
 
-        layout.addWidget(QLabel(tr("ファイル名:", "File name:")), 2, 0)
+        layout.addWidget(self._form_label(tr("ファイル名:", "File name:")), 2, 0)
         self._file_edit = QLineEdit(self._rule["filename"])
         self._file_edit.setPlaceholderText(
             "{Group}_{Set}_{Item}_{ver}")
@@ -252,39 +322,64 @@ class AutoNamingRuleRow(QFrame):
         self._file_edit.textChanged.connect(self._refresh_hint)
         layout.addWidget(self._file_edit, 2, 1, 1, 5)
 
-        # ── 変数のプルダウン＋挿入（r146、ユーザー指示）──────────────
-        # 対象階層に書いた {...} がそのまま変数になる作りなので、
-        # «今どれが使えるのか» は対象階層を読まないと分からなかった。
-        # 使えるものを並べて、押すだけでファイル名欄へ入るようにする。
-        # 入る場所は **カーソルのある位置**（末尾に足すだけだと使えない）。
-        layout.addWidget(QLabel(tr("変数:", "Variables:")), 3, 0)
-        self._var_combo = QComboBox()
-        self._var_combo.setToolTip(tr(
-            "対象階層に書いた {名前} と {ver} が使えます。\n"
-            "選んで «挿入» を押すと、ファイル名欄のカーソル位置に入ります。",
+        # ── 変数のタグ（r146 のプルダウンをタグの並びに。ユーザー指示 2026-12-09）──
+        # 対象階層に書いた {...} と {ver} を «変数» として認め、タグとして並べる。
+        # タグを押すと、入力中の欄（対象階層かファイル名。最後に触った方。既定は
+        # ファイル名）のカーソル位置に入る。タグは押してもカーソルを奪わない。
+        _vl = self._form_label(tr("変数:", "Variables:"))
+        _vl.setAlignment(Qt.AlignRight | Qt.AlignTop)   # 折り返しても 1 行目の高さに付く
+        _vl.setContentsMargins(0, 3, 0, 0)
+        layout.addWidget(_vl, 3, 0)
+        self._var_box = QWidget()
+        from ui.flow_layout import FlowLayout
+        self._var_flow = FlowLayout(self._var_box, h_spacing=4, v_spacing=4)
+        self._var_box.setToolTip(tr(
+            "対象階層に書いた {名前} と {ver} です。\n"
+            "押すと、入力中の欄のカーソル位置に入ります。",
             "The {Name} items from the levels above, plus {ver}.\n"
-            "Pick one and press Insert to place it at the cursor."))
-        layout.addWidget(self._var_combo, 3, 1, 1, 3)
-        self._var_btn = QPushButton(tr("挿入", "Insert"))
-        self._var_btn.setAutoDefault(False)
-        self._var_btn.clicked.connect(lambda _c=False: self._insert_var())
-        layout.addWidget(self._var_btn, 3, 4, 1, 2)
+            "Click one to put it at the cursor of the field you are editing."))
+        self._var_box.setStyleSheet(
+            "QToolButton#mfmVarTag{padding:2px 10px;border:1px solid %(hairline_strong)s;"
+            "border-radius:11px;background:%(fill_subtle)s;color:%(on_surface)s;min-width:0px;}"
+            "QToolButton#mfmVarTag:hover{background:%(fill_subtle_hover)s;"
+            "border-color:%(primary)s;}"
+            "QToolButton#mfmVarTag:pressed{background:%(fill_subtle_pressed)s;}" % _tv())
+        from core.compat import QSizePolicy
+        _sp = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        _sp.setHeightForWidth(True)            # 折り返した行の分だけ高くなり、余りは取らない
+        self._var_box.setSizePolicy(_sp)
+        layout.addWidget(self._var_box, 3, 1, 1, 5)
+        self._var_tags = []
+        self._var_target = self._file_edit
+        self._levels_edit.installEventFilter(self)
+        self._file_edit.installEventFilter(self)
 
         v = self._rule["ver"]
 
-        layout.addWidget(QLabel(tr("最新表記:", "Latest label:")), 4, 0)
+        # 最新表記・接頭辞・桁数は «ラベル＋欄» を 1 組にして左から詰めて並べる。
+        # ラベルは右揃えで欄のすぐ左（2026-12-09 の指摘: 列の伸びで欄が離れ、
+        # どのラベルの欄か分からなかった）。
+        layout.addWidget(self._form_label(tr("最新表記:", "Latest label:")), 4, 0)
+        ver_row = QHBoxLayout()
+        ver_row.setContentsMargins(0, 0, 0, 0)
+        ver_row.setSpacing(6)
         self._latest_edit = QLineEdit(str(v.get("latest_label", "cur")))
         self._latest_edit.setFixedWidth(70)
-        layout.addWidget(self._latest_edit, 4, 1)
-        layout.addWidget(QLabel(tr("接頭辞:", "Prefix:")), 4, 2)
+        ver_row.addWidget(self._latest_edit)
+        ver_row.addSpacing(18)
+        ver_row.addWidget(self._form_label(tr("接頭辞:", "Prefix:")))
         self._prefix_edit = QLineEdit(str(v.get("prefix", "v")))
         self._prefix_edit.setFixedWidth(50)
-        layout.addWidget(self._prefix_edit, 4, 3)
-        layout.addWidget(QLabel(tr("桁数:", "Digits:")), 4, 4)
+        ver_row.addWidget(self._prefix_edit)
+        ver_row.addSpacing(18)
+        ver_row.addWidget(self._form_label(tr("桁数:", "Digits:")))
         self._digits_spin = QSpinBox()
         self._digits_spin.setRange(1, 12)
         self._digits_spin.setValue(int(v.get("digits", 3)))
-        layout.addWidget(self._digits_spin, 4, 5)
+        self._digits_spin.setFixedWidth(64)
+        ver_row.addWidget(self._digits_spin)
+        ver_row.addStretch(1)
+        layout.addLayout(ver_row, 4, 1, 1, 5)
 
         self._incr_cb = QCheckBox(
             tr("インクリメンタルセーブ",
@@ -311,7 +406,7 @@ class AutoNamingRuleRow(QFrame):
     # ── 折りたたみ ──────────────────────────────────────────────
     def _on_fold_toggled(self, on: bool):
         self._body.setVisible(bool(on))
-        self._fold_btn.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        self._fold_btn.setIcon(_rule_icon("open" if on else "closed"))
 
     def set_collapsed(self, on: bool):
         """畳む／開く（畳んだ時は見出しだけ残る）。"""
@@ -344,24 +439,49 @@ class AutoNamingRuleRow(QFrame):
             out.append("ver")
         return out
 
-    def _refresh_vars(self):
-        cur = self._var_combo.currentText()
-        names = self.available_vars()
-        self._var_combo.blockSignals(True)
-        self._var_combo.clear()
-        self._var_combo.addItems(["{%s}" % n for n in names])
-        i = self._var_combo.findText(cur)
-        if i >= 0:
-            self._var_combo.setCurrentIndex(i)
-        self._var_combo.blockSignals(False)
-        self._var_btn.setEnabled(self._var_combo.count() > 0)
+    @staticmethod
+    def _form_label(text):
+        """欄の左に付くラベル（右揃え。欄とセットに見えるように）。"""
+        lab = QLabel(text)
+        lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        return lab
 
-    def _insert_var(self):
-        """選んだ変数を **カーソルのある位置** へ入れる。"""
-        text = self._var_combo.currentText()
+    def eventFilter(self, obj, ev):
+        # 最後に触った欄を «入力中の欄» として覚える（タグを押した時の入れ先）
+        from core.compat import QtCore
+        if ev.type() == QtCore.QEvent.FocusIn and obj in (self._levels_edit, self._file_edit):
+            self._var_target = obj
+        return super().eventFilter(obj, ev)
+
+    def var_tags(self):
+        """今並んでいるタグの文字（テスト・確認用）。"""
+        return [b.text() for b in self._var_tags]
+
+    def _refresh_vars(self):
+        names = ["{%s}" % n for n in self.available_vars()]
+        if names == self.var_tags():
+            return
+        for b in self._var_tags:
+            self._var_flow.removeWidget(b)
+            b.deleteLater()
+        self._var_tags = []
+        for text in names:
+            b = QToolButton(self._var_box)
+            b.setObjectName("mfmVarTag")
+            b.setText(text)
+            b.setFocusPolicy(Qt.NoFocus)          # 押しても欄のカーソルを奪わない
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(tr("入力中の欄のカーソル位置に %s を入れます", "Put %s at the cursor") % text)
+            b.clicked.connect(lambda _c=False, t=text: self._insert_var(t))
+            self._var_flow.addWidget(b)
+            self._var_tags.append(b)
+        self._var_box.updateGeometry()
+
+    def _insert_var(self, text=""):
+        """変数を入力中の欄の **カーソルのある位置** へ入れる（選択中なら置き換える）。"""
         if not text:
             return ""
-        e = self._file_edit
+        e = self._var_target if self._var_target in (self._levels_edit, self._file_edit) else self._file_edit
         cur = e.text()
         pos = e.cursorPosition()
         if e.hasSelectedText():

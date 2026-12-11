@@ -1837,6 +1837,10 @@ class MainWindowDccMixin:
 
     # ── この PC に無いプラグインの記述（r158、ユーザー指示 2026-12-02）──────────
     STALE_CHECK_KEY = "stale_plugin_check"
+    # 点検の上限（実機 2026-12-11: 終わらない点検で開けなくなった）。上限を過ぎたら点検せずに開く。
+    # «スキップ»«キャンセル» は少し待ってから出す（すぐ終わる点検では出さない）。
+    STALE_CHECK_TIMEOUT_MS = 15000
+    STALE_CHECK_EXIT_MS = 2000
 
 
     def _maya_avail_plugins(self, cached_only=False):
@@ -1919,13 +1923,62 @@ class MainWindowDccMixin:
         self.statusBar().showMessage(tr("シーンを点検しています: %s", "Checking the scene: %s")
                                      % Path(path).name)
 
-        def _done(info):
+        # 点検は必ず終わらせる（実機 2026-12-11: 参照の多い大きなシーンで «点検しています» が出たまま
+        # 終わらなかった）。時間切れ・«スキップ»・«キャンセル» のどれかが先に来たら、
+        # 遅れて届いた点検の結果は捨てる。決着は 1 回だけ。
+        state = {"settled": False}
+
+        def _close_busy():
             if busy is not None:
                 try:
                     busy.finish()
                 except Exception as _e:
                     _swallow(_e, "ui/main_window_dcc.py _stale_gate(busy close)")
+
+        def _settle(why):
+            if state["settled"]:
+                return False
+            state["settled"] = True
+            _close_busy()
+            if why != "done":
+                from core import scene_cleanup as _sc
+                _sc.clog("点検を打ち切り（%s）: %s" % (why, path))
+            return True
+
+        def _done(info):
+            if not _settle("done"):
+                return                      # もう時間切れ等で開いた（またはやめた）
             self._stale_after_check(path, kind, go, info)
+
+        def _skip():
+            if _settle("スキップ"):
+                self.statusBar().showMessage(tr("点検をやめて開きます: %s", "Skipped the check: %s")
+                                             % Path(path).name)
+                go()
+
+        def _cancel():
+            if _settle("キャンセル"):
+                self.statusBar().showMessage(tr("開くのをやめました: %s", "Cancelled: %s")
+                                             % Path(path).name)
+
+        def _timeout():
+            if _settle("%d 秒で終わらず" % (self.STALE_CHECK_TIMEOUT_MS // 1000)):
+                self.statusBar().showMessage(
+                    tr("点検が %d 秒で終わらなかったため、点検せずに開きます: %s",
+                       "The check did not finish in %d s; opening without it: %s")
+                    % (self.STALE_CHECK_TIMEOUT_MS // 1000, Path(path).name))
+                go()
+
+        if busy is not None:
+            try:
+                busy.offer_exit(_skip, _cancel, after_ms=self.STALE_CHECK_EXIT_MS)
+            except Exception as _e:
+                _swallow(_e, "ui/main_window_dcc.py _stale_gate(offer_exit)")
+        t = QTimer(self)
+        t.setSingleShot(True)
+        t.timeout.connect(_timeout)
+        t.start(int(self.STALE_CHECK_TIMEOUT_MS))
+        state["timer"] = t
         self._run_bg(_work, _done)
         return None
 

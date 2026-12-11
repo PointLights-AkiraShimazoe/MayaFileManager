@@ -191,6 +191,12 @@ def sources(refs, names, avail=None, budget_sec=1.5, depth=2):
                 continue
         except OSError:
             continue
+        try:
+            from core import cloud_state
+            if cloud_state.is_online_only(p):     # 読むとダウンロードが始まり止まる（実機 2026-12-11）
+                continue
+        except Exception:
+            pass
         for n in file_requires(p, 2000):
             if n.lower() in want or (avail is not None and plugin_key(n) not in avail):
                 key = want.get(n.lower(), n)

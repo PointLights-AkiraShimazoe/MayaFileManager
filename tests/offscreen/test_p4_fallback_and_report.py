@@ -221,10 +221,16 @@ def s1():
     # 伏せない時の一文は、メールアプリが開けても必ずクリップボードに入る（実機 2026-12-06 «4 でません»）
     _QG.QDesktopServices.openUrl = staticmethod(lambda url: True)
     _QMB.information = staticmethod(lambda *a, **k: infos.append(a))
+    # 2026-12-11: ここだけ reveal_in_explorer を差し替えておらず、本物のエクスプローラーが
+    # 一時フォルダを開き、後始末で消えたフォルダに «場所が利用できません» が人の画面に出ていた
+    revealed = []
+    fo.reveal_in_explorer = lambda p: revealed.append(p)
     try:
         w._report_after_zip(res2[0], "mail", False, True, interactive=False)
     finally:
         _QG.QDesktopServices.openUrl, _QMB.information = _open, _info
+        fo.reveal_in_explorer = _rev
+    check(revealed == [res2[0]], "書き出した zip の場所を開く（テストでは差し替え）")
     clip = _QA.clipboard().text()
     check("伏せていません" in clip, "伏せない時の本文をクリップボードに入れる（テスト用の流れ）")
     # 伏せない時は書き出す前に同意を取る（2026-12-06 «本文にしれっと書いても許可にならない»）
