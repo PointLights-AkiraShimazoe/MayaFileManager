@@ -85,11 +85,19 @@ Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#AppName}"; Filen
 ; Windows のアイコンの覚え（キャッシュ）を作り直させる（上書きインストールで古いアイコンが残る対策）
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden nowait skipifdoesntexist
 Filename: "{app}\{#AppExeName}"; Description: "{#AppName} を起動"; Flags: nowait postinstall skipifsilent
+; Manager の «Update» ボタンからの更新（/SILENT /MFMRELAUNCH=1）では、入れ終わったら起動し直す（2026-12-12）
+Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: MfmRelaunch
 
 ; 注意: ユーザー設定 (%USERPROFILE%\.maya_file_manager のブックマーク・履歴) は
 ; アンインストールしても削除しない（再インストール時に引き継ぐため）
 
 [Code]
+// Manager の «Update» ボタンから /MFMRELAUNCH=1 付きで起動された時だけ、入れ終わったら起動し直す
+function MfmRelaunch(): Boolean;
+begin
+  Result := ExpandConstant('{param:MFMRELAUNCH|0}') = '1';
+end;
+
 // 起動中の Maya File Manager を閉じる（v0.9.19）。上の CloseApplications=no を参照。
 function MfmIsRunning(): Boolean;
 var

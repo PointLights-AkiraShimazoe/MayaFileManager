@@ -69,6 +69,7 @@
     "core/theme_engine.py",
     "core/thumbnail_generator.py",
     "core/undo_stack.py",
+    "core/updater.py",
     "core/version.py",
     "core/win_geometry.py",
     "core/win_topmost.py",
@@ -123,6 +124,7 @@
     "ui/stale_plugin_dialog.py",
     "ui/toggle_switch.py",
     "ui/topmost_keeper.py",
+    "ui/update_ui.py",
     "ui/wheel_speed.py"
   ],
   "nodes": {

@@ -124,6 +124,16 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._build_ui()
         self._build_menu()
         self._install_header()      # メニュー構築後（以降 self.menuBar() を呼ばない）
+        # 2026-12-12（ユーザー指示）: 新しいリリースがあれば «ヘルプ» の右に Update ボタン
+        self._update_ctl = None
+        if not self._inside_maya:
+            try:
+                from ui.update_ui import UpdateController
+                self._update_ctl = UpdateController(
+                    self, self._menubar, relayout=lambda: self._header_widget._relayout())
+                self._update_ctl.start()
+            except Exception as _e:
+                _swallow(_e, "ui/main_window.py update controller")
         self._restore_geometry()
         # r145: 最前面表示は «ジオメトリ復元の後» に当てる（フラグ変更で
         # ウィンドウが作り直されるため、先にやると復元した位置が飛ぶ）。

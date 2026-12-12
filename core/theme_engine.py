@@ -808,6 +808,18 @@ QPushButton#mfmLaunchCta {{
 }}
 QPushButton#mfmLaunchCta:hover {{ background-color: {cta_tint_hover}; }}
 QPushButton#mfmLaunchCta:pressed {{ background-color: {primary}; color: {on_primary}; }}
+/* 2026-12-12: 新しい版がある時だけ «ヘルプ» の右に出る Update ボタン */
+QToolButton#mfmUpdateBtn {{
+    background-color: {primary};
+    color: {on_primary};
+    border: none;
+    border-radius: 9px;
+    font-weight: {w_strong};
+    padding: 0px 12px;
+    margin: 3px 6px;
+    min-height: 18px;
+}}
+QToolButton#mfmUpdateBtn:hover {{ background-color: {cta_tint_hover}; color: {on_primary_container}; }}
 """.format(**v)
     return qss
 

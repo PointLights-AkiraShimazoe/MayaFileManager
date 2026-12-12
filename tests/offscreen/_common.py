@@ -60,6 +60,9 @@ os.environ["MFM_LOG_DIR"] = _mk_tmp("mfm_test_logs_")
 # 2026-12-11: 試験では本物の右クリック拡張（パソコン版ドライブ等）を読み込まない。
 # 読み込む試験は自分でこの変数を外し、項目を読むだけにする（実行しない）。
 os.environ["MFM_NO_SHELL_EXT"] = "1"
+# 2026-12-12: 試験では GitHub へ更新の確認に行かない（Update ボタンの試験は自分で外す）
+os.environ["MFM_NO_UPDATE_CHECK"] = "1"
+os.environ.pop("MFM_UPDATE_TEST", None)
 
 # r146: ACCESS_VIOLATION（0xC0000005）で «出力なし» のまま落ちるテストが
 # 間欠的に出る（2026-10-14）。素の mayapy は落ちた場所を何も残さないので、
