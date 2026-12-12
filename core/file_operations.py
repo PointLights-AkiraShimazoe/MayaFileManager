@@ -940,7 +940,7 @@ def get_file_type_category(path: str) -> str:
         return "script"
     if ext in {".txt", ".md", ".json", ".xml", ".yaml"}:
         return "text"
-    if ext in {".zip", ".rar", ".7z", ".tar", ".gz"}:
+    if ext in {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".zst", ".tzst", ".cab"}:
         return "archive"
     return "generic"
 

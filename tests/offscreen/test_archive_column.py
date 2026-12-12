@@ -33,7 +33,7 @@ def s1():
     from core import archive_browse as ab
     ac = b._archive_col
 
-    # 1) 書庫の判定（エクスプローラーが扱えない .rar/.7z は対象外）
+    # 1) 書庫の判定（実在しないファイルは対象外。.rar 等は test_archive_bsdtar.py）
     assert ab.is_archive(ZIP) and ab.is_archive(TGZ)
     assert not ab.is_archive(os.path.join(root, "plain.ma"))
     assert not ab.is_archive(os.path.join(root, "nope.rar"))

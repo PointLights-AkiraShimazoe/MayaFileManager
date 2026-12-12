@@ -8,13 +8,21 @@
              ・中のファイルを外へ D&D（＝展開してから実ファイルを渡す）
   できない : 書庫の中身の書き換え（リネーム／削除／上書き保存）
              パスワード付き書庫の中身の展開（一覧は出る／エクスプローラー同様）
-             .rar / .7z（Windows 標準が扱えないため対象外）
 
-対応形式: .zip と tar 系（.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tar.xz/.txz）。
-tar 系はエクスプローラーでは開けないが、読み取り専用で害が無いため追加で対応する。
+対応形式:
+  .zip と tar 系（.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tar.xz/.txz）… Python の標準で読む
+  .rar / .7z / .tar.zst / .tzst / .cab … Windows 標準の tar.exe（Windows 11 の
+      エクスプローラーと同じ libarchive）で読む（2026-12-12、ユーザー指示
+      «.rar も Windows 標準になってるはずなので zip と同じ様に。rar 以外も Windows
+      標準で対応可能なものは対応»）。tar.exe が無い環境（Windows 以外など）では対象外。
+      tar.exe の一覧は Windows の文字コードで出るので、その文字コードで読む。表せない
+      文字（«?» に化ける）を含む書庫は、丸ごとテンポラリへ展開して実ファイルから一覧を作る。
 """
 import os
 import hashlib
+import re
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import zipfile
@@ -22,7 +30,8 @@ import zipfile
 # 拡張子（長いものから判定する。.tar.gz を .gz と誤判定しないため）
 ZIP_EXTS = (".zip",)
 TAR_EXTS = (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".tar")
-ALL_EXTS = ZIP_EXTS + TAR_EXTS
+BSDTAR_EXTS = (".tar.zst", ".tzst", ".rar", ".7z", ".cab")
+ALL_EXTS = ZIP_EXTS + TAR_EXTS + BSDTAR_EXTS
 
 # 安全弁: 巨大書庫で UI が固まらないようにする
 MAX_ENTRIES = 20000
@@ -46,9 +55,165 @@ class Entry(object):
         return self.name.rstrip("/").rsplit("/", 1)[-1]
 
 
+# ---------------------------------------------------------------------------
+# Windows 標準の tar.exe（libarchive）
+# ---------------------------------------------------------------------------
+_bsdtar_cache = []
+
+
+def bsdtar_path() -> str:
+    """Windows 標準の tar.exe（無ければ ""）。"""
+    if _bsdtar_cache:
+        return _bsdtar_cache[0]
+    p = ""
+    if os.name == "nt":
+        cand = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "tar.exe")
+        if os.path.isfile(cand):
+            p = cand
+    _bsdtar_cache.append(p)
+    return p
+
+
+def _run_tar(args, timeout=600):
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)       # 配布版で黒い窓を出さない
+    return subprocess.run([bsdtar_path()] + list(args), capture_output=True,
+                          timeout=timeout, creationflags=flags)
+
+
+def _tar_text(b) -> str:
+    """tar.exe の出力（Windows の文字コード）を文字列に。"""
+    enc = "mbcs" if os.name == "nt" else "utf-8"
+    try:
+        return (b or b"").decode(enc, "replace")
+    except LookupError:
+        return (b or b"").decode("utf-8", "replace")
+
+
+def _tar_error(r) -> str:
+    msg = _tar_text(r.stderr).strip().splitlines()
+    msg = msg[-1] if msg else "tar.exe rc=%s" % r.returncode
+    low = msg.lower()
+    if "passphrase" in low or "encrypt" in low or "password" in low:
+        return "パスワード付きの書庫は展開できません（%s）" % msg
+    return msg
+
+
+# «-rw-r--r--  0 0  0   1000 12 12 23:05 名前» （日付は 3 語。年の時もある）
+_LS_RE = re.compile(r"^([-dlcbpsStTrwx]{10})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s(.*)$")
+_FROM_CACHE = set()         # 一覧を «丸ごと展開した実ファイル» から作った書庫
+
+
+def _bsdtar_all_dir(path) -> str:
+    return os.path.join(_cache_root(path), "_all")
+
+
+def _bsdtar_extract_all(path) -> str:
+    """丸ごとテンポラリへ展開する（1 回だけ）。展開先を返す。"""
+    root = _bsdtar_all_dir(path)
+    mark = os.path.join(root, ".mfm_complete")
+    if not os.path.isfile(mark):
+        os.makedirs(root, exist_ok=True)
+        r = _run_tar(["-xf", path, "-C", root])
+        if r.returncode != 0:
+            raise ValueError(_tar_error(r))
+        open(mark, "w").close()
+    return root
+
+
+def _bsdtar_list(path):
+    r = _run_tar(["-tvf", path], timeout=180)
+    if r.returncode != 0:
+        raise ValueError(_tar_error(r))
+    entries = []
+    lossy = False
+    for line in _tar_text(r.stdout).splitlines():
+        m = _LS_RE.match(line)
+        if not m:
+            continue
+        perm, size, raw = m.group(1), m.group(2), m.group(3)
+        if "?" in raw or "\ufffd" in raw:
+            lossy = True            # Windows の文字コードで表せない名前
+            break
+        name = _norm(raw)
+        if not name or name.rstrip("/") in ("", "."):
+            continue
+        entries.append(Entry(name=name, is_dir=perm.startswith("d") or raw.endswith("/"),
+                             size=int(size)))
+        if len(entries) >= MAX_ENTRIES:
+            break
+    if not lossy:
+        _FROM_CACHE.discard(os.path.abspath(path))
+        return entries
+    # 名前が化ける書庫: 丸ごと展開して実ファイルから一覧を作る（名前は正しく残る）
+    root = _bsdtar_extract_all(path)
+    _FROM_CACHE.add(os.path.abspath(path))
+    entries = []
+    for cur, dirs, files in os.walk(root):
+        rel = os.path.relpath(cur, root)
+        rel = "" if rel == "." else rel.replace(os.sep, "/") + "/"
+        for d in dirs:
+            entries.append(Entry(name=rel + d + "/", is_dir=True))
+        for f in files:
+            if not rel and f == ".mfm_complete":
+                continue
+            fp = os.path.join(cur, f)
+            try:
+                st = os.stat(fp)
+                entries.append(Entry(name=rel + f, size=int(st.st_size), mtime=float(st.st_mtime)))
+            except OSError:
+                entries.append(Entry(name=rel + f))
+        if len(entries) >= MAX_ENTRIES:
+            break
+    return entries
+
+
+def _bsdtar_extract(path, wanted, dest):
+    """wanted（書庫内パス。空なら全部）を dest へ。作ったファイルの実パスを返す。"""
+    if os.path.abspath(path) in _FROM_CACHE:
+        src_root = _bsdtar_extract_all(path)
+        made = []
+        for w in (wanted or [""]):
+            w = w.rstrip("/")
+            src = _safe_join(src_root, w) if w else src_root
+            if os.path.isdir(src):
+                for cur, _d, files in os.walk(src):
+                    for f in files:
+                        if cur == src_root and f == ".mfm_complete":
+                            continue
+                        rel = os.path.relpath(os.path.join(cur, f), src_root)
+                        dst = _safe_join(dest, rel.replace(os.sep, "/"))
+                        os.makedirs(os.path.dirname(dst), exist_ok=True)
+                        shutil.copy2(os.path.join(cur, f), dst)
+                        made.append(dst)
+            elif os.path.isfile(src):
+                dst = _safe_join(dest, w)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst)
+                made.append(dst)
+        return made
+    for w in (wanted or []):
+        _safe_join(dest, w)                       # 外に出る名前は拒否
+    r = _run_tar(["-xf", path, "-C", dest] + [w.rstrip("/") for w in (wanted or [])])
+    if r.returncode != 0:
+        raise ValueError(_tar_error(r))
+    made = []
+    for w in (wanted or [""]):
+        w = w.rstrip("/")
+        p = _safe_join(dest, w) if w else os.path.normpath(dest)
+        if os.path.isdir(p):
+            for cur, _d, files in os.walk(p):
+                made.extend(os.path.join(cur, f) for f in files)
+        elif os.path.isfile(p):
+            made.append(p)
+    return made
+
+
 def archive_kind(path) -> str:
-    """"zip" / "tar" / "" （書庫でない）を返す。中身は見ずに拡張子で判定する。"""
+    """"zip" / "tar" / "bsdtar" / "" （書庫でない）を返す。中身は見ずに拡張子で判定する。"""
     low = (path or "").lower()
+    for e in BSDTAR_EXTS:
+        if low.endswith(e):
+            return "bsdtar" if bsdtar_path() else ""
     for e in TAR_EXTS:
         if low.endswith(e):
             return "tar"
@@ -103,6 +268,8 @@ def list_entries(path):
                         continue
                     entries.append(Entry(name=name, is_dir=m.isdir(),
                                          size=int(m.size), mtime=float(m.mtime)))
+        elif kind == "bsdtar":
+            entries = _bsdtar_list(path)
         else:
             raise ValueError("未対応の形式です: %s" % os.path.basename(path or ""))
     except ValueError:
@@ -245,6 +412,8 @@ def extract_members(archive_path, names, dest):
                             break
                         dst.write(chunk)
                 made.append(target)
+    elif kind == "bsdtar":
+        made = _bsdtar_extract(archive_path, wanted, dest)
     else:
         raise ValueError("未対応の形式です")
     return made
