@@ -140,9 +140,11 @@ class QuickLookWindow(QWidget):
 
         foot = QHBoxLayout()
         foot.addStretch(1)
-        hint = QLabel("Space / Esc")
-        hint.setToolTip(tr("Space または Esc で閉じる。開いたまま選択を動かすと内容が付いてくる",
-                           "Space or Esc closes it. Move the selection and it follows"))
+        hint = QLabel("← →　Space / Esc")
+        hint.setToolTip(tr("← → で同じフォルダのファイルを順に表示（窓をクリックしてから）。Space または Esc で閉じる。"
+                           "開いたまま本体で選択を動かすと内容が付いてくる",
+                           "← → shows the other files in the folder (click the window first). Space or Esc closes it. "
+                           "Move the selection in the main window and it follows"))
         hint.setObjectName("mfmQuickLookHint")
         foot.addWidget(hint)
         layout.addLayout(foot)
@@ -158,6 +160,7 @@ class QuickLookWindow(QWidget):
             return
         self._current_path = path
         self._populate(path, allow_download=allow_download, title=title)
+        self.update()
         if not self.isVisible():
             from core.compat import QApplication
             prev_focus = QApplication.focusWidget()
@@ -252,6 +255,15 @@ class QuickLookWindow(QWidget):
             except Exception:
                 pass
 
+        try:
+            from core import archive_browse as _ab
+            is_arc = _ab.is_archive(path)
+        except Exception:
+            is_arc = False
+        if is_arc:
+            self._show_archive(path, meta)
+            return
+
         if ext in _IMAGE_EXTS:
             img, full = load_scaled_image(path)
             if img is not None and not img.isNull():
@@ -298,6 +310,32 @@ class QuickLookWindow(QWidget):
         self._text_view.setPlainText(text or tr("（空）", "(empty)"))
         self._stack.setCurrentIndex(1)
 
+    def _show_archive(self, path: str, meta: str):
+        """書庫の中身の一覧（r163）。読めない時は理由を出す。"""
+        from core import archive_browse as _ab
+        try:
+            ents = _ab.list_entries(path)
+        except Exception as e:
+            self._show_info("📦", tr("書庫を読めません", "Cannot read the archive") + "<br><span style='font-size:11px'>%s</span>" % e, meta)
+            return
+        files = [e for e in ents if not e.is_dir]
+        self._meta_label.setText(tr("書庫　ファイル %d　|　%s", "Archive  Files %d  |  %s") % (len(files), meta))
+        rows = []
+        for e in sorted(ents, key=lambda e: e.name.lower()):
+            name = e.name.rstrip("/")
+            depth = name.count("/")
+            base = name.rsplit("/", 1)[-1]
+            if e.is_dir:
+                rows.append("%s📁 %s" % ("    " * depth, base))
+            else:
+                rows.append("%s    %s    %s" % ("    " * depth, base, _human_size(int(getattr(e, "size", 0) or 0))))
+        more = len(rows) - _FOLDER_LIST_MAX
+        text = "\n".join(rows[:_FOLDER_LIST_MAX])
+        if more > 0:
+            text += "\n" + tr("… ほか %d 件", "… and %d more") % more
+        self._text_view.setPlainText(text or tr("（空）", "(empty)"))
+        self._stack.setCurrentIndex(1)
+
     def _show_info(self, icon: str, kind: str, meta: str):
         self._meta_label.setText(meta)
         self._info_label.setText(
@@ -338,7 +376,50 @@ class QuickLookWindow(QWidget):
         if event.key() in (Qt.Key_Space, Qt.Key_Escape):
             self.close()
             return
+        if event.key() in (Qt.Key_Left, Qt.Key_Right):
+            self.step(-1 if event.key() == Qt.Key_Left else 1)
+            return
         super().keyPressEvent(event)
+
+    # ── ← → で同じフォルダのファイルを順に見る（見られない物・フォルダは飛ばす）──
+    @staticmethod
+    def is_viewable(path: str) -> bool:
+        ext = os.path.splitext(path)[1].lower()
+        if ext in _IMAGE_EXTS or ext in _TEXT_EXTS or ext in (".ma", ".mb"):
+            return True
+        try:
+            from core import archive_browse as _ab
+            return _ab.is_archive(path)
+        except Exception:
+            return False
+
+    def sibling(self, delta: int) -> str:
+        cur = self._current_path or ""
+        folder = os.path.dirname(cur)
+        if not cur or not os.path.isdir(folder):
+            return ""
+        try:
+            names = sorted(os.listdir(folder), key=str.lower)
+        except OSError:
+            return ""
+        files = [os.path.join(folder, n) for n in names
+                 if os.path.isfile(os.path.join(folder, n)) and self.is_viewable(os.path.join(folder, n))]
+        if not files:
+            return ""
+        key = os.path.normcase(cur)
+        idx = next((i for i, f in enumerate(files) if os.path.normcase(f) == key), None)
+        if idx is None:     # 今のがフォルダや見られない物 → 並びの位置から探す
+            after = [i for i, f in enumerate(files) if f.lower() > cur.lower()]
+            idx = (after[0] - 1) if (after and delta > 0) else (after[0] if after else len(files))
+        j = idx + delta
+        if 0 <= j < len(files):
+            return files[j]
+        return ""
+
+    def step(self, delta: int):
+        p = self.sibling(delta)
+        if p:
+            self.show_for(p, allow_download=True)
 
     def resizeEvent(self, event):
         if self._stack.currentIndex() == 0 and self._raw_image is not None:

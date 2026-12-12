@@ -76,12 +76,42 @@ def s1():
     check("Maya" in ql()._meta_label.text() and "requires" in ql()._text_view.toPlainText(), ".ma は版と先頭")
     b._ql_timer.stop(); ql().show_for(os.path.join(root, "e_folder")); settle()   # フォルダは並びの先頭なので直接
     check("x.txt" in ql()._text_view.toPlainText() and "sub" in ql()._text_view.toPlainText(), "フォルダは中身の一覧")
+    # ← → で兄弟を順に（見られない物・フォルダは飛ばす）。本体の選択で戻されない
+    ql().show_for(os.path.join(root, "a_board.png")); settle()
+    ql().step(1); settle(450)
+    check(ql().current_path().endswith("b_notes.txt"), "→ で次のファイル")
+    ql().step(1); ql().step(1); settle(450)
+    check(ql().current_path().endswith("d_scene.ma"), "見られる物だけ順に")
+    ql().step(1); settle(450)
+    check(ql().current_path().endswith("f_pack.zip") and "readme.txt" in ql()._text_view.toPlainText(),
+          "フォルダは飛ばし、書庫は中身の一覧（%s）" % ql()._text_view.toPlainText()[:60])
+    ql().step(1); settle(450)
+    check(ql().current_path().endswith("f_pack.zip"), "最後で止まる")
+    ql().step(-1); ql().step(-1); settle(450)
+    check(ql().current_path().endswith("c_sjis.txt"), "← で前のファイル（本体の選択で戻されない）")
+    # 開いたまま本体で別のファイルをクリック → すぐ変わり、古い選択で戻らない
+    cv2, r2, _ = find_item(b, "b_notes.txt")
+    QTest.mouseClick(cv2.viewport(), Qt.LeftButton, Qt.NoModifier, r2.center()); settle(500)
+    check(ql().current_path().endswith("b_notes.txt"), "本体のクリックで変わり、そのまま（%s）" % ql().current_path())
     key(Qt.Key_Space)
     check(not ql().isVisible(), "もう一度 Space で閉じる")
     key(Qt.Key_Space)
     check(ql().isVisible(), "また開く")
     key(Qt.Key_Escape)
     check(not ql().isVisible(), "Esc で閉じる")
+    # 親のカラム（フォルダが «現在の項目»）にフォーカスが残っていても、クリックしたファイルが出る
+    cv3, r3, _ = find_item(b, "c_sjis.txt")
+    QTest.mouseClick(cv3.viewport(), Qt.LeftButton, Qt.NoModifier, r3.center()); settle(400)
+    from core.compat import QListView as _QLV
+    parents = [v for v in b._column_view.findChildren(_QLV) if v.isVisible() and v is not cv3
+               and v.currentIndex().isValid() and b._resolve_path(v.currentIndex()) and
+               os.path.normcase(os.path.normpath(b._resolve_path(v.currentIndex()))) == os.path.normcase(os.path.normpath(root))]
+    if parents:
+        parents[0].setFocus(); settle()
+    key(Qt.Key_Space)
+    check(ql().isVisible() and ql().current_path().endswith("c_sjis.txt") and "日本語のメモ" in ql()._text_view.toPlainText(),
+          "親のカラムにフォーカスがあっても、一発でクリックしたファイルの中身（%s / 親カラム %d）" % (ql().current_path(), len(parents)))
+    key(Qt.Key_Escape)
     # フィルタ欄では Space は文字
     edits = [e for e in b.findChildren(QLineEdit) if e.isVisible() and not e.isReadOnly()
              and e is not getattr(b._addr_bar, "_edit", None)]

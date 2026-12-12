@@ -114,6 +114,15 @@ try:
     made = ab.extract_members(a8, ["漢\u2603字/a.ma"], d5)
     check(len(made) == 1 and os.path.isfile(made[0]) and "\u2603" in made[0], "化ける名前も展開できる")
 
+    # r163: 一部だけ読めない（rc=1）でも読めた分は出す／形の違う -tv 出力は名前だけで
+    ab._run_tar = lambda args, timeout=600: R(1, LIST, "tar.exe: some warning") if args[0] == "-tvf" else R(1)
+    a9 = os.path.join(tmp, "warn.rar"); open(a9, "wb").write(b"Rar!")
+    check(len(ab.list_entries(a9)) == 3, "rc=1 でも読めた一覧は出す")
+    ODD = "x 1 2 3 scenes/shot.ma\r\nx 1 2 3 readme.txt\r\n"
+    ab._run_tar = lambda args, timeout=600: (R(0, ODD) if args[0] == "-tvf" else R(0, "scenes/\r\nscenes/shot.ma\r\nreadme.txt\r\n"))
+    a10 = os.path.join(tmp, "odd.rar"); open(a10, "wb").write(b"Rar!")
+    nm = sorted(e.name for e in ab.list_entries(a10))
+    check("scenes/shot.ma" in nm and "readme.txt" in nm, "-tv の形が違う時は名前だけで一覧（%r）" % nm)
     ab._run_tar = lambda args, timeout=600: R(1, err="tar.exe: Passphrase required for this entry")
     try:
         ab.list_entries(a7)

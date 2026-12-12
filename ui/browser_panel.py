@@ -592,32 +592,51 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         # 選択の一覧には親のカラムで選んでいるフォルダも入る（QColumnView）。
         # «いちばん奥» の選択（他の選択の親でないもの）を対象にし、複数ある時は
         # 最後にクリックした物を優先する。
-        # キーボードで動かした先（フォーカスのあるカラムの «現在の項目»）
+        return self._ql_column_target(), ""
+
+    # カラム／サムネイルの «今の対象»。
+    #   F = フォーカスのあるカラムの «現在の項目»（キーボードで動かした先）
+    #   L = 最後にクリックした項目（_sync_quick_look で記録）
+    # F が L の親フォルダ（親のカラムにフォーカスが残っている）なら L を使う。
+    # 開いている間の追従は «変わった方» を採る（変わっていない古い F で上書きしない）。
+    def _ql_focus_path(self) -> str:
         try:
             fw = QApplication.focusWidget()
             for view in (self._column_view, self._thumb_view):
                 if (isinstance(fw, QAbstractItemView) and (fw is view or view.isAncestorOf(fw))
                         and fw.currentIndex().isValid() and fw.currentIndex().model() is not None):
-                    p = self._resolve_path(fw.currentIndex())
-                    if p:
-                        return p, ""
+                    return self._resolve_path(fw.currentIndex()) or ""
         except Exception as _e:
-            _swallow(_e, "ui/browser_panel.py _quick_look_target focus")
+            _swallow(_e, "ui/browser_panel.py _ql_focus_path")
+        return ""
+
+    @staticmethod
+    def _ql_under(child: str, parent: str) -> bool:
+        c = os.path.normcase(os.path.normpath(child)); p = os.path.normcase(os.path.normpath(parent))
+        return c != p and c.startswith(p.rstrip("\\/") + os.sep)
+
+    def _ql_selected_leaf(self) -> str:
         paths = [p for p in self._get_selected_paths() if p]
-        if not paths:
-            view = self._column_view if self._column_view.isVisible() else self._thumb_view
-            idx = view.currentIndex()
-            return (self._resolve_path(idx), "") if idx.isValid() else ("", "")
-        norm = [os.path.normcase(os.path.normpath(p)) for p in paths]
-        leaves = [p for p, n in zip(paths, norm)
-                  if not any(o != n and o.startswith(n.rstrip("\\/") + os.sep) for o in norm)]
-        last = getattr(self, "_ql_last_clicked", "")
-        if last:
-            ln = os.path.normcase(os.path.normpath(last))
-            for p in leaves:
-                if os.path.normcase(os.path.normpath(p)) == ln:
-                    return p, ""
-        return (leaves or paths)[0], ""
+        leaves = [p for p in paths if not any(self._ql_under(o, p) for o in paths)]
+        return (leaves or paths or [""])[0]
+
+    def _ql_column_target(self, for_poll=False) -> str:
+        F = self._ql_focus_path()
+        L = getattr(self, "_ql_last_clicked", "") or ""
+        if L and not _fs.exists(L):
+            L = ""
+        if F and L and self._ql_under(L, F):
+            F = ""
+        if not for_poll:
+            return F or L or self._ql_selected_leaf()
+        newF = F != getattr(self, "_ql_prev_f", None)
+        newL = L != getattr(self, "_ql_prev_l", None)
+        self._ql_prev_f, self._ql_prev_l = F, L
+        if newF and F:
+            return F
+        if newL and L:
+            return L
+        return ""
 
     def _toggle_quick_look(self, src=None):
         # 開いている時の Space は «閉じる»（Finder と同じ）
@@ -634,6 +653,8 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         self._ql_src = src
         self._quick_look.toggle_for(path, title=title)
         if self._quick_look.isVisible():
+            self._ql_column_target(for_poll=True)     # 今の状態を «変化なし» の基準にする
+            self._ql_prev_other = path
             self._ql_timer.start()
 
     def _close_quick_look(self):
@@ -643,14 +664,21 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
     def _ql_poll(self):
         """開いている間だけ動く。選択（キーボードで動かした先も）が変わったら付いていく。
         カラムごとに選択モデルが別で、カラムは移動のたびに作り直されるので、
-        シグナルをつなぐより «見に行く» 方が取りこぼしが無い。"""
+        シグナルをつなぐより «見に行く» 方が取りこぼしが無い。«変わった時だけ» 追う
+        （プレビュー側で ← → を使って見ている時に、MFM の選択で戻さない）。"""
         if not (self._quick_look and self._quick_look.isVisible()):
             self._ql_timer.stop()
             return
         src = getattr(self, "_ql_src", None)
         if src is getattr(self, "_archive_col", None):
             return      # 書庫の中は展開を伴うので、クリック／Space の時だけ
-        path, title = self._quick_look_target(src)
+        if src in (self._column_view, self._thumb_view, None):
+            path, title = self._ql_column_target(for_poll=True), ""
+        else:
+            path, title = self._quick_look_target(src)
+            if path == getattr(self, "_ql_prev_other", None):
+                return
+            self._ql_prev_other = path
         if path and path != self._quick_look.current_path():
             self._quick_look.show_for(path, allow_download=False, title=title)
 
@@ -2303,6 +2331,8 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
                 return                      # 同じ書庫を開き直さない
             if not self._archive_col.set_archive(path):
                 self._archive_col.hide()
+                _mfm_log("archive: open failed %s: %s"
+                         % (os.path.basename(path), getattr(self._archive_col, "last_error", "")))
                 return
             self._merge_panel.hide()
             self._archive_col.show()

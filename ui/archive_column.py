@@ -374,11 +374,13 @@ class ArchiveColumn(QWidget):
     def set_archive(self, path) -> bool:
         """書庫を読み込んで一覧を作る。読めなければ False（呼び出し側で非表示に）。"""
         self._archive = path or ""
+        self.last_error = ""
         try:
             self._entries = ab.list_entries(self._archive)
-        except ValueError as e:
+        except Exception as e:      # r163: tar.exe の失敗・タイムアウトも «読めない» として扱う
             self._entries = []
-            self.status_message.emit(str(e))
+            self.last_error = str(e) or e.__class__.__name__
+            self.status_message.emit(tr("書庫を読めません: %s", "Cannot read the archive: %s") % self.last_error)
             return False
         name = os.path.basename(self._archive)
         n_files = len([e for e in self._entries if not e.is_dir])

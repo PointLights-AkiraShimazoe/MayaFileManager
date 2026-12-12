@@ -120,15 +120,42 @@ def _bsdtar_extract_all(path) -> str:
     return root
 
 
+def _bsdtar_names(path):
+    """-tv の形が読めない時の予備: 名前だけ（-tf）で一覧を作る。"""
+    r = _run_tar(["-tf", path], timeout=180)
+    out = []
+    for raw in _tar_text(r.stdout).splitlines():
+        name = _norm(raw)
+        if not name or name.rstrip("/") in ("", "."):
+            continue
+        out.append(Entry(name=name, is_dir=raw.endswith("/")))
+        if len(out) >= MAX_ENTRIES:
+            break
+    if not out and r.returncode != 0:
+        raise ValueError(_tar_error(r))
+    return out
+
+
 def _bsdtar_list(path):
     r = _run_tar(["-tvf", path], timeout=180)
-    if r.returncode != 0:
+    text = _tar_text(r.stdout)
+    lines = [l for l in text.splitlines() if l.strip()]
+    if r.returncode != 0 and not lines:
         raise ValueError(_tar_error(r))
+    # tar.exe は «一部だけ読めない» 時も rc=1 を返す。読めた分は出す（r163）
+    if lines and not any(_LS_RE.match(l) for l in lines):
+        if any("?" in l or "\ufffd" in l for l in lines):
+            lines = [lines[0] + " ?"]           # 下の «化ける名前» の道へ
+        else:
+            return _bsdtar_names(path)          # 形が違う出力 → 名前だけで
     entries = []
     lossy = False
-    for line in _tar_text(r.stdout).splitlines():
+    for line in lines:
         m = _LS_RE.match(line)
         if not m:
+            if "?" in line or "\ufffd" in line:
+                lossy = True
+                break
             continue
         perm, size, raw = m.group(1), m.group(2), m.group(3)
         if "?" in raw or "\ufffd" in raw:
