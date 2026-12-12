@@ -18,7 +18,7 @@ from core.compat import (
     Qt, Signal, QObject, QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QComboBox, QToolButton, QSplitter, QListView, QSizePolicy, QFrame,
     QAbstractItemView, QFileSystemModel, QMenu, QFileDialog, QModelIndex,
-    QSize, QRect, QPixmap, QDir, QUrl, QPoint, QTimer,
+    QSize, QRect, QPixmap, QDir, QUrl, QPoint, QTimer, QAction, QKeySequence,
 )
 from core.compat import QtCore as _QtCore
 from core.path_guard import PathProber, DriveScanner, invalidate_cache
@@ -457,7 +457,10 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         # ドロップを受け取らない（横取りして「移動だけ」になるのを防ぐ）。
         self.setAcceptDrops(False)
 
-        # N-2: Space Quick Look 用イベントフィルタ
+        # N-2 / r163: Space の Quick Look はビューごとのショートカット（下の
+        # _install_quick_look_keys）。キーは中の各カラムに届くので、入れ物の
+        # QColumnView にイベントフィルタを付けても拾えなかった（実機で一度も
+        # 開かなかった原因）。
         self._column_view.installEventFilter(self)
         self._thumb_view.installEventFilter(self)
         # r146: 本体のサムネイル表示もホイールを件数に応じた量で送る
@@ -465,6 +468,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
 
         # Ctrl+C / Ctrl+X / Ctrl+V / Delete（子ビューにフォーカスがあっても発火）
         self._install_clipboard_actions()
+        self._install_quick_look_keys()
 
         # 外部サービス連携（Git/SVN/Perforce/クラウド）。検出はワーカーで1回。
         # 設定 integrations_enabled=False なら完全に無効（コードパスに入らない）。
@@ -508,11 +512,6 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
     # ------------------------------------------------------------------
 
     def eventFilter(self, obj, event):
-        if (event.type() == _QtCore.QEvent.KeyPress
-                and event.key() == Qt.Key_Space
-                and obj in (self._column_view, self._thumb_view)):
-            self._toggle_quick_look()
-            return True
         if (event.type() == _QtCore.QEvent.Wheel
                 and obj is self._thumb_view.viewport()):
             try:
@@ -523,18 +522,156 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
                 _swallow(_e, "ui/browser_panel.py eventFilter(wheel)")
         return super().eventFilter(obj, event)
 
-    def _toggle_quick_look(self):
-        paths = self._get_selected_paths()
+    # ── Quick Look（r163・ユーザー指示 2026-12-13 «入れるならちゃんと入れて»）──
+    def _install_quick_look_keys(self):
+        """Space で開閉。カラム・サムネイル・平坦・統合・書庫カラムのどこでも効く。
+        文字を打つ欄（フィルタ・アドレス欄・名前の変更）では Space はそのまま文字。"""
+        srcs = [self._column_view, self._thumb_view]
+        for name in ("_flat_col", "_merge_panel", "_archive_col"):
+            w = getattr(self, name, None)
+            if w is not None:
+                srcs.append(w)
+        for w in srcs:
+            act = QAction(w)
+            act.setShortcut(QKeySequence(Qt.Key_Space))
+            act.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+            act.triggered.connect(lambda _c=False, src=w: self._on_quick_look_key(src))
+            w.addAction(act)
+        self._ql_esc = QAction(self)
+        self._ql_esc.setShortcut(QKeySequence(Qt.Key_Escape))
+        self._ql_esc.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+        self._ql_esc.setEnabled(False)       # 開いている間だけ Esc で閉じる
+        self._ql_esc.triggered.connect(lambda _c=False: self._close_quick_look())
+        self.addAction(self._ql_esc)
+        self._ql_timer = QTimer(self)
+        self._ql_timer.setInterval(150)
+        self._ql_timer.timeout.connect(self._ql_poll)
+        try:
+            self._archive_col._view.clicked.connect(lambda _i: self._ql_follow("archive"))
+        except Exception as _e:
+            _swallow(_e, "ui/browser_panel.py quick look archive hook")
+
+    def _on_quick_look_key(self, src):
+        from core.compat import QApplication as _QA
+        fw = _QA.focusWidget()
+        # ボタンやコンボにフォーカスがある時は、Space は本来の操作に回す
+        try:
+            from PySide6.QtWidgets import QAbstractButton as _QAB, QComboBox as _QCB
+        except Exception:
+            from PySide2.QtWidgets import QAbstractButton as _QAB, QComboBox as _QCB
+        if isinstance(fw, _QAB):
+            fw.animateClick()
+            return
+        if isinstance(fw, _QCB):
+            fw.showPopup()
+            return
+        self._toggle_quick_look(src)
+
+    def _quick_look_target(self, src=None):
+        """(実パス, 見出し) を返す。無ければ ("", "")。"""
+        try:
+            if src is getattr(self, "_archive_col", None) or src == "archive":
+                ac = self._archive_col
+                from core import archive_browse as _ab
+                names = [n for n in ac.selected_inner() if not ac._is_dir_name(n)]
+                if not names:
+                    return "", ""
+                got = _ab.extract_to_temp(ac.archive_path(), names[:1])
+                if not got:
+                    return "", ""
+                return got[0], "%s › %s" % (os.path.basename(ac.archive_path()), names[0])
+            if src is getattr(self, "_flat_col", None):
+                ps = self._flat_col.selected_paths()
+                return (ps[0], "") if ps else ("", "")
+            if src is getattr(self, "_merge_panel", None):
+                ps = self._merge_panel.selected_paths()
+                return (ps[0], "") if ps else ("", "")
+        except Exception as _e:
+            _swallow(_e, "ui/browser_panel.py _quick_look_target")
+            return "", ""
+        # 選択の一覧には親のカラムで選んでいるフォルダも入る（QColumnView）。
+        # «いちばん奥» の選択（他の選択の親でないもの）を対象にし、複数ある時は
+        # 最後にクリックした物を優先する。
+        # キーボードで動かした先（フォーカスのあるカラムの «現在の項目»）
+        try:
+            fw = QApplication.focusWidget()
+            for view in (self._column_view, self._thumb_view):
+                if (isinstance(fw, QAbstractItemView) and (fw is view or view.isAncestorOf(fw))
+                        and fw.currentIndex().isValid() and fw.currentIndex().model() is not None):
+                    p = self._resolve_path(fw.currentIndex())
+                    if p:
+                        return p, ""
+        except Exception as _e:
+            _swallow(_e, "ui/browser_panel.py _quick_look_target focus")
+        paths = [p for p in self._get_selected_paths() if p]
         if not paths:
+            view = self._column_view if self._column_view.isVisible() else self._thumb_view
+            idx = view.currentIndex()
+            return (self._resolve_path(idx), "") if idx.isValid() else ("", "")
+        norm = [os.path.normcase(os.path.normpath(p)) for p in paths]
+        leaves = [p for p, n in zip(paths, norm)
+                  if not any(o != n and o.startswith(n.rstrip("\\/") + os.sep) for o in norm)]
+        last = getattr(self, "_ql_last_clicked", "")
+        if last:
+            ln = os.path.normcase(os.path.normpath(last))
+            for p in leaves:
+                if os.path.normcase(os.path.normpath(p)) == ln:
+                    return p, ""
+        return (leaves or paths)[0], ""
+
+    def _toggle_quick_look(self, src=None):
+        # 開いている時の Space は «閉じる»（Finder と同じ）
+        if self._quick_look is not None and self._quick_look.isVisible():
+            self._quick_look.close()
+            return
+        path, title = self._quick_look_target(src)
+        if not path:
             return
         if self._quick_look is None:
             from ui.quick_look import QuickLookWindow
-            self._quick_look = QuickLookWindow(self)
-        self._quick_look.toggle_for(paths[0])
+            self._quick_look = QuickLookWindow(self, sm=self._sm)
+            self._quick_look.visibility_changed.connect(self._ql_esc.setEnabled)
+        self._ql_src = src
+        self._quick_look.toggle_for(path, title=title)
+        if self._quick_look.isVisible():
+            self._ql_timer.start()
+
+    def _close_quick_look(self):
+        if self._quick_look is not None and self._quick_look.isVisible():
+            self._quick_look.close()
+
+    def _ql_poll(self):
+        """開いている間だけ動く。選択（キーボードで動かした先も）が変わったら付いていく。
+        カラムごとに選択モデルが別で、カラムは移動のたびに作り直されるので、
+        シグナルをつなぐより «見に行く» 方が取りこぼしが無い。"""
+        if not (self._quick_look and self._quick_look.isVisible()):
+            self._ql_timer.stop()
+            return
+        src = getattr(self, "_ql_src", None)
+        if src is getattr(self, "_archive_col", None):
+            return      # 書庫の中は展開を伴うので、クリック／Space の時だけ
+        path, title = self._quick_look_target(src)
+        if path and path != self._quick_look.current_path():
+            self._quick_look.show_for(path, allow_download=False, title=title)
+
+    def _ql_follow(self, src):
+        if not (self._quick_look and self._quick_look.isVisible()):
+            return
+        if src == "archive":
+            # 書庫の中身は大きい物を勝手に展開しない（Space の明示操作なら展開する）
+            ac = self._archive_col
+            names = [n for n in ac.selected_inner() if not ac._is_dir_name(n)]
+            ent = {e.name.rstrip("/"): e for e in getattr(ac, "_entries", [])}
+            if names and getattr(ent.get(names[0]), "size", 0) > 64 * 1024 * 1024:
+                return
+        path, title = self._quick_look_target(src)
+        if path:
+            self._quick_look.show_for(path, allow_download=False, title=title)
 
     def _sync_quick_look(self, path: str):
         """選択変更時、Quick Look が開いていれば内容を追従させる。"""
-        if self._quick_look and self._quick_look.isVisible() and _fs.isfile(path):
+        self._ql_last_clicked = path or ""
+        if self._quick_look and self._quick_look.isVisible() and path and _fs.exists(path):
             # 選択追従ではクラウドの実体をダウンロードさせない（r83）
             self._quick_look.show_for(path, allow_download=False)
 

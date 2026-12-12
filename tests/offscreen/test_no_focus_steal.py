@@ -93,6 +93,7 @@ allowed = {
     "ui/main_window.py",          # テーマ/言語の作り直し（ユーザー操作）
     "main.py",                    # 起動・二重起動ガード
     "core/win_topmost.py",        # «返す» 側の実装（docstring の説明文）
+    "ui/quick_look.py",           # r163: プレビュー窓が活性を持っていった時だけ、Space を押した自分の窓へ返す
 }
 found = []
 for pkg in ("ui", "core"):

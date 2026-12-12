@@ -345,6 +345,22 @@ class MergePanel(QWidget):
         self._tree_btn.setChecked(self._mode == "tree")
         self._flat_btn.setChecked(self._mode == "flat")
 
+    def selected_paths(self):
+        """選んでいるファイルの実パス（Quick Look 用・r163）。"""
+        if self._model is None:
+            return []
+        sm = self._view.selectionModel()
+        idxs = [i for i in (sm.selectedIndexes() if sm else []) if i.column() == 0]
+        if not idxs and self._view.currentIndex().isValid():
+            idxs = [self._view.currentIndex()]
+        out = []
+        for i in idxs:
+            if not self._model.is_dir(i):
+                p = self._model.file_path(i)
+                if p:
+                    out.append(p)
+        return out
+
     def _on_clicked(self, index):
         if self._model is None or not index.isValid():
             return

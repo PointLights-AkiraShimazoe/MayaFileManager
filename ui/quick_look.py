@@ -1,37 +1,45 @@
 """
-Quick Look — Spaceキー即時プレビュー (N-2)
-==========================================
+Quick Look — Space キーでその場でプレビュー（N-2 / r163）
+==========================================================
 
-選択ファイルをモードレスウィンドウで即時プレビューする。
-macOS Finder / OneCommander の Quick Look 相当。
+選択中のファイルを、別のアプリを開かずに小さな窓で確かめる。
+macOS Finder の Quick Look 相当。
 
-対応コンテンツ:
-- 画像 (.png .jpg .jpeg .bmp .gif .webp .tga ...): Qt が読める形式はスケール表示
-- テキスト (.txt .md .json .py .mel .log ...): 先頭 64KB を等幅表示
-- .ma: Maya ASCII バージョン + 先頭プレビュー
-- .mb: Maya バージョン + ファイル情報
-- その他: ファイル情報カード（名前・サイズ・更新日時）
+- 開く／閉じる: Space（カラム・サムネイル・平坦・統合・書庫カラムのどこでも）。Esc でも閉じる
+- 開いている間は選択に付いてくる（矢印キーで動かしても）
+- 窓はフォーカスを奪わない（開いたまま矢印キーで選択を動かせる）
+- 位置と大きさは覚える
 
-操作: Space で開閉トグル / Esc で閉じる / 選択変更で内容追従
+対応:
+- 画像（Qt が読める形式）: 縮小して表示（大きな画像も読み込み時に縮める）
+- テキスト（.txt .md .json .py .mel .log .csv .xml .yaml .ini .usda .obj …）:
+  先頭 64KB。UTF-8 で読めなければ Shift_JIS（cp932）
+- .ma: Maya のバージョン＋先頭 / .mb: Maya のバージョン
+- フォルダ: 中身の一覧（フォルダが先）
+- 書庫の中のファイル: テンポラリへ展開した実体を表示（呼び出し側が渡す）
+- その他: 種類・サイズ・更新日時
 """
 
 import os
-
-from core.i18n import tr  # r118
 from datetime import datetime
 from pathlib import Path
 
+from core.i18n import tr
 from core.compat import (
-    Qt, QSize,
-    QWidget, QVBoxLayout, QLabel, QTextEdit, QStackedWidget,
-    QPixmap, QFont,
+    Qt, QSize, Signal,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit, QStackedWidget,
+    QPixmap, QFont, QImage,
 )
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp",
-               ".tga", ".tif", ".tiff", ".ico", ".svg"}
-_TEXT_EXTS = {".txt", ".md", ".json", ".py", ".mel", ".log", ".csv",
-              ".xml", ".yaml", ".yml", ".ini", ".cfg", ".usda", ".obj"}
+               ".tga", ".tif", ".tiff", ".ico", ".svg", ".psd"}
+_TEXT_EXTS = {".txt", ".md", ".json", ".py", ".mel", ".log", ".csv", ".tsv",
+              ".xml", ".yaml", ".yml", ".ini", ".cfg", ".usda", ".obj", ".mtl",
+              ".bat", ".cmd", ".ps1", ".sh", ".html", ".htm", ".css", ".js",
+              ".toml", ".lua", ".glsl", ".hlsl", ".fx", ".srt", ".ass", ".rtf"}
 _TEXT_PREVIEW_BYTES = 65536
+_IMAGE_MAX_SIDE = 2560          # これより大きい画像は読み込み時に縮める
+_FOLDER_LIST_MAX = 300
 
 
 def _human_size(num_bytes: int) -> str:
@@ -43,23 +51,60 @@ def _human_size(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
-class QuickLookWindow(QWidget):
-    """モードレスのプレビューウィンドウ。show_for(path) で内容を切替える。"""
+def decode_text(data: bytes) -> str:
+    """UTF-8（BOM 付きも）で読めなければ cp932。どちらも駄目なら置換して UTF-8。"""
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    for enc in ("utf-8", "cp932"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError as e:
+            # 先頭 64KB で切った時、最後の 1 文字が途中で切れているだけなら UTF-8 とみなす
+            if enc == "utf-8" and e.start >= len(data) - 3:
+                return data[:e.start].decode("utf-8")
+    return data.decode("utf-8", errors="replace")
 
-    def __init__(self, parent=None):
+
+def load_scaled_image(path: str, max_side: int = _IMAGE_MAX_SIDE):
+    """大きな画像は読み込み時に縮める（数十 MB の画像でも止まらないように）。"""
+    try:
+        from PySide6.QtGui import QImageReader
+    except ImportError:
+        from PySide2.QtGui import QImageReader
+    r = QImageReader(path)
+    r.setAutoTransform(True)
+    sz = r.size()
+    full = (sz.width(), sz.height()) if sz.isValid() else (0, 0)
+    if sz.isValid() and max(sz.width(), sz.height()) > max_side:
+        sz.scale(max_side, max_side, Qt.KeepAspectRatio)
+        r.setScaledSize(sz)
+    img = r.read()
+    return img, full
+
+
+class QuickLookWindow(QWidget):
+    """モードレスのプレビュー窓。show_for(path) で内容を切り替える。"""
+
+    visibility_changed = Signal(bool)
+
+    def __init__(self, parent=None, sm=None):
         # Qt.Tool: タスクバーに出さない補助ウィンドウ
         super().__init__(parent, Qt.Tool | Qt.WindowStaysOnTopHint)
+        self._sm = sm
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)   # 選択の操作を邪魔しない
+        self.setObjectName("mfmQuickLook")
         self.setWindowTitle("Quick Look")
         self.resize(760, 540)
         self._current_path = None
+        self._raw_image = None
+        self._placed = False
         self._build_ui()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setContentsMargins(12, 10, 12, 8)
         layout.setSpacing(6)
 
-        # ── ヘッダー: ファイル名 + メタ情報 ──
         self._title_label = QLabel("")
         f = QFont()
         f.setPointSize(11)
@@ -72,14 +117,13 @@ class QuickLookWindow(QWidget):
         self._meta_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self._meta_label)
 
-        # ── コンテンツ: 画像 / テキスト / 情報カード ──
         self._stack = QStackedWidget()
         layout.addWidget(self._stack, stretch=1)
 
         self._image_label = QLabel()
         self._image_label.setAlignment(Qt.AlignCenter)
         self._image_label.setMinimumSize(QSize(200, 150))
-        self._stack.addWidget(self._image_label)          # index 0
+        self._stack.addWidget(self._image_label)          # 0: 画像
 
         self._text_view = QTextEdit()
         self._text_view.setReadOnly(True)
@@ -87,140 +131,209 @@ class QuickLookWindow(QWidget):
         mono.setStyleHint(QFont.Monospace)
         self._text_view.setFont(mono)
         self._text_view.setLineWrapMode(QTextEdit.NoWrap)
-        self._stack.addWidget(self._text_view)            # index 1
+        self._text_view.setFocusPolicy(Qt.NoFocus)       # 開いても選択の操作を奪わない
+        self._stack.addWidget(self._text_view)            # 1: テキスト・一覧
 
         self._info_label = QLabel()
         self._info_label.setAlignment(Qt.AlignCenter)
-        self._stack.addWidget(self._info_label)           # index 2
+        self._stack.addWidget(self._info_label)           # 2: 情報カード
 
-        hint = QLabel(tr("Space / Esc で閉じる", "Space / Esc to close"))
-        hint.setAlignment(Qt.AlignRight)
-        layout.addWidget(hint)
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        hint = QLabel("Space / Esc")
+        hint.setToolTip(tr("Space または Esc で閉じる。開いたまま選択を動かすと内容が付いてくる",
+                           "Space or Esc closes it. Move the selection and it follows"))
+        hint.setObjectName("mfmQuickLookHint")
+        foot.addWidget(hint)
+        layout.addLayout(foot)
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
+    # ── 公開 ───────────────────────────────────────────────────────────
+    def current_path(self) -> str:
+        return self._current_path or ""
 
-    def show_for(self, path: str, allow_download: bool = False):
-        """指定パスのプレビューを表示（既に表示中なら内容を差し替え）。
-
-        allow_download: クラウドの «オンラインのみ» ファイルの内容を読んで
-        よいか（r83）。**選択追従では False**（選択しただけでダウンロードが
-        走らないように）。Space を押した明示操作のときだけ True。"""
+    def show_for(self, path: str, allow_download: bool = False, title: str = ""):
+        """allow_download: クラウドの «オンラインのみ» の中身を読んでよいか（r83）。
+        選択に付いていく時は False（選んだだけでダウンロードが走らないように）。"""
         if not path or not os.path.exists(path):
             return
         self._current_path = path
-        self._populate(path, allow_download=allow_download)
+        self._populate(path, allow_download=allow_download, title=title)
         if not self.isVisible():
+            from core.compat import QApplication
+            prev_focus = QApplication.focusWidget()
+            prev_win = QApplication.activeWindow() or (prev_focus.window() if prev_focus is not None else None)
+            self._place()
             self.show()
+            self.visibility_changed.emit(True)
+            # 環境によっては窓が前に出て活性を持っていく。その時は Space を押した
+            # 窓（今まで前にいた自分のアプリの窓）へ返す。他のアプリからは奪わない
+            # （prev_win は自分のアプリの窓の時だけ値がある）。
+            if prev_win is not None and prev_win is not self:
+                from core.compat import QTimer
+                def _back(w=prev_win, f=prev_focus):
+                    try:
+                        w.activateWindow()
+                        if f is not None:
+                            f.setFocus(Qt.OtherFocusReason)
+                    except RuntimeError:
+                        pass
+                _back()
+                QTimer.singleShot(0, _back)
         self.raise_()
 
-    def toggle_for(self, path: str):
+    def toggle_for(self, path: str, title: str = ""):
         if self.isVisible() and path == self._current_path:
             self.close()
         else:
-            # Space は明示操作なのでダウンロードを許可する
-            self.show_for(path, allow_download=True)
+            self.show_for(path, allow_download=True, title=title)
 
-    # ------------------------------------------------------------------
-    # Content dispatch
-    # ------------------------------------------------------------------
+    # ── 位置 ───────────────────────────────────────────────────────────
+    def _place(self):
+        if self._placed:
+            return
+        self._placed = True
+        g = None
+        try:
+            g = self._sm.get("quick_look_geometry", None) if self._sm else None
+        except Exception:
+            g = None
+        from core.compat import QApplication
+        if isinstance(g, (list, tuple)) and len(g) == 4:
+            x, y, w, h = [int(v) for v in g]
+            for sc in QApplication.screens():
+                if sc.availableGeometry().contains(x + 40, y + 20):
+                    self.setGeometry(x, y, max(w, 320), max(h, 240))
+                    return
+        top = self.parentWidget().window() if self.parentWidget() else None
+        if top is not None:
+            fg = top.frameGeometry()
+            scr = top.screen().availableGeometry() if hasattr(top, "screen") else None
+            x = fg.right() + 8
+            if scr is not None and x + self.width() > scr.right():
+                x = max(scr.left(), fg.right() - self.width() - 24)
+            self.move(x, fg.top() + 60)
 
-    def _populate(self, path: str, allow_download: bool = False):
+    def _remember(self):
+        if not self._sm:
+            return
+        try:
+            g = self.geometry()
+            self._sm.set("quick_look_geometry", [g.x(), g.y(), g.width(), g.height()])
+        except Exception:
+            pass
+
+    # ── 中身 ───────────────────────────────────────────────────────────
+    def _populate(self, path: str, allow_download: bool = False, title: str = ""):
         p = Path(path)
         ext = p.suffix.lower()
-
         try:
             st = p.stat()
-            meta = (f"{_human_size(st.st_size)}　|　"
-                    f"更新: {datetime.fromtimestamp(st.st_mtime):%Y-%m-%d %H:%M}")
+            when = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+            meta = tr("%s　|　更新: %s", "%s  |  Modified: %s") % (_human_size(st.st_size), when)
         except OSError:
             meta = ""
-
-        self._title_label.setText(p.name)
-        self.setWindowTitle(f"Quick Look — {p.name}")
+        name = title or p.name
+        self._title_label.setText(name)
+        self.setWindowTitle("Quick Look — %s" % name)
+        self._raw_image = None
 
         if p.is_dir():
-            self._show_info("📁", "フォルダ", meta)
+            self._show_folder(path)
             return
 
-        # クラウドの «オンラインのみ» は、選択追従では内容を読まない（r83）。
-        # 読んだ瞬間にダウンロードが始まるため、Space の明示操作のときだけ許可する。
+        # クラウドの «オンラインのみ» は、選択に付いていく時は中身を読まない（r83）。
         if not allow_download:
-            from core.cloud_state import is_online_only
-            if is_online_only(path):
-                self._show_info("☁", "オンラインのみ（Space でダウンロードして表示）",
-                                meta)
-                return
+            try:
+                from core.cloud_state import is_online_only
+                if is_online_only(path):
+                    self._show_info("☁", tr("オンラインのみ（Space でダウンロードして表示）",
+                                            "Online only (press Space to download and show)"), meta)
+                    return
+            except Exception:
+                pass
 
         if ext in _IMAGE_EXTS:
-            pix = QPixmap(path)
-            if not pix.isNull():
-                self._meta_label.setText(f"{pix.width()}×{pix.height()} px　|　{meta}")
-                self._set_scaled_pixmap(pix)
+            img, full = load_scaled_image(path)
+            if img is not None and not img.isNull():
+                w, h = full if full[0] else (img.width(), img.height())
+                self._meta_label.setText("%d×%d px　|　%s" % (w, h, meta))
+                self._raw_image = img
+                self._set_scaled_image(img)
                 self._stack.setCurrentIndex(0)
                 return
-            # Qtが読めない形式（EXR等）は情報カードへフォールスルー
+            # Qt が読めない形式（EXR 等）は情報カードへ
 
         if ext == ".ma":
-            self._meta_label.setText(f"Maya ASCII　|　{meta}　|　{self._maya_version_text(path)}")
+            self._meta_label.setText("Maya ASCII　|　%s　|　%s" % (meta, self._maya_version_text(path)))
             self._text_view.setPlainText(self._read_text_head(path))
             self._stack.setCurrentIndex(1)
             return
-
         if ext == ".mb":
-            self._show_info("🗂", f"Maya Binary　{self._maya_version_text(path)}", meta)
+            self._show_info("🗂", "Maya Binary　%s" % self._maya_version_text(path), meta)
             return
-
         if ext in _TEXT_EXTS:
             self._meta_label.setText(meta)
             self._text_view.setPlainText(self._read_text_head(path))
             self._stack.setCurrentIndex(1)
             return
+        self._show_info("📄", ext.upper().lstrip(".") or tr("ファイル", "File"), meta)
 
-        self._show_info("📄", ext.upper().lstrip(".") or "ファイル", meta)
+    def _show_folder(self, path: str):
+        try:
+            names = os.listdir(path)
+        except OSError as e:
+            self._show_info("📁", tr("フォルダ（読めません）", "Folder (cannot read)"), str(e))
+            return
+        dirs, files = [], []
+        for n in names:
+            (dirs if os.path.isdir(os.path.join(path, n)) else files).append(n)
+        dirs.sort(key=str.lower)
+        files.sort(key=str.lower)
+        self._meta_label.setText(tr("フォルダ %d　|　ファイル %d", "Folders %d  |  Files %d") % (len(dirs), len(files)))
+        lines = ["📁 " + n for n in dirs] + ["    " + n for n in files]
+        more = len(lines) - _FOLDER_LIST_MAX
+        text = "\n".join(lines[:_FOLDER_LIST_MAX])
+        if more > 0:
+            text += "\n" + tr("… ほか %d 件", "… and %d more") % more
+        self._text_view.setPlainText(text or tr("（空）", "(empty)"))
+        self._stack.setCurrentIndex(1)
 
     def _show_info(self, icon: str, kind: str, meta: str):
         self._meta_label.setText(meta)
         self._info_label.setText(
             f"<div style='font-size:48px'>{icon}</div>"
-            f"<div style='font-size:14px; margin-top:8px'>{kind}</div>"
-        )
+            f"<div style='font-size:14px; margin-top:8px'>{kind}</div>")
         self._stack.setCurrentIndex(2)
 
-    def _set_scaled_pixmap(self, pix: "QPixmap"):
+    def _set_scaled_image(self, img):
         area = self._stack.size()
-        scaled = pix.scaled(
+        pix = QPixmap.fromImage(img).scaled(
             max(area.width() - 16, 100), max(area.height() - 16, 100),
             Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        self._image_label.setPixmap(scaled)
-        self._raw_pixmap = pix
+        self._image_label.setPixmap(pix)
 
     @staticmethod
     def _read_text_head(path: str) -> str:
         try:
             with open(path, "rb") as f:
                 data = f.read(_TEXT_PREVIEW_BYTES)
-            text = data.decode("utf-8", errors="replace")
+            text = decode_text(data)
             if len(data) == _TEXT_PREVIEW_BYTES:
-                text += "\n\n… (先頭 64KB のみ表示)"
+                text += "\n\n" + tr("…（先頭 64KB のみ表示）", "… (first 64 KB only)")
             return text
         except OSError as e:
-            return f"(読み込みエラー: {e})"
+            return tr("（読み込みエラー: %s）", "(read error: %s)") % e
 
     @staticmethod
     def _maya_version_text(path: str) -> str:
         try:
             from core.maya_version import detect_version_from_file
             ver = detect_version_from_file(path)
-            return f"Maya {ver}" if ver else "バージョン不明"
+            return "Maya %s" % ver if ver else tr("バージョン不明", "unknown version")
         except Exception:
-            return "バージョン不明"
+            return tr("バージョン不明", "unknown version")
 
-    # ------------------------------------------------------------------
-    # Events
-    # ------------------------------------------------------------------
-
+    # ── イベント ───────────────────────────────────────────────────────
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Space, Qt.Key_Escape):
             self.close()
@@ -228,7 +341,11 @@ class QuickLookWindow(QWidget):
         super().keyPressEvent(event)
 
     def resizeEvent(self, event):
-        # 画像表示中はリサイズに追従して再スケール
-        if self._stack.currentIndex() == 0 and getattr(self, "_raw_pixmap", None):
-            self._set_scaled_pixmap(self._raw_pixmap)
+        if self._stack.currentIndex() == 0 and self._raw_image is not None:
+            self._set_scaled_image(self._raw_image)
         super().resizeEvent(event)
+
+    def hideEvent(self, event):
+        self._remember()
+        self.visibility_changed.emit(False)
+        super().hideEvent(event)
