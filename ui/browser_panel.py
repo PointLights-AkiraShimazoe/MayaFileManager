@@ -575,7 +575,9 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
                 from core import archive_browse as _ab
                 names = [n for n in ac.selected_inner() if not ac._is_dir_name(n)]
                 if not names:
-                    return "", ""
+                    # 書庫を選んだ直後は書庫カラムにフォーカスが移るので、中の選択が
+                    # 無ければ書庫そのもの（中身の一覧）を出す（r163）
+                    return (ac.archive_path(), "") if ac.archive_path() else ("", "")
                 got = _ab.extract_to_temp(ac.archive_path(), names[:1])
                 if not got:
                     return "", ""

@@ -166,6 +166,25 @@ if os.name == "nt" and ab.bsdtar_path():
         check(len(made) == 1 and made[0].endswith("a b.txt"), "%s: フォルダだけ展開" % ext)
         tmpf = ab.extract_to_temp(a, ["日本語の名前.ma"])
         check(len(tmpf) == 1 and os.path.getsize(tmpf[0]) == 1000, "%s: 開く用にテンポラリへ" % ext)
+    # r163: 書庫の名前・展開先に ANSI で表せない字（中国語の漢字・全角の «：»）
+    wide = os.path.join(tmp, "宽 威玛西娜_线：追放")
+    os.makedirs(wide, exist_ok=True)
+    for a in list(made_archives):
+        ext = a[len(os.path.join(tmp, "real")):]
+        w = os.path.join(wide, "_威玛西娜原皮_by_线：追放" + ext)
+        shutil.copy2(a, w)
+        try:
+            names = sorted(e.name.rstrip("/") for e in ab.list_entries(w))
+            ok = "日本語の名前.ma" in names
+        except Exception as e:
+            ok, names = False, str(e)
+        check(ok, "%s: 名前に中国語・全角コロンがある書庫も一覧（%r）" % (ext, names))
+        d = os.path.join(wide, "出力" + ext.replace(".", "_"))
+        try:
+            made = ab.extract_members(w, ["サブ フォルダ/"], d)
+        except Exception as e:
+            made = [str(e)]
+        check(len(made) == 1 and str(made[0]).endswith("a b.txt"), "%s: そこから展開もできる（%r）" % (ext, made))
     # 右クリックの «ここに解凍»
     from ui import archive_column as acol
     a = made_archives[0]

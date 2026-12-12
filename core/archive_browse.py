@@ -74,10 +74,41 @@ def bsdtar_path() -> str:
     return p
 
 
+def _ansi_ok(s) -> bool:
+    """tar.exe へ引数で渡せる文字だけか（Windows の ANSI コードページ）。
+    tar.exe は引数を ANSI で受けるので、中国語の漢字や全角の «：» などが入った
+    パスは «?» に化けて開けない（ユーザー報告 2026-12-13 の .rar）。"""
+    if os.name != "nt" or not s:
+        return True
+    try:
+        s.encode("mbcs", "strict")
+        return True
+    except (UnicodeEncodeError, LookupError):
+        return False
+
+
 def _run_tar(args, timeout=600):
+    """書庫や展開先のパスが ANSI で表せない時は、書庫は標準入力から読ませ、
+    展開先は作業フォルダにして渡す（どちらも Unicode のまま届く）。"""
+    args = list(args)
+    stdin, cwd = None, None
+    if len(args) >= 2 and args[0] in ("-tvf", "-tf", "-xf") and not _ansi_ok(args[1]):
+        stdin = open(args[1], "rb")
+        args[1] = "-"
+    if "-C" in args:
+        i = args.index("-C")
+        if i + 1 < len(args) and not _ansi_ok(args[i + 1]):
+            cwd = args[i + 1]
+            del args[i:i + 2]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)       # 配布版で黒い窓を出さない
-    return subprocess.run([bsdtar_path()] + list(args), capture_output=True,
-                          timeout=timeout, creationflags=flags)
+    try:
+        return subprocess.run([bsdtar_path()] + args, capture_output=stdin is None, stdin=stdin,
+                              stdout=subprocess.PIPE if stdin is not None else None,
+                              stderr=subprocess.PIPE if stdin is not None else None,
+                              cwd=cwd, timeout=timeout, creationflags=flags)
+    finally:
+        if stdin is not None:
+            stdin.close()
 
 
 def _tar_text(b) -> str:

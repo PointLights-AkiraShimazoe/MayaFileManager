@@ -125,6 +125,11 @@ def s1():
     QTest.mouseClick(cv.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center()); settle(600)
     ac = b._archive_col
     check(ac.isVisible(), "書庫カラムが開く")
+    ac._view.setFocus(); settle()
+    key(Qt.Key_Space)
+    check(ql().isVisible() and ql().current_path().endswith("f_pack.zip") and "readme.txt" in ql()._text_view.toPlainText(),
+          "書庫を選んだ直後（書庫カラムにフォーカス）でも Space で中身の一覧")
+    key(Qt.Key_Escape)
     m = ac._view.model()
     inner = None
     for i in range(m.rowCount()):
