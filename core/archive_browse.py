@@ -167,10 +167,36 @@ def _bsdtar_names(path):
     return out
 
 
+_SHELL = set()              # tar.exe で名前を読めず、エクスプローラーの機能で読んだ書庫
+
+
+def _shell_list(path):
+    from core import win_shell_archive as _ws
+    rows = _ws.list_archive(path, limit=MAX_ENTRIES)
+    _SHELL.add(os.path.abspath(path))
+    return [Entry(name=n, is_dir=d, size=sz) for n, d, sz in rows]
+
+
 def _bsdtar_list(path):
     r = _run_tar(["-tvf", path], timeout=180)
     text = _tar_text(r.stdout)
     lines = [l for l in text.splitlines() if l.strip()]
+    # r163: 中の名前が ANSI で表せないと tar.exe はその項目を飛ばす（«unreadable filename»）。
+    # その時はエクスプローラーの機能（名前を Unicode のまま扱える）で読む
+    if "unreadable filename" in _tar_text(r.stderr).lower():
+        try:
+            got = _shell_list(path)
+            if got:
+                return got
+            _SHELL.discard(os.path.abspath(path))
+            if r.returncode != 0 and not lines:
+                raise ValueError(_tar_error(r))
+        except ValueError:
+            raise
+        except Exception as e:
+            if r.returncode != 0 and not lines:
+                raise ValueError("%s（%s）" % (_tar_error(r), e))
+    _SHELL.discard(os.path.abspath(path))
     if r.returncode != 0 and not lines:
         raise ValueError(_tar_error(r))
     # tar.exe は «一部だけ読めない» 時も rc=1 を返す。読めた分は出す（r163）
@@ -227,6 +253,24 @@ def _bsdtar_list(path):
 
 def _bsdtar_extract(path, wanted, dest):
     """wanted（書庫内パス。空なら全部）を dest へ。作ったファイルの実パスを返す。"""
+    if os.path.abspath(path) in _SHELL:
+        from core import win_shell_archive as _ws
+        for w in (wanted or []):
+            _safe_join(dest, w)
+        try:
+            _ws.extract(path, [w.rstrip("/") for w in (wanted or [])], dest)
+        except Exception as e:
+            raise ValueError("展開できません: %s" % e)
+        made = []
+        for w in (wanted or [""]):
+            w = w.rstrip("/")
+            p = _safe_join(dest, w) if w else os.path.normpath(dest)
+            if os.path.isdir(p):
+                for cur, _d, files in os.walk(p):
+                    made.extend(os.path.join(cur, f) for f in files)
+            elif os.path.isfile(p):
+                made.append(p)
+        return made
     if os.path.abspath(path) in _FROM_CACHE:
         src_root = _bsdtar_extract_all(path)
         made = []

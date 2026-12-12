@@ -125,8 +125,8 @@ try:
     check("scenes/shot.ma" in nm and "readme.txt" in nm, "-tv の形が違う時は名前だけで一覧（%r）" % nm)
     ab._run_tar = lambda args, timeout=600: R(1, err="tar.exe: Passphrase required for this entry")
     try:
-        ab.list_entries(a7)
-        check(False, "パスワード付きを知らせる")
+        got = ab.list_entries(a7)
+        check(False, "パスワード付きを知らせる（例外なし: %r）" % (got,))
     except ValueError as e:
         check("パスワード" in str(e), "パスワード付きを知らせる（%s）" % e)
     ab._bsdtar_cache[:] = [""]
@@ -185,6 +185,29 @@ if os.name == "nt" and ab.bsdtar_path():
         except Exception as e:
             made = [str(e)]
         check(len(made) == 1 and str(made[0]).endswith("a b.txt"), "%s: そこから展開もできる（%r）" % (ext, made))
+    # r163: 中の名前に ANSI で表せない字（«桦» など）がある rar／7z → エクスプローラーの機能で
+    src2 = os.path.join(tmp, "src2"); os.makedirs(os.path.join(src2, "秋桦 原皮"))
+    open(os.path.join(src2, "秋桦 原皮", "秋桦.pmx"), "w").write("z" * 300)
+    open(os.path.join(src2, "readme.txt"), "w").write("r")
+    for rarexe in (r"C:\Program Files\WinRAR\Rar.exe", r"C:\Program Files (x86)\WinRAR\Rar.exe"):
+        if os.path.isfile(rarexe):
+            a = os.path.join(wide, "_秋桦原皮_by_线：追放.rar")
+            subprocess.run([rarexe, "a", "-r", "-ep1", "-idq", a, src2 + "\\*"], capture_output=True, creationflags=flags)
+            try:
+                nm = sorted(e.name.rstrip("/") for e in ab.list_entries(a))
+            except Exception as e:
+                nm = [repr(e)]
+            check("秋桦 原皮/秋桦.pmx" in nm and "readme.txt" in nm, "中の名前が ANSI で表せない rar も一覧（%r）" % nm)
+            d = os.path.join(wide, "出力_秋桦")
+            try:
+                made = ab.extract_members(a, ["秋桦 原皮/秋桦.pmx"], d)
+            except Exception as e:
+                made = [repr(e)]
+            check(len(made) == 1 and os.path.isfile(str(made[0])) and os.path.getsize(made[0]) == 300,
+                  "そのファイルを展開できる（%r）" % made)
+            tmpf = ab.extract_to_temp(a, ["秋桦 原皮/秋桦.pmx"])
+            check(len(tmpf) == 1 and os.path.isfile(tmpf[0]), "開く用にテンポラリへ（%r）" % tmpf)
+            break
     # 右クリックの «ここに解凍»
     from ui import archive_column as acol
     a = made_archives[0]

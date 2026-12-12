@@ -72,6 +72,7 @@
     "core/updater.py",
     "core/version.py",
     "core/win_geometry.py",
+    "core/win_shell_archive.py",
     "core/win_topmost.py",
     "generate_icon.py",
     "main.py",
