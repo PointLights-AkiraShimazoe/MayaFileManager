@@ -137,6 +137,8 @@ jobs:
           #    → Start-Process -Wait -PassThru を使う
           $report = Join-Path $PWD "selfcheck.txt"
           if (Test-Path $report) { Remove-Item $report -Force }
+          # 配布版で Update の確認（GitHub へのアクセス）ができるところまで確かめる（r163）
+          $env:MFM_SELFCHECK_NET = "1"
           $p = Start-Process -FilePath "dist\MayaFileManager.exe" `
                  -ArgumentList "--selfcheck","--selfcheck-out","$report" `
                  -Wait -PassThru

@@ -115,7 +115,12 @@ a = Analysis(
         # 最悪の形で表に出た。
         # 追加する前に必ず tests/offscreen/test_spec_excludes.py を通すこと
         # （ソース中の import と突き合わせて弾く）。
-        'email', 'html', 'http', 'xmlrpc',
+        # 2026-12-15 実機障害: 'email' / 'http' を除外していたため、Update の確認
+        # （core/updater.py の urllib.request → http.client → email）が EXE 版でだけ
+        # «No module named 'email'» で失敗し、Update ボタンが一度も出なかった。
+        # アプリが直接 import しなくても、使う標準ライブラリが中で読むものも除外できない
+        # （test_spec_excludes.py が «除外を再現した上で import する» 形で確かめる）。
+        'html', 'xmlrpc',
         'pydoc', 'doctest', 'difflib',
         'multiprocessing',  # QThreadPool で代替
     ],

@@ -465,6 +465,15 @@ _REQUIRED_MODULES = [
     "core.integrations.p4_provider",
     "core.integrations.cloud_provider",
     "xml.etree.ElementTree",
+    # 更新の確認と書庫（r163。2026-12-15 実機障害: urllib.request が email を読めず
+    # Update ボタンが出なかった）
+    "urllib.request",
+    "http.client",
+    "email.utils",
+    "ssl",
+    "core.updater",
+    "core.archive_browse",
+    "core.win_shell_archive",
     # DCC 連携
     "core.maya_bridge",
     "core.blender_bridge",
@@ -576,6 +585,22 @@ def selfcheck(out_path: str = "") -> int:
         # コードが作れず Maya 側の確認が全部消えていた（import だけの検査では通っていた）。
         for name, err, tb in _selfcheck_dcc_codes():
             missing.append((name, err, tb))
+
+        # r163（2026-12-15 実機障害）: 配布版で Update の確認が «No module named 'email'» で
+        # 失敗し、ボタンが一度も出なかった。CI（MFM_SELFCHECK_NET=1）では実際に
+        # GitHub から最新リリースを取れるところまで、この実行形態で確かめる。
+        if os.environ.get("MFM_SELFCHECK_NET"):
+            try:
+                from core import updater as _up
+                import urllib.request as _ur
+                with _up._get(_up.API_LATEST, 20) as _r:
+                    _data = _r.read()
+                if not _data:
+                    missing.append(("updater.fetch", "空の応答", ""))
+                else:
+                    say("[selfcheck] updater: GitHub の最新リリースを取得できた（%d バイト）" % len(_data))
+            except Exception as e:
+                missing.append(("updater.fetch", repr(e), traceback.format_exc()))
 
         if missing:
             say("[selfcheck] NG — 欠けている機能があります（%d 件）"

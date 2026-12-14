@@ -85,6 +85,51 @@ assert not bad, (
     + "\n".join("  %s:%s  import %s" % (f, l, n) for f, n, l in bad))
 print("excludes とソースの import に食い違いなし: OK")
 
+# ── 1b) 除外を再現した上で、アプリが使う標準ライブラリが «中で読むもの» まで揃うか ──
+# 2026-12-15 実機障害: 'email' を除外していたため、urllib.request（アプリは email を
+# 直接 import しない）が EXE 版でだけ失敗し、Update の確認が動いていなかった。
+# ソースの import 文を見るだけでは分からないので、除外したモジュールを読めなくした
+# 別の Python で、ソースが import する標準ライブラリを実際に読み込んでみる。
+import subprocess, sys as _sys
+_std = set(getattr(_sys, "stdlib_module_names", ()))
+used = set()
+for path in targets:
+    if not os.path.exists(path):
+        continue
+    try:
+        tree = ast.parse(io.open(path, encoding="utf-8").read())
+    except SyntaxError:
+        continue
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            used.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            used.add(node.module)
+used = sorted(n for n in used if n.split(".")[0] in _std and n.split(".")[0] not in ("msvcrt", "winreg", "_winapi", "winsound", "nt", "_overlapped", "pwd", "grp", "fcntl", "termios", "posix", "resource"))
+blocker = (
+    "import sys, importlib.abc\n"
+    "EX = %r\n"
+    "class B(importlib.abc.MetaPathFinder):\n"
+    "    def find_spec(self, name, path=None, target=None):\n"
+    "        if name in EX or name.split('.')[0] in EX:\n"
+    "            raise ModuleNotFoundError('excluded: ' + name)\n"
+    "        return None\n"
+    "sys.meta_path.insert(0, B())\n"
+    "bad = []\n"
+    "for n in %r:\n"
+    "    try:\n"
+    "        __import__(n)\n"
+    "    except ModuleNotFoundError as e:\n"
+    "        if 'excluded' in str(e): bad.append((n, str(e)))\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "print(repr(bad))\n") % (sorted(excluded - ALLOWED_IN_MAYA_ONLY), used)
+r = subprocess.run([_sys.executable, "-I", "-c", blocker], capture_output=True, text=True, timeout=120)
+got = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "[]"
+assert got == "[]", ("spec の excludes のせいで、アプリが使う標準ライブラリが EXE 版で読めなくなる:\n  %s\n%s"
+                     % (got, r.stderr[-800:]))
+print("除外を再現しても、使う標準ライブラリ（%d 個）が中まで読める: OK" % len(used))
+
 # ── 2) 連携プロバイダが実際に import できること ───────────────────────
 import importlib
 for mod in ("core.integrations",
