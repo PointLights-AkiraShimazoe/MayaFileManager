@@ -54,7 +54,7 @@ class ReferenceEntry:
             self.ref_node,
             self.namespace,
             Path(self.path).name,
-            "✓ ロード済" if self.loaded else "✗ アンロード",
+            tr("✓ ロード済", "✓ Loaded") if self.loaded else tr("✗ アンロード", "✗ Unloaded"),
             str(Path(self.path).parent),
         ]
 
@@ -66,9 +66,12 @@ class ReferenceEntry:
 class ReferenceTable(QTableWidget):
 
     HEADERS = ["リファレンスノード", "Namespace", "ファイル名", "状態", "ディレクトリ"]
+    HEADERS_EN = ["Reference node", "Namespace", "File name", "Status", "Directory"]
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        from core.i18n import current_lang as _cl
+        self.HEADERS = self.HEADERS_EN if _cl() == "en" else self.HEADERS
         self.setColumnCount(len(self.HEADERS))
         self.setHorizontalHeaderLabels(self.HEADERS)
         self.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -110,7 +113,7 @@ class ReferenceEditor(QDialog):
         self._ma_file_path = ma_file_path
         self._entries: List[ReferenceEntry] = []
 
-        title = "リファレンス エディタ"
+        title = tr("リファレンス エディタ", "Reference Editor")
         if not self._inside_maya and ma_file_path:
             title += f"  —  {Path(ma_file_path).name}"
         self.setWindowTitle(title)
@@ -157,7 +160,7 @@ class ReferenceEditor(QDialog):
         root.addWidget(self._table)
 
         # ── Edit area ─────────────────────────────────────────────────
-        edit_group = QGroupBox("選択したリファレンスを編集")
+        edit_group = QGroupBox(tr("選択したリファレンスを編集", "Edit the selected reference"))
         edit_layout = QGridLayout(edit_group)
         edit_layout.setSpacing(8)
 
@@ -204,7 +207,7 @@ class ReferenceEditor(QDialog):
 
         # ── Raw path viewer (MA parse mode) ──────────────────────────
         if not self._inside_maya:
-            raw_group = QGroupBox("参照パス一覧（テキスト）")
+            raw_group = QGroupBox(tr("参照パス一覧（テキスト）", "Reference paths (text)"))
             raw_layout = QVBoxLayout(raw_group)
             self._raw_text = QTextEdit()
             self._raw_text.setReadOnly(True)
@@ -218,8 +221,8 @@ class ReferenceEditor(QDialog):
         # ── Footer ────────────────────────────────────────────────────
         footer = QHBoxLayout()
         if not self._inside_maya:
-            footer.addWidget(QLabel(tr("⚠ Maya外ではファイルパス変更のみ可能（.ma ファイルのテキスト編集）",
-                                   "⚠ Outside Maya only the file path can be changed (text edit of the .ma)")))
+            footer.addWidget(QLabel(tr("⚠ Maya の外では一覧の確認と削除だけできます（.ma のテキストを直接編集）",
+                                   "⚠ Outside Maya you can only view and remove references (edits the .ma text)")))
         footer.addStretch()
         close_btn = QPushButton(tr("閉じる", "Close"))
         close_btn.clicked.connect(self.close)
@@ -281,21 +284,39 @@ class ReferenceEditor(QDialog):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
-
-            # Match multi-line file -r ... "path"; blocks
-            block_re = re.compile(
-                r'file\s+-r[^;]*?(?:-ns\s+"([^"]*)")?[^;]*?(?:-rfn\s+"([^"]*)")?[^;]*?"([^"]+)"\s*;',
-                re.DOTALL | re.MULTILINE
-            )
-            for m in block_re.finditer(content):
-                ns      = m.group(1) or ""
-                rfn     = m.group(2) or ""
-                fp      = m.group(3)
+            # 2026-12-15: Maya が保存する .ma には、同じリファレンスが «file -rdi 1 …»
+            # （参照の宣言）と «file -r …»（実際の読み込み）の 2 回出てくる。
+            # 以前の正規表現は両方を拾って 2 重に並べ、-ns / -rfn も取れず（任意の
+            # グループが最短一致で空になる）、-dr 1（アンロード）も見ていなかった。
+            # 命令を 1 つずつ字句に分けて、フラグを素直に読む。
+            stmts = re.findall(r'^\s*file\s((?:[^;"]|"[^"]*")*);', content, re.MULTILINE)
+            top, decl = [], []
+            for body in stmts:
+                toks = re.findall(r'"[^"]*"|\S+', body)
+                flags = [t for t in toks if not t.startswith('"')]
+                if "-r" in flags:
+                    top.append(toks)
+                elif "-rdi" in flags:
+                    i = toks.index("-rdi")
+                    if i + 1 < len(toks) and toks[i + 1] == "1":
+                        decl.append(toks)
+            for toks in (top or decl):
+                def val(flag, toks=toks):
+                    if flag in toks:
+                        i = toks.index(flag)
+                        if i + 1 < len(toks):
+                            return toks[i + 1].strip('"')
+                    return ""
+                quoted = [t for t in toks if t.startswith('"')]
+                if not quoted:
+                    continue
+                fp = quoted[-1].strip('"')
+                rfn = val("-rfn")
                 entries.append(ReferenceEntry(
                     ref_node  = rfn or Path(fp).stem + "RN",
                     path      = fp,
-                    namespace = ns,
-                    loaded    = True,   # MA file always shows as loaded
+                    namespace = val("-ns"),
+                    loaded    = val("-dr") != "1",
                 ))
         except Exception as e:
             print(f"[ReferenceEditor] parse error: {e}")
@@ -335,7 +356,7 @@ class ReferenceEditor(QDialog):
 
     def _browse_ref_path(self):
         d = pick_open_file(
-            self, "リファレンスファイルを選択", self._path_edit.text() or "",
+            self, tr("リファレンスファイルを選択", "Choose a reference file"), self._path_edit.text() or "",
             "Maya / FBX (*.ma *.mb *.fbx);;All (*.*)"
         )
         if d[0]:
@@ -396,8 +417,8 @@ class ReferenceEditor(QDialog):
         entry = self._entries[row]
 
         ret = QMessageBox.question(
-            self, "削除確認",
-            f"「{entry.ref_node}」を削除しますか？\n{entry.path}",
+            self, tr("削除確認", "Confirm removal"),
+            tr("「%s」を削除しますか？\n%s", "Remove \"%s\"?\n%s") % (entry.ref_node, entry.path),
             QMessageBox.Yes | QMessageBox.No
         )
         if ret != QMessageBox.Yes:
@@ -436,7 +457,7 @@ class ReferenceEditor(QDialog):
         new_content = pattern.sub("", content)
 
         if new_content == content:
-            raise ValueError(f"パターンが見つかりませんでした: {entry.path}")
+            raise ValueError(tr("パターンが見つかりませんでした: %s", "Pattern not found: %s") % entry.path)
 
         # Backup
         backup = self._ma_file_path + ".mfm_bak"
@@ -448,7 +469,7 @@ class ReferenceEditor(QDialog):
 
     def _open_ma_file(self):
         path, _ = pick_open_file(
-            self, ".ma ファイルを開く", "",
+            self, tr(".ma ファイルを開く", "Open a .ma file"), "",
             "Maya ASCII (*.ma);;All (*.*)"
         )
         if path:

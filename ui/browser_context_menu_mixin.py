@@ -181,7 +181,7 @@ class ContextMenuMixin:
         menu.addSeparator()
         # r116: カラムの空白を右クリック → そのカラムの表示名をまとめて編集。
         # カラム全体が対象なので、項目メニューよりこちらの方が自然な入口。
-        dn_act = menu.addAction(glyph_icon("🏷"), tr("表示名の変更...", "ChangeDisplayEdit..."))
+        dn_act = menu.addAction(glyph_icon("🏷"), tr("表示名の変更...", "Change display name..."))
         dn_act.triggered.connect(
             lambda _c=False, d=folder: self._open_display_names(d))
         try:
@@ -523,7 +523,7 @@ class ContextMenuMixin:
 
         # r115: 表示名（実体名はそのままで、カラムへ出す名前だけ変える）
         dn_dir = self._display_name_target(paths)
-        dn_act = menu.addAction(glyph_icon("🏷"), tr("表示名の変更...", "ChangeDisplayEdit..."))
+        dn_act = menu.addAction(glyph_icon("🏷"), tr("表示名の変更...", "Change display name..."))
         dn_act.triggered.connect(
             lambda _c=False, d=dn_dir: self._open_display_names(d))
         dn_act.setEnabled(bool(dn_dir))

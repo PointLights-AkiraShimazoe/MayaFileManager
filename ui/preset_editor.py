@@ -115,7 +115,7 @@ class ReferenceEntryWidget(QFrame):
 
     def _browse(self):
         path, _ = pick_open_file(
-            self, "リファレンスファイルを選択", "",
+            self, tr("リファレンスファイルを選択", "Choose a reference file"), "",
             "Maya / FBX (*.ma *.mb *.fbx);;All (*.*)"
         )
         if path:
@@ -851,7 +851,7 @@ def _execute_preset_in_maya(preset: Dict):
         path = ref.get("path", "")
         ns   = ref.get("namespace", "")
         if not path or not os.path.isfile(path):
-            raise ValueError(f"ファイルが存在しません: {path}")
+            raise ValueError(tr("ファイルが存在しません: %s", "File not found: %s") % path)
         cmds.file(path, reference=True, namespace=ns or "ref",
                   ignoreVersion=True, mergeNamespacesOnClash=False)
 
