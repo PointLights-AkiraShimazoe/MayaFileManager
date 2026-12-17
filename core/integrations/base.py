@@ -97,6 +97,21 @@ def program_files_candidates(*rel_paths):
     return out
 
 
+def _child_env():
+    """子プロセスへ渡す環境変数（2026-12-16）。
+
+    配布版（PyInstaller の 1 ファイル exe）が自分用に足した展開先（%TEMP%\\_MEIxxxx）を
+    指す PATH・QT_PLUGIN_PATH などを渡さない。渡すと P4V などの Qt のアプリが
+    展開先の Qt を読み込んで掴み続け、Manager を閉じる時に «Failed to remove
+    temporary directory: …\\_MEIxxxx» が出る（Maya・Blender の起動は r154 で対策済み）。"""
+    env = dict(os.environ)
+    try:
+        from core.maya_version import strip_frozen_env
+        return strip_frozen_env(env)
+    except Exception:
+        return env
+
+
 def run(cmd, cwd=None, timeout=8.0, input_text=None):
     """外部コマンドをウィンドウ無しで実行（ワーカースレッド専用）。
     Returns (returncode, stdout, stderr)。失敗は (-1, "", msg)。"""
@@ -104,7 +119,7 @@ def run(cmd, cwd=None, timeout=8.0, input_text=None):
         kw = {}
         if os.name == "nt":
             kw["creationflags"] = _NOWIN["CREATE_NO_WINDOW"]
-        env = dict(os.environ)
+        env = _child_env()
         env.setdefault("LC_ALL", "C")
         # r157: 作業フォルダにファイルや存在しない場所が来ても実行はする
         if cwd and not os.path.isdir(cwd):
@@ -127,7 +142,7 @@ def spawn(cmd, cwd=None):
         if os.name == "nt":
             kw["creationflags"] = subprocess.DETACHED_PROCESS | \
                 subprocess.CREATE_NEW_PROCESS_GROUP
-        subprocess.Popen(cmd, cwd=cwd or None, close_fds=True, **kw)
+        subprocess.Popen(cmd, cwd=cwd or None, close_fds=True, env=_child_env(), **kw)
         return True
     except Exception:
         return False

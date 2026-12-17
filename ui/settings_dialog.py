@@ -10,6 +10,7 @@ Settings Dialog
 3. 履歴・ブックマーク – 保持件数、共通/バージョン別切替
 4. Maya           – 起動引数、デフォルトバージョン
 5. 自動命名       – ディレクトリ別ルール一覧と編集
+6. 右クリック     – «ユーザー» メニュー（拡張子・名前・実行先・Python。2026-12-16）
 """
 
 from typing import Dict, List
@@ -563,7 +564,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._sm = settings_manager
         self.setWindowTitle(tr("設定", "Settings"))
-        self.setMinimumSize(640, 520)
+        self.setMinimumSize(480, 360)
         from ui.dialog_util import apply_window_buttons as _awb
         _awb(self)   # r146: ✕ を必ず押せる状態にする
         self._build_ui()
@@ -586,6 +587,9 @@ class SettingsDialog(QDialog):
         self._tabs.addTab(self._tab_history(),     tr("履歴 / ブックマーク", "History / Bookmarks"))
         self._tabs.addTab(self._tab_maya(),        "Maya")
         self._tabs.addTab(self._tab_auto_naming(), tr("自動命名", "Auto Naming"))
+        from ui.user_menu_tab import UserMenuTab
+        self._user_menu_tab = UserMenuTab()
+        self._tabs.addTab(self._user_menu_tab, tr("右クリック", "Right-click"))
 
         # ── Bottom buttons ────────────────────────────────────────────
         btn_row = QHBoxLayout()
@@ -868,6 +872,8 @@ class SettingsDialog(QDialog):
 
     def _load_values(self):
         sm = self._sm
+        from core import user_menus as _um
+        self._user_menu_tab.set_items(_um.load(sm))
 
         # 一般
         theme_map = {"system": 0, "light": 1, "dark": 2}
@@ -954,6 +960,10 @@ class SettingsDialog(QDialog):
         sm.set("maya_launch_args", args_text.split() if args_text else [], save=False)
 
         # 自動命名（r139: 全体のキルスイッチだけ。ルールは触らない）
+
+        # 右クリック › ユーザー（2026-12-16）
+        from core import user_menus as _um
+        _um.save(sm, self._user_menu_tab.get_items(), write=False)
 
         sm.save()
         self.settings_changed.emit()

@@ -47,6 +47,7 @@ SHARE_KEYS = frozenset({
     "auto_naming_enabled", "restore_last_path", "quick_nav_link_areas",
     "flat_recursive", "flat_view_mode", "area_view_mode", "dcc_target",
     "save_options", "integrations_enabled",
+    "user_context_menus",          # 右クリック › ユーザー（2026-12-16）
 })
 
 

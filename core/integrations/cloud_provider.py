@@ -19,7 +19,7 @@ from core.diag import swallow as _swallow  # r112
 import json
 import os
 
-from .base import (Provider, ST_ONLINE_ONLY, ST_LOCAL, ST_PINNED, norm, run,
+from .base import (_child_env, Provider, ST_ONLINE_ONLY, ST_LOCAL, ST_PINNED, norm, run,
                    is_under)
 # 属性定数の単一の真実は core/cloud_state.py（r83。サムネ抑止と共用）
 from core.cloud_state import (ATTR_DEHYDRATED as _ATTR_DEHYDRATED,
@@ -430,7 +430,7 @@ class CloudProvider(Provider):
                 def _reveal(p=target):
                     try:
                         import subprocess
-                        subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+                        subprocess.Popen(["explorer", "/select,", os.path.normpath(p)], env=_child_env())
                     except Exception as _e:
                         _swallow(_e, "core/integrations/cloud_provider.py _reveal")
                 acts.append((tr("エクスプローラーで表示（オフライン設定はそこの右クリック）",

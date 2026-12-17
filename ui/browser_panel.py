@@ -2844,6 +2844,10 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         """右クリックの「Maya へ…」「Blender へ…」用 cb(app, action, paths)（r65）。"""
         self._dcc_callback = cb
 
+    def set_extra_menu_provider(self, fn):
+        """右クリックの追加項目 fn(paths) -> {"tools": [(名前, cb, ヒント)], "user": [...]}（2026-12-16）。"""
+        self._extra_menu_provider = fn
+
     def _handle_maya_drop(self, paths, app: str = "maya"):
         """Maya/Blender のウィンドウへD&Dされた → 設定されたD&D動作を実行する。
         r90: Maya へ落とした .py / .mel は «Maya と同じくスクリプトとして実行»

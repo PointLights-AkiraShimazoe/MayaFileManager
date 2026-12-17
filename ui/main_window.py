@@ -234,6 +234,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             lambda app, action, paths: self._on_maya_drop(action, paths, app))
         # r70: 保存／書き出しの「選択中 DCC」をブラウザへ教える
         area.browser.set_dcc_target_provider(lambda: self._dcc)
+        area.browser.set_extra_menu_provider(self._context_menu_extras)   # 2026-12-16
         area.bookmark_panel.set_dcc_target_provider(lambda: self._dcc)   # r125
         area.bookmark_panel.open_requested.connect(self._dcc_open)
         area.bookmark_panel.import_requested.connect(self._dcc_import)
@@ -661,6 +662,10 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             bool(self._sm.get(self.RAISE_ON_SEND_KEY, True)))
         self._raise_act.toggled.connect(
             lambda v: self._sm.set(self.RAISE_ON_SEND_KEY, bool(v)))
+        # 2026-12-16（ユーザー指示）: «設定...» はツールから編集の一番下へ
+        edit_menu.addSeparator()
+        edit_menu.addAction(tr("設定...", "Settings...")).triggered.connect(
+            self._open_settings)
 
         # ── ブックマーク ──────────────────────────────────────────────
         bm_menu = mb.addMenu(tr("ブックマーク", "Bookmarks"))
@@ -675,8 +680,19 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         tools_menu.addAction(tr("バッチリネーム...", "Batch Rename...")).triggered.connect(
             self._open_batch_rename
         )
+        tools_menu.addSeparator()
+        tools_menu.addAction(tr("リファレンスプリセットエディタ...",
+                                "Reference Preset Editor...")).triggered.connect(
+            self._open_preset_editor
+        )
+        tools_menu.addAction(tr("リファレンスエディタ...",
+                                "Reference Editor...")).triggered.connect(
+            self._open_reference_editor
+        )
+
+        # 2026-12-16（ユーザー指示）: バッチリネームの直下にリファレンス、インストールは一番下
+        tools_menu.addSeparator()
         if not self._inside_maya:
-            tools_menu.addSeparator()
             tools_menu.addAction(
                 tr("Maya連携を全Mayaにインストール...",
                    "Install Maya bridge for all Mayas...")
@@ -694,18 +710,6 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         tools_menu.addAction(
             tr("Blender の場所を指定...", "Locate Blender...")
         ).triggered.connect(lambda _c=False: self._locate_blender())
-        tools_menu.addSeparator()
-        tools_menu.addAction(tr("リファレンスプリセットエディタ...",
-                                "Reference Preset Editor...")).triggered.connect(
-            self._open_preset_editor
-        )
-        tools_menu.addAction(tr("リファレンスエディタ...",
-                                "Reference Editor...")).triggered.connect(
-            self._open_reference_editor
-        )
-        tools_menu.addSeparator()
-        tools_menu.addAction(tr("設定...", "Settings...")).triggered.connect(
-            self._open_settings)
 
         # ── 表示 ──────────────────────────────────────────────────────
         view_menu = mb.addMenu(tr("表示", "View"))

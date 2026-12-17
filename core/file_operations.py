@@ -849,9 +849,9 @@ def reveal_in_explorer(path: str):
                     target += "\\"
                 if select:
                     # 1 引数として渡す（リストにすると空白が入って壊れる）
-                    subprocess.Popen('explorer /select,"%s"' % target)
+                    subprocess.Popen('explorer /select,"%s"' % target, env=_child_env_fo())
                 else:
-                    subprocess.Popen('explorer "%s"' % target)
+                    subprocess.Popen('explorer "%s"' % target, env=_child_env_fo())
             elif system == "Darwin":
                 if select:
                     subprocess.Popen(["open", "-R", str(p)])
@@ -1127,3 +1127,14 @@ def set_read_only(path: str, on: bool) -> Tuple[bool, Optional[Exception]]:
     except OSError as e:
         return False, e
     return True, None
+
+
+def _child_env_fo():
+    """子プロセスへ渡す環境変数（配布版の展開先 _MEIxxxx を渡さない。2026-12-16）。"""
+    import os as _os
+    env = dict(_os.environ)
+    try:
+        from core.maya_version import strip_frozen_env
+        return strip_frozen_env(env)
+    except Exception:
+        return env

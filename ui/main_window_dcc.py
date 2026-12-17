@@ -567,6 +567,8 @@ class MainWindowDccMixin:
                             self._arm_save_watch(port, pid)
                             # r158: 使えるプラグインの一覧を先に取っておく（開く時に待たせない）
                             self._prefetch_avail(port, pid)
+                            # 2026-12-16: その Maya に入っているツールの機能も先に調べる
+                            self._prefetch_tools(port, pid)
                     except Exception:
                         pid = None
                     if label is None and port in self._known_conns["maya"]:
@@ -1889,6 +1891,67 @@ class MainWindowDccMixin:
                 cache[key] = got
         except Exception as _e:
             _swallow(_e, "ui/main_window_dcc.py _prefetch_avail")
+
+    # ── Maya のツールで増える右クリック・ユーザーの右クリック（2026-12-16）──────────
+    def _tools_key(self, port):
+        return (int(port), (getattr(self, "_conn_pids", {}) or {}).get(port))
+
+    def _prefetch_tools(self, port, pid=None):
+        """その Maya に入っているツールの機能を 1 回だけ調べて覚える（core/dcc_tool_actions）。
+        スキャンのスレッドから呼ぶ（右クリックの時に待たせないため）。"""
+        from core import dcc_tool_actions as dta
+        try:
+            cache = self.__dict__.setdefault("_tool_avail", {})
+            key = (int(port), pid)
+            if key in cache:
+                return
+            ok, rep = MayaBridge(port).send_python(dta.probe_code(), timeout=3.0, tag="tool-probe")
+            got = dta.parse_probe(rep) if ok else None
+            if got is not None:
+                cache[key] = got
+                from ui.browser_panel import _mfm_log
+                _mfm_log("tool-probe port=%s pid=%s %s" % (port, pid, got))
+        except Exception as _e:
+            _swallow(_e, "ui/main_window_dcc.py _prefetch_tools")
+
+    def _context_menu_extras(self, paths):
+        """右クリックの追加項目（ブラウザの右クリックから呼ばれる。待たない）。"""
+        from core import dcc_tool_actions as dta, user_menus as um
+        out = {"tools": [], "user": []}
+        bridge = self._connected_maya_bridge() if hasattr(self, "_connected_maya_bridge") else None
+        port = getattr(bridge, "port", None) if bridge is not None else None
+        if port:
+            key = self._tools_key(port)
+            avail = (self.__dict__.get("_tool_avail") or {}).get(key)
+            if avail is None:
+                import threading
+                threading.Thread(target=self._prefetch_tools, args=key, daemon=True,
+                                 name="mfm-tool-probe").start()
+            for a in dta.matching(paths, avail or {}):
+                label = "%s: %s" % (a["tool"], tr(*a["label"]))
+                out["tools"].append((label, (lambda a=a, ps=list(paths), lb=label: self._run_tool_action(a, ps, lb)),
+                                     tr("接続中の Maya で実行", "Runs in the connected Maya")))
+        for it in um.matching(um.load(self._sm), paths):
+            tip = "Maya" if it["target"] == "maya" else "Manager"
+            out["user"].append((it["name"], (lambda it=it, ps=list(paths): self._run_user_menu(it, ps)), tip))
+        return out
+
+    def _run_tool_action(self, action, paths, label):
+        from core import dcc_tool_actions as dta
+        if self._maya_send_or_prompt(dta.run_code(action, paths), label, log=(label, paths[0])):
+            QTimer.singleShot(400, self._focus_connected_maya)
+
+    def _run_user_menu(self, item, paths):
+        from core import user_menus as um
+        name = item.get("name", "")
+        if item.get("target") == "manager":
+            err = um.run_local(item, paths)
+            if err:
+                QMessageBox.warning(self, name, err)
+            else:
+                self.statusBar().showMessage(tr("実行しました: %s", "Ran: %s") % name, 5000)
+            return
+        self._maya_send_or_prompt(um.maya_code(item, paths), name, log=(name, paths[0]))
 
     def _stale_gate(self, path, kind, go):
         """開く・インポート・リファレンスの前の点検。問題が無ければそのまま go()。"""

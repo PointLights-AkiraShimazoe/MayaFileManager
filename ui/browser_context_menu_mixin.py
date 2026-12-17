@@ -437,6 +437,33 @@ class ContextMenuMixin:
             added_dcc = added_dcc or bool(b_items)
         if added_dcc:
             menu.addSeparator()
+        # 2026-12-16（ユーザー指示）: 接続中の Maya に入っているツールの項目（core/dcc_tool_actions）
+        # と、設定 › 右クリック で登録した «ユーザー» の項目（core/user_menus）
+        extra_fn = getattr(self, "_extra_menu_provider", None)
+        extras = {}
+        if callable(extra_fn) and exts:
+            try:
+                extras = extra_fn(list(paths)) or {}
+            except Exception as _e:
+                _swallow(_e, "ui/browser_context_menu_mixin.py extra menu")
+                extras = {}
+        if extras.get("tools"):
+            for text, cb, tip in extras["tools"]:
+                a = menu.addAction(dcc_app_icon("maya"), text)
+                if tip:
+                    a.setToolTip(tip)
+                a.triggered.connect(lambda _c=False, f=cb: f())
+            menu.setToolTipsVisible(True)
+            menu.addSeparator()
+        if extras.get("user"):
+            um_menu = menu.addMenu(glyph_icon("★"), tr("ユーザー", "User"))
+            um_menu.setToolTipsVisible(True)
+            for text, cb, tip in extras["user"]:
+                a = um_menu.addAction(text)
+                if tip:
+                    a.setToolTip(tip)
+                a.triggered.connect(lambda _c=False, f=cb: f())
+            menu.addSeparator()
         # r70: 単一のシーン/書き出し形式ファイル → その名前で保存／書き出し
         if is_single and not is_dir and self._add_dcc_save_actions(menu, paths[0]):
             menu.addSeparator()
