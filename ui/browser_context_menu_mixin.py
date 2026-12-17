@@ -418,6 +418,13 @@ class ContextMenuMixin:
                 ref_action = "reference_ask" if is_single else "reference"
                 a.triggered.connect(lambda _c=False: dcc_cb("maya", ref_action, list(paths)))
                 m_added = True
+            # 2026-12-16（ユーザー指示）: リファレンスの下に «リファレンスエディタ...»（開く前に中身を確かめる）
+            red = getattr(self, "_ref_editor_cb", None)
+            if callable(red) and is_single and exts == {".ma"}:
+                a = menu.addAction(glyph_icon("☰"), tr("リファレンスエディタ...", "Reference Editor..."))
+                a.setData(("maya", "ref_editor"))
+                a.triggered.connect(lambda _c=False, p=paths[0]: red(p))
+                m_added = True
             added_dcc = added_dcc or m_added
         if callable(dcc_cb) and exts and show_blender:
             b_items = []

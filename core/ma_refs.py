@@ -98,3 +98,153 @@ def parse_scene_refs(reply) -> List[Dict]:
         return json.loads(s[i + len("MFMREFS:"):].strip().splitlines()[0])
     except Exception:
         return []
+
+
+# ── 変更（2026-12-16 ユーザー指示: 開く前に内容を確かめ、状態だけ変えて開く／ファイルへ一括適用）──
+# ops: リファレンス 1 件ごとの dict
+#   node, orig_path, orig_namespace, orig_loaded  … 読んだ時の値
+#   path, namespace, loaded, delete               … 変更後（delete=True で削除）
+
+def changed(op) -> bool:
+    return bool(op.get("delete")) or op.get("path") != op.get("orig_path") or \
+        op.get("namespace") != op.get("orig_namespace") or bool(op.get("loaded")) != bool(op.get("orig_loaded"))
+
+
+def _q(s):
+    return '"%s"' % s
+
+
+def apply_to_text(content: str, ops) -> str:
+    """変更を .ma の本文へ書き込んだ結果を返す（ファイルには書かない）。"""
+    ops = [o for o in ops if changed(o)]
+    if not ops:
+        return content
+    by_node = {o["node"]: o for o in ops if o.get("node")}
+    out, pos = [], 0
+    for m in _STMT.finditer(content):
+        body = m.group(1)
+        toks = _toks(body)
+        node = _val(toks, "-rfn")
+        o = by_node.get(node)
+        if o is None:
+            continue
+        flags = [t for t in toks if not t.startswith('"')]
+        is_decl = "-rdi" in flags
+        if is_decl and _val(toks, "-rdi") != "1":
+            continue                        # 入れ子の宣言は触らない
+        out.append(content[pos:m.start()])
+        pos = m.end()
+        if o.get("delete"):
+            # 行ごと消す（直後の改行も）
+            if content[pos:pos + 2] == "\r\n":
+                pos += 2
+            elif content[pos:pos + 1] == "\n":
+                pos += 1
+            continue
+        stmt = content[m.start():m.end()]
+        if o["path"] != o["orig_path"]:
+            # 最後の引用（ファイルのパス）だけを差し替える
+            i = stmt.rfind(_q(o["orig_path"]))
+            if i >= 0:
+                stmt = stmt[:i] + _q(o["path"]) + stmt[i + len(_q(o["orig_path"])):]
+        if o["namespace"] != o["orig_namespace"]:
+            stmt = stmt.replace('-ns %s' % _q(o["orig_namespace"]), '-ns %s' % _q(o["namespace"]), 1)
+        if is_decl and bool(o["loaded"]) != bool(o["orig_loaded"]):
+            if o["loaded"]:
+                stmt = re.sub(r'\s-dr 1(?=\s)', "", stmt, count=1)
+            else:
+                stmt = stmt.replace('-rfn %s' % _q(node), '-dr 1 -rfn %s' % _q(node), 1)
+        out.append(stmt)
+    out.append(content[pos:])
+    text = "".join(out)
+    for o in ops:
+        node = o.get("node")
+        if o.get("delete") and node:
+            text = _drop_reference_node(text, node)
+        elif o["namespace"] != o["orig_namespace"] and o["orig_namespace"]:
+            # リファレンスの編集・接続に書かれた «旧NS:» を «新NS:» に（ノード名の頭だけ）
+            old, new = o["orig_namespace"] + ":", o["namespace"] + ":"
+            text = re.sub(r'(?<=["|])' + re.escape(old), new, text)
+    return text
+
+
+def _drop_reference_node(text, node):
+    """削除したリファレンスのリファレンスノード（createNode reference と字下げの行・接続）を消す。"""
+    lines = text.splitlines(True)
+    out, skip = [], False
+    head = 'createNode reference -n "%s"' % node
+    for ln in lines:
+        if skip:
+            if ln.startswith(("\t", " ")):
+                continue
+            skip = False
+        if ln.startswith(head):
+            skip = True
+            continue
+        if ln.startswith("connectAttr ") and re.search(r'"%s\.' % re.escape(node), ln):
+            continue
+        out.append(ln)
+    return "".join(out)
+
+
+def apply_to_file(path: str, ops) -> str:
+    """変更をファイルへ書く。元のファイルは «<名前>.mfm_bak» に残す。戻り値はバックアップのパス。"""
+    import shutil
+    with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        content = f.read()
+    new = apply_to_text(content, ops)
+    bak = path + ".mfm_bak"
+    shutil.copy2(path, bak)
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write(new)
+    return bak
+
+
+_OPEN_SRC = r'''
+import maya.cmds as cmds
+def _mfm_refopen(path, ops, msg):
+    if cmds.file(q=True, modified=True):
+        r = cmds.confirmDialog(title='Maya File Manager', message=msg, button=['open', 'cancel'],
+                               defaultButton='cancel', cancelButton='cancel', dismissString='cancel')
+        if r != 'open':
+            return 'Cancelled'
+    try:
+        # リファレンスは読み込まずに開き、変更を当ててから «ロードする» ものだけ読み込む
+        cmds.file(path, open=True, force=True, loadReferenceDepth='none', prompt=False, ignoreVersion=True)
+    except RuntimeError as e:
+        if (cmds.file(q=True, sceneName=True) or '').replace('\\', '/').lower() != path.replace('\\', '/').lower():
+            raise
+        print('[Maya File Manager] 開く時のエラー（続行）: %s' % e)
+    done = []
+    for o in ops:
+        rn = o['node']
+        if not rn or not cmds.objExists(rn):
+            print('[Maya File Manager] リファレンスノードが見つかりません: %s' % rn)
+            continue
+        if o.get('delete'):
+            cmds.file(removeReference=True, referenceNode=rn)
+            done.append('remove ' + rn)
+            continue
+        if o['path'] != o['orig_path']:
+            cmds.file(o['path'], loadReference=rn)
+            done.append('path ' + rn)
+        if o['namespace'] != o['orig_namespace']:
+            f = cmds.referenceQuery(rn, filename=True)
+            cmds.file(f, edit=True, namespace=o['namespace'])
+            done.append('ns ' + rn)
+        loaded = cmds.referenceQuery(rn, isLoaded=True)
+        if o['loaded'] and not loaded:
+            cmds.file(loadReference=rn)
+        elif not o['loaded'] and loaded:
+            cmds.file(unloadReference=rn)
+    print('[Maya File Manager] リファレンスを変更して開きました（ファイルは未保存）: %s' % ', '.join(done))
+    return 'Opened'
+'''
+
+
+def open_code(path: str, ops, msg: str) -> str:
+    """変更を当てた状態でシーンを開く（ファイルは書き換えない）。commandPort へ送る単一式。"""
+    plain = [{k: o.get(k) for k in ("node", "orig_path", "orig_namespace", "path", "namespace", "loaded", "delete")}
+             for o in ops]
+    src = _OPEN_SRC + "_mfm_result = _mfm_refopen(%r, %r, %r)\n" % (path.replace("\\", "/"), plain, msg)
+    return "(lambda _ns: (exec(%r, _ns), _ns.get('_mfm_result'))[1])({})" % src

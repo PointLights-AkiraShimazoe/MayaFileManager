@@ -1,48 +1,146 @@
-"""リファレンスエディタの .ma 読み取り（2026-12-15）。
+# -*- coding: utf-8 -*-
+"""リファレンスエディタ（2026-12-16 作り直し）。
 
-Maya が保存する .ma には同じリファレンスが «file -rdi 1 …» と «file -r …» の
-2 回出てくる。以前は 2 重に並び、Namespace とノード名が取れず、
-アンロード（-dr 1）も «ロード済» になっていた。"""
-import os, sys, tempfile
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+* 読み取り: Maya は «file -rdi 1»（宣言）と «file -r … -dr 1»（読み込み）の 2 回書く。
+  -r 側の -dr 1 は全リファレンスに付く（ロード状態ではない）。アンロードの印は宣言側の -dr 1
+  （実機の .ma で確認）。以前は 2 重に並び、その後は全部アンロードと出ていた
+* 変更を保存・リセット・削除の印・ファイルに一括適用・変更を当てて開く（ファイルは書き換えない）"""
+import os
+import sys
+import types
+from _common import *  # noqa: F401,F403
+from _common import app, tmpdir, finish, run
+from core import ma_refs
 
 MA = '''//Maya ASCII 2026 scene
 requires maya "2026";
-file -rdi 1 -ns "hero" -rfn "heroRN" -op "v=0;" -typ "mayaBinary" "D:/Work/SF/assets/chr/Hero/Hero_rig.mb";
+file -rdi 1 -ns "hero" -rfn "heroRN" -op "VERS|2027|UVER|undef|CHNG|Mon, Aug 17
+, 2026|" -typ "mayaBinary" "D:/Work/SF/assets/chr/Hero/Hero_rig.mb";
 file -rdi 2 -ns "acc" -rfn "hero:accRN" -typ "mayaAscii" "D:/Work/SF/assets/chr/Hero/acc.ma";
 file -rdi 1 -ns "bag" -dr 1 -rfn "bagRN" -typ "mayaBinary" "D:/Work/SF/assets/prop/Bag/Bag;v2.mb";
-file -r -ns "hero" -dr 1 -rfn "heroRN" -op "v=0;" -typ "mayaBinary" "D:/Work/SF/assets/chr/Hero/Hero_rig.mb";
+file -rdi 1 -ns "cam" -rfn "camRN" -typ "mayaAscii" "D:/Work/SF/assets/cam/cam_default.ma";
+file -r -ns "hero" -dr 1 -rfn "heroRN" -op "VERS|2027|UVER|undef|CHNG|Mon, Aug 17
+, 2026|" -typ "mayaBinary" "D:/Work/SF/assets/chr/Hero/Hero_rig.mb";
 file -r -ns "bag" -dr 1 -rfn "bagRN" -typ "mayaBinary" "D:/Work/SF/assets/prop/Bag/Bag;v2.mb";
 file -r -ns "cam"
-\t\t -rfn "camRN" -typ "mayaAscii" "D:/Work/SF/assets/cam/cam_default.ma";
+\t\t -dr 1 -rfn "camRN" -typ "mayaAscii" "D:/Work/SF/assets/cam/cam_default.ma";
 createNode transform -n "root";
+createNode reference -n "heroRN";
+\tsetAttr ".ed" -type "dataReferenceEdits" "heroRN" "" 1 2 "|hero:root|hero:ctrl" "translateX" " 1";
+createNode reference -n "bagRN";
+\tsetAttr ".ed" -type "dataReferenceEdits" "bagRN" "" 0;
+createNode reference -n "camRN";
+connectAttr "hero:ctrl.tx" "|root.tx";
+connectAttr "sharedReferenceNode.sr" "bagRN.sr";
 '''
-# 上の hero は -dr 1 を r 側にも付けて «アンロード» の例にする
 
 
-def main():
-    from core.compat import QApplication
-    app = QApplication.instance() or QApplication([])
-    from ui.reference_editor import ReferenceEditor
-    d = tempfile.mkdtemp()
+def ops_of(entries):
+    return [{"node": e["node"], "orig_path": e["path"], "orig_namespace": e["namespace"],
+             "orig_loaded": e["loaded"], "path": e["path"], "namespace": e["namespace"],
+             "loaded": e["loaded"], "delete": False} for e in entries]
+
+
+def step():
+    es = ma_refs.parse_text(MA)
+    got = [(e["node"], e["namespace"], e["loaded"]) for e in es]
+    assert got == [("heroRN", "hero", True), ("bagRN", "bag", False), ("camRN", "cam", True)], got
+    assert es[1]["path"] == "D:/Work/SF/assets/prop/Bag/Bag;v2.mb"
+    print("parse: OK")
+
+    # ── ファイルへ一括適用 ──
+    ops = ops_of(es)
+    ops[0]["namespace"] = "heroA"                     # NS
+    ops[1]["delete"] = True                           # 削除
+    ops[2]["path"] = "D:/Work/SF/assets/cam/cam_v2.ma"   # パス
+    ops[2]["loaded"] = False                          # アンロード
+    t = ma_refs.apply_to_text(MA, ops)
+    es2 = ma_refs.parse_text(t)
+    got = [(e["node"], e["namespace"], e["path"].rsplit("/", 1)[-1], e["loaded"]) for e in es2]
+    assert got == [("heroRN", "heroA", "Hero_rig.mb", True), ("camRN", "cam", "cam_v2.ma", False)], got
+    assert "bagRN" not in t, "削除したリファレンスのノード・接続も消える"
+    assert '"|heroA:root|heroA:ctrl"' in t and 'connectAttr "heroA:ctrl.tx"' in t, "旧NS: の参照も直る"
+    assert 'file -rdi 2 -ns "acc" -rfn "heroA:accRN"' in t, "入れ子のリファレンスノード名も新しい NS に"
+    assert ma_refs.apply_to_text(MA, ops_of(es)) == MA, "変更が無ければそのまま"
+    print("apply to text: OK")
+
+    # ── 変更を当てて開く（ファイルは書き換えない）──
+    calls = []
+
+    class _Cmds:
+        def file(self, *a, **k):
+            calls.append((a, tuple(sorted(k.items()))))
+            if k.get("q"):
+                return False
+            return None
+
+        def objExists(self, n):
+            return True
+
+        def referenceQuery(self, rn, **k):
+            if k.get("isLoaded"):
+                return False
+            return "D:/x/" + rn
+        confirmDialog = None
+    maya = types.ModuleType("maya")
+    cm = _Cmds()
+    sys.modules["maya"] = maya
+    sys.modules["maya.cmds"] = cm
+    maya.cmds = cm
+    try:
+        r = eval(ma_refs.open_code("D:/Work/SF/sc03/sh020.ma", ops, "msg"), {})
+    finally:
+        sys.modules.pop("maya", None)
+        sys.modules.pop("maya.cmds", None)
+    assert r == "Opened", r
+    flat = [(a, dict(k)) for a, k in calls]
+    op = [c for c in flat if c[1].get("open")][0]
+    assert op[0] == ("D:/Work/SF/sc03/sh020.ma",) and op[1]["loadReferenceDepth"] == "none", op
+    assert ((), {"removeReference": True, "referenceNode": "bagRN"}) in flat
+    assert (("D:/Work/SF/assets/cam/cam_v2.ma",), {"loadReference": "camRN"}) in flat
+    assert (("D:/x/heroRN",), {"edit": True, "namespace": "heroA"}) in flat
+    assert ((), {"loadReference": "heroRN"}) in flat               # ロードのものは読み込む
+    assert ((), {"loadReference": "camRN"}) not in flat             # アンロード指定は読み込まない
+    print("open with changes: OK")
+
+    # ── 画面 ──
+    d = tmpdir()
     p = os.path.join(d, "shot.ma")
-    with open(p, "w", encoding="utf-8") as f:
+    with open(p, "w", encoding="utf-8", newline="") as f:
         f.write(MA)
-    es = ReferenceEditor._parse_ma_file(p)
-    got = [(e.ref_node, e.namespace, e.path, e.loaded) for e in es]
-    exp = [("heroRN", "hero", "D:/Work/SF/assets/chr/Hero/Hero_rig.mb", False),
-           ("bagRN", "bag", "D:/Work/SF/assets/prop/Bag/Bag;v2.mb", False),
-           ("camRN", "cam", "D:/Work/SF/assets/cam/cam_default.ma", True)]
-    assert got == exp, got
-    # «file -r» が無い古い形（宣言だけ）でも、深さ 1 の宣言から並べる
-    with open(p, "w", encoding="utf-8") as f:
-        f.write(MA.split("file -r -ns")[0])
-    es = ReferenceEditor._parse_ma_file(p)
-    assert [(e.ref_node, e.namespace, e.loaded) for e in es] == [("heroRN", "hero", True), ("bagRN", "bag", False)], \
-        [(e.ref_node, e.namespace, e.loaded) for e in es]
-    print("ALL OK")
+    sent = []
+    from ui.reference_editor import ReferenceEditor
+    import ui.reference_editor as re_mod
+    re_mod.QMessageBox.question = staticmethod(lambda *a, **k: re_mod.QMessageBox.Yes)
+    ed = ReferenceEditor(ma_file_path=p, run_open=lambda code, label, path: sent.append((label, path)))
+    ed.show()
+    assert ed._table.rowCount() == 3
+    assert not ed._apply_btn.isEnabled() and not ed._save_btn.isEnabled()
+    ed._table.selectRow(0)
+    ed._ns_edit.setText("heroB")
+    ed._sync_buttons()
+    assert ed._save_btn.isEnabled(), "NS を変えたら «変更を保存» が押せる"
+    ed._save_row()
+    assert ed._ops[0]["namespace"] == "heroB" and ed._apply_btn.isEnabled()
+    assert ed._reset_btn.isEnabled()
+    ed._reset_row()
+    assert ed._ops[0]["namespace"] == "hero" and not ed._apply_btn.isEnabled(), "リセットで戻る"
+    ed._table.selectRow(1)
+    ed._toggle_delete()
+    assert ed._ops[1]["delete"] and "1" in ed._pending_label.text()
+    ed._open(close=False)
+    assert sent and sent[-1][1] == p
+    with open(p, encoding="utf-8") as f:
+        assert f.read() == MA, "開くだけではファイルを書き換えない"
+    ed._apply_to_file()
+    with open(p, encoding="utf-8") as f:
+        assert "bagRN" not in f.read()
+    assert os.path.isfile(p + ".mfm_bak")
+    assert ed._table.rowCount() == 2 and not ed._apply_btn.isEnabled()
+    ed._discard_ok = True
+    ed.close()
+    print("editor: OK")
+    finish(True)
 
 
-if __name__ == "__main__":
-    main()
+run(step, delay=500)

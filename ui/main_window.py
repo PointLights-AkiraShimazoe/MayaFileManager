@@ -235,6 +235,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         # r70: 保存／書き出しの「選択中 DCC」をブラウザへ教える
         area.browser.set_dcc_target_provider(lambda: self._dcc)
         area.browser.set_extra_menu_provider(self._context_menu_extras)   # 2026-12-16
+        area.browser.set_ref_editor_callback(self._open_reference_editor_for)   # 2026-12-16
         area.bookmark_panel.set_dcc_target_provider(lambda: self._dcc)   # r125
         area.bookmark_panel.open_requested.connect(self._dcc_open)
         area.bookmark_panel.import_requested.connect(self._dcc_import)
@@ -685,10 +686,6 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
                                 "Reference Preset Editor...")).triggered.connect(
             self._open_preset_editor
         )
-        tools_menu.addAction(tr("リファレンスエディタ...",
-                                "Reference Editor...")).triggered.connect(
-            self._open_reference_editor
-        )
 
         # 2026-12-16（ユーザー指示）: バッチリネームの直下にリファレンス、インストールは一番下
         tools_menu.addSeparator()
@@ -1070,6 +1067,23 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
                 self._browser._resync_dir(d)
         except Exception as e:
             self._log_quiet("batch rename refresh failed: %r" % (e,))
+
+    def _open_reference_editor_for(self, path: str):
+        """右クリック › リファレンス の下から（2026-12-16 ユーザー指示）。選んだ .ma を開く前に確かめる。"""
+        self._show_tool_window("_reference_editor_dlg",
+                               lambda: ReferenceEditor(parent=self, ma_file_path=path,
+                                                       run_open=self._run_ref_open),
+                               reuse=False)
+
+    def _run_ref_open(self, code: str, label: str, path: str):
+        if self._inside_maya:
+            try:
+                eval(code, {})
+            except Exception as e:
+                QMessageBox.warning(self, label, str(e))
+            return
+        if self._maya_send_or_prompt(code, label, log=(tr("開く", "Open"), path)):
+            QTimer.singleShot(400, self._focus_connected_maya)
 
     def _open_reference_editor(self):
         """リファレンスエディタ（r119: 非モーダル）。

@@ -2844,6 +2844,10 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         """右クリックの「Maya へ…」「Blender へ…」用 cb(app, action, paths)（r65）。"""
         self._dcc_callback = cb
 
+    def set_ref_editor_callback(self, fn):
+        """右クリック › リファレンス の下の «リファレンスエディタ...»（.ma 1 件。2026-12-16）。"""
+        self._ref_editor_cb = fn
+
     def set_extra_menu_provider(self, fn):
         """右クリックの追加項目 fn(paths) -> {"tools": [(名前, cb, ヒント)], "user": [...]}（2026-12-16）。"""
         self._extra_menu_provider = fn
