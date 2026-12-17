@@ -496,6 +496,34 @@ class P4Provider(Provider):
             self._file_info.update(infos)
         return states
 
+    def last_submit(self, path: str):
+        """そのファイルを最後に登録（サブミット）した人と時刻 (user, epoch)。分からなければ None。
+        最下部の情報の «更新者» 用（2026-12-17）。ワーカースレッドから呼ぶ。"""
+        if not self.p4:
+            return None
+        d = os.path.dirname(path)
+        gargs, tmp = self._xfile([path])
+        try:
+            rc, out, _err = run([self.p4] + self.conn_args_for(d) + gargs + ["-ztag", "changes", "-m1"],
+                                cwd=d, timeout=6.0)
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        if rc != 0:
+            return None
+        user = when = None
+        for ln in out.splitlines():
+            if ln.startswith("... user "):
+                user = ln[9:].strip()
+            elif ln.startswith("... time "):
+                try:
+                    when = int(ln[9:].strip())
+                except ValueError:
+                    when = None
+        return (user, when) if user else None
+
     def invalidate_status(self, root: str):
         """手動更新時: 事前チェック用キャッシュも捨てる（manager.refresh から）。
 

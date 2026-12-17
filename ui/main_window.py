@@ -211,6 +211,21 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._status_path_label.setStyleSheet(
             "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
         sb.addWidget(self._status_path_label)
+        # 2026-12-17（ユーザー指示）: 最後にクリックしたエリアの選択の情報
+        self._sel_info_label = QLabel("")
+        self._sel_info_label.setObjectName("mfmSelectionInfo")
+        self._sel_info_label.setStyleSheet("font-size:%(label_px)spx;" % _tv())
+        sb.addWidget(self._sel_info_label, 1)
+        self._sel_info_key = None
+        self._sel_info_browser = None
+        try:
+            QApplication.instance().focusChanged.connect(self._on_focus_for_info)
+        except Exception as _e:
+            _swallow(_e, "ui/main_window.py selection info focus")
+        self._sel_info_timer = QTimer(self)
+        self._sel_info_timer.setInterval(400)
+        self._sel_info_timer.timeout.connect(self._poll_selection_info)
+        self._sel_info_timer.start()
 
         sb.addPermanentWidget(QLabel(f"Maya {self._maya_ver}" if self._maya_ver else "Standalone"))
 
@@ -882,6 +897,86 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._show_tool_window("_settings_dlg", _make)
 
     # ── Undo / Redo（r62）────────────────────────────────────────────────
+    # ── 最下部の情報（2026-12-17）──────────────────────────────────────
+    def _on_focus_for_info(self, _old, new):
+        if new is None:
+            return
+        for a in getattr(self, "_areas", []) or []:
+            try:
+                if a.browser.isAncestorOf(new) or a.browser is new:
+                    self._sel_info_browser = a.browser
+                    return
+            except Exception:
+                pass
+
+    def _selection_for_info(self):
+        b = self._sel_info_browser
+        if b is None or b not in [a.browser for a in getattr(self, "_areas", []) or []]:
+            b = self._areas[0].browser if getattr(self, "_areas", None) else None
+        if b is None:
+            return None, []
+        try:
+            fw = QApplication.focusWidget()
+            for name in ("_flat_col", "_merge_panel"):
+                v = getattr(b, name, None)
+                if v is not None and v.isVisible() and (fw is v or (fw is not None and v.isAncestorOf(fw))):
+                    return b, list(v.selected_paths() or [])
+            paths = [p for p in b._get_selected_paths() if p]
+            leaves = [p for p in paths if not any(b._ql_under(o, p) for o in paths)]
+            return b, leaves
+        except Exception as _e:
+            _swallow(_e, "ui/main_window.py _selection_for_info")
+            return b, []
+
+    def _poll_selection_info(self):
+        if not self.isVisible() or getattr(self, "_sel_info_busy", False):
+            return
+        b, paths = self._selection_for_info()
+        key = (id(b), tuple(paths))
+        if key == self._sel_info_key:
+            return
+        self._sel_info_key = key
+        if b is not None:
+            try:
+                cur = getattr(b, "_current_path", "") or ""
+                if cur:
+                    self._status_path_label.setText(cur)
+            except Exception:
+                pass
+        if not paths:
+            self._sel_info_label.setText("")
+            self._sel_info_label.setToolTip("")
+            return
+        from core import selection_info as si
+        self._sel_info_label.setText("…")
+
+        def _p4_user(p):
+            try:
+                from core.integrations import get_manager
+                mgr = get_manager()
+                hit = mgr.status_for(p)
+                if not hit or hit[0] != "p4":
+                    return None
+                for prov in mgr.providers:
+                    if prov.key == "p4":
+                        return prov.last_submit(p)
+            except Exception:
+                return None
+            return None
+
+        def _work(ps=list(paths)):
+            return si.summarize(ps, p4_user=_p4_user)
+
+        def _done(d, want=key):
+            self._sel_info_busy = False
+            if want != self._sel_info_key or not isinstance(d, dict):
+                return
+            text, tip = si.format_line(d)
+            self._sel_info_label.setText(text)
+            self._sel_info_label.setToolTip(tip)
+        self._sel_info_busy = True
+        self._run_bg(_work, _done)
+
     def _active_browser(self):
         """フォーカスのあるエリアのブラウザ（無ければ先頭）。"""
         try:
