@@ -56,6 +56,12 @@ def step():
         if w._sel_info_label.text() not in ("", "…"):
             break
     assert "KB" in w._sel_info_label.text(), w._sel_info_label.text()
+    # 一時メッセージが出ても隠れない（常設欄）・幅がある
+    w.statusBar().showMessage("temporary message")
+    for _ in range(10):
+        app.processEvents(); time.sleep(0.02)
+    lab = w._sel_info_label
+    assert lab.isVisible() and lab.width() > 50, (lab.isVisible(), lab.width())
     print("status bar shows the selection: OK", w._sel_info_label.text())
     finish(True)
 

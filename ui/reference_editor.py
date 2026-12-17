@@ -47,6 +47,13 @@ class ReferenceEditor(QDialog):
         self.setMinimumSize(420, 300)
         self.resize(860, 520)
         self._build_ui()
+        # 既定ボタン（Enter で押されるボタン）を作らない。無効時に強調色のまま文字が沈んで読めなくなるため。
+        # Enter はパス・Namespace の欄で «変更を保存» に割り当てる（2026-12-17）
+        for _b in self.findChildren(QPushButton):
+            _b.setAutoDefault(False); _b.setDefault(False)
+        for _e in (getattr(self, "_path_edit", None), getattr(self, "_ns_edit", None)):
+            if _e is not None:
+                _e.returnPressed.connect(lambda: self._save_btn.isEnabled() and self._save_row())
         self._load()
 
     # ── 画面 ───────────────────────────────────────────────────────

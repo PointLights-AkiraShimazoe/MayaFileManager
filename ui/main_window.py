@@ -215,7 +215,8 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._sel_info_label = QLabel("")
         self._sel_info_label.setObjectName("mfmSelectionInfo")
         self._sel_info_label.setStyleSheet("font-size:%(label_px)spx;" % _tv())
-        sb.addWidget(self._sel_info_label, 1)
+        # 一時メッセージ（showMessage）で隠れないよう、右側の常設欄に置く
+        sb.addPermanentWidget(self._sel_info_label)
         self._sel_info_key = None
         self._sel_info_browser = None
         try:
