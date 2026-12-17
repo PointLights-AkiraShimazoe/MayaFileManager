@@ -30,7 +30,7 @@ class SaveDialog(QDialog):
     """mode: "save"（シーンを保存）/ "export"（選択を書き出し）。"""
 
     def __init__(self, dcc: str, mode: str, folder: str, initial_name: str = "",
-                 sm=None, parent=None, initial_is_selection=None):
+                 sm=None, parent=None, initial_is_selection=None, extra_exts=None):
         """initial_is_selection:
         initial_name が «ユーザーがブラウザで選んだファイル» 由来なら True。
         «接続中のシーン名» のような補完値なら False（r146）。
@@ -40,6 +40,10 @@ class SaveDialog(QDialog):
                         else bool(initial_is_selection))
         self._dcc = "blender" if dcc == "blender" else "maya"
         self._mode = "export" if mode == "export" else "save"
+        # 2026-12-17: 接続中の Maya のツールで増える書き出し形式（例: mGear の .sgt）
+        self._extra_exts = [e.lower() for e in (extra_exts or []) if self._mode == "export"]
+        self._exts = dcc_save.exts_for(self._dcc) + [e for e in self._extra_exts
+                                                     if e not in dcc_save.exts_for(self._dcc)]
         self._folder = folder or ""
         self._sm = sm
         self._opt_widgets = {}          # key -> widget
@@ -85,7 +89,7 @@ class SaveDialog(QDialog):
 
         self._ext_combo = QComboBox()
         self._ext_combo.addItem(tr("Optional（任意）", "Optional (auto)"), dcc_save.AUTO_EXT)
-        for e in dcc_save.exts_for(self._dcc):
+        for e in self._exts:
             self._ext_combo.addItem(e, e)
         self._ext_combo.setMinimumWidth(150)
         grid.addWidget(self._ext_combo, 1, 2)
@@ -152,9 +156,9 @@ class SaveDialog(QDialog):
             keep = os.path.splitext(name)[1]
             name = auto + keep
         ext = os.path.splitext(name)[1].lower()
-        if ext not in dcc_save.exts_for(self._dcc):
+        if ext not in self._exts:
             last = self._remembered_ext()
-            ext = last if last in dcc_save.exts_for(self._dcc) else _DEFAULT_EXT[self._dcc]
+            ext = last if last in self._exts else _DEFAULT_EXT[self._dcc]
             name = (os.path.splitext(name)[0] if name else "") + ext
         # r86: コンボの既定は «Optional（任意）»（＝index 0、ユーザー指示）。
         # 拡張子はファイル名側（name）に入っているので、この既定のままでも
@@ -195,9 +199,9 @@ class SaveDialog(QDialog):
             # 名前が未入力で «.fbx» だけの状態（＝直近の形式が入っている）。
             # splitext は先頭ドットを «隠しファイル名» と見なし拡張子を返さない
             # ため、ここで拾う（r86: 既定を Optional にしたので必須）。
-            if name.lower() in dcc_save.exts_for(self._dcc):
+            if name.lower() in self._exts:
                 typed = name.lower()
-        if typed in dcc_save.exts_for(self._dcc):
+        if typed in self._exts:
             return typed
         if typed:
             return typed        # 未知の拡張子はそのまま尊重する
@@ -205,7 +209,7 @@ class SaveDialog(QDialog):
         # コンボの既定を Optional にしたので、ここで «記憶» を効かせないと
         # 「前回 FBX で書き出したのに .ma になる」事故になる。
         last = self._remembered_ext()
-        if last in dcc_save.exts_for(self._dcc):
+        if last in self._exts:
             return last
         return _DEFAULT_EXT[self._dcc]
 
@@ -216,7 +220,7 @@ class SaveDialog(QDialog):
             # 既知の拡張子だけを外す（chr_A.v012 のような «.» 付きの名前は保持）。
             name = self._name_edit.text().strip()
             stem, cur = os.path.splitext(name)
-            base = stem if cur.lower() in dcc_save.exts_for(self._dcc) else name
+            base = stem if cur.lower() in self._exts else name
             new = base + sel
             if new != name:
                 self._name_edit.blockSignals(True)
@@ -253,7 +257,7 @@ class SaveDialog(QDialog):
             self._build_fbx_preset_row(saved.get("preset", ""))
             top = 1
         if not defs:
-            known = ext in dcc_save.exts_for(self._dcc)
+            known = ext in self._exts
             lbl = QLabel(tr("この形式にオプションはありません", "No options for this format")
                          if known else
                          tr("未対応の拡張子です: %s", "Unsupported extension: %s") % (ext or "-"))
@@ -453,7 +457,7 @@ class SaveDialog(QDialog):
         if not p:
             return
         ext = os.path.splitext(p)[1].lower()
-        if ext not in dcc_save.exts_for(self._dcc):
+        if ext not in self._exts:
             QMessageBox.warning(self, self.windowTitle(),
                                 tr("未対応の拡張子です: %s", "Unsupported extension: %s") % ext)
             return
@@ -604,5 +608,10 @@ class SaveDialog(QDialog):
 
     def dcc_code(self) -> str:
         """DCC へ送る Python コード（確定後に呼ぶ）。"""
+        if self._dcc == "maya" and os.path.splitext(self._result_path)[1].lower() in self._extra_exts:
+            from core import dcc_tool_actions as dta
+            act = dta.export_action(os.path.splitext(self._result_path)[1])
+            if act is not None:
+                return dta.run_code(act, [self._result_path])
         fn = dcc_save.blender_code if self._dcc == "blender" else dcc_save.maya_code
         return fn(self._result_path, self._mode, self._result_opts)

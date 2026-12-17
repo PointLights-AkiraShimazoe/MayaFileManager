@@ -11,10 +11,12 @@ from _common import app, make_panel, tmpdir, finish, run
 import ui.browser_panel as bp
 from core import dcc_tool_actions as dta, user_menus as um
 
+_MG = lambda **attrs: {"mgear": {}, "mgear.shifter": {}, "mgear.shifter.io": attrs}
 EXPECT = {
-    # id: (対象の拡張子, {偽のモジュール名: {属性: 値}})
-    "mgear_build_from_template": (".sgt", {"mgear": {}, "mgear.shifter": {},
-                                           "mgear.shifter.io": {"build_from_file": lambda **k: None}}),
+    # id: (対象の拡張子（右クリックに出ないものは None）, {偽のモジュール名: {属性: 値}})
+    "mgear_build_from_template": (".sgt", _MG(build_from_file=lambda **k: None)),
+    "mgear_import_template": (".sgt", _MG(import_guide_template=lambda *a, **k: None)),
+    "mgear_export_template": (None, _MG(export_guide_template=lambda **k: None)),
 }
 
 
@@ -56,7 +58,8 @@ def step():
     print("probe: feature detection OK")
     # 対象の拡張子・単一選択
     avail = {i: True for i in ids}
-    assert [a["id"] for a in dta.matching(["D:/w/a.sgt"], avail)] == ["mgear_build_from_template"]
+    assert [a["id"] for a in dta.matching(["D:/w/a.sgt"], avail)] == ["mgear_build_from_template", "mgear_import_template"]
+    assert [e for e, _a in dta.export_exts(avail)] == [".sgt"] and dta.export_exts({}) == []
     assert dta.matching(["D:/w/a.sgt", "D:/w/b.sgt"], avail) == []          # single
     assert dta.matching(["D:/w/a.ma"], avail) == []
     assert dta.matching(["D:/w/a.sgt"], {}) == []
@@ -68,6 +71,28 @@ def step():
     _eval_maya_code(code)
     assert called == {"filePath": "D:/Work/リグ/hero.sgt"}, called
     for m in made:
+        sys.modules.pop(m, None)
+    # インポート・書き出し
+    got = {}
+    made = _fake_modules(_MG(import_guide_template=lambda p, **k: got.update(imp=p),
+                             export_guide_template=lambda **k: got.update(exp=k.get("filePath"))))
+    sys.modules["maya"] = types.ModuleType("maya")
+    cm = types.ModuleType("maya.cmds")
+    cm.ls = lambda **k: ["guide"]
+    sys.modules["maya.cmds"] = cm
+    sys.modules["maya"].cmds = cm
+    _eval_maya_code(dta.run_code(dta.ACTIONS[1], ["D:/w/t.sgt"]))
+    from ui.save_dialog import SaveDialog
+    sd = SaveDialog("maya", "export", tmpdir(), "rig.sgt", sm=None, extra_exts=[".sgt"])
+    assert sd._ext_combo.findData(".sgt") >= 0, "選択を保存で .sgt を選べる"
+    sd._result_path = "D:/w/rig.sgt"
+    _eval_maya_code(sd.dcc_code())
+    assert got == {"imp": "D:/w/t.sgt", "exp": "D:/w/rig.sgt"}, got
+    sd2 = SaveDialog("maya", "save", tmpdir(), "", sm=None, extra_exts=[".sgt"])
+    assert sd2._ext_combo.findData(".sgt") < 0, "シーンの保存には出さない"
+    sd3 = SaveDialog("maya", "export", tmpdir(), "", sm=None)
+    assert sd3._ext_combo.findData(".sgt") < 0, "mGear の無い Maya では出さない"
+    for m in made + ["maya", "maya.cmds"]:
         sys.modules.pop(m, None)
     print("run code: OK")
 

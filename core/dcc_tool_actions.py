@@ -31,6 +31,30 @@ ACTIONS = [
         "probe": "callable(getattr(__import__('mgear.shifter.io', fromlist=['io']), 'build_from_file', None))",
         "run": "from mgear.shifter import io as _mg_io\n_mg_io.build_from_file(filePath=PATH)\n",
     },
+    {
+        # mGear 4.0.0 から（2026-12-17 ユーザー指示: .sgt のインポート）
+        "id": "mgear_import_template",
+        "tool": "mGear",
+        "label": ("ガイドテンプレートをインポート", "Import Guide Template"),
+        "exts": (".sgt",),
+        "single": True,
+        "probe": "callable(getattr(__import__('mgear.shifter.io', fromlist=['io']), 'import_guide_template', None))",
+        "run": "from mgear.shifter import io as _mg_io\n_mg_io.import_guide_template(PATH)\n",
+    },
+    {
+        # 書き出しは «選択を保存» の形式に .sgt を足す（右クリックには出さない。exts は空）。
+        # 選んでいるガイドをテンプレートとして書く（mGear の Export Guide Template と同じ関数）
+        "id": "mgear_export_template",
+        "tool": "mGear",
+        "label": ("ガイドテンプレートを書き出し", "Export Guide Template"),
+        "exts": (),
+        "export_ext": ".sgt",
+        "probe": "callable(getattr(__import__('mgear.shifter.io', fromlist=['io']), 'export_guide_template', None))",
+        "run": ("import maya.cmds as _c\n"
+                "if not (_c.ls(selection=True) or []):\n"
+                "    raise RuntimeError('mGear のガイドを選んでから書き出してください')\n"
+                "from mgear.shifter import io as _mg_io\n_mg_io.export_guide_template(filePath=PATH)\n"),
+    },
 ]
 
 _PROBE_SRC = """
@@ -77,9 +101,23 @@ def matching(paths, available, actions=None):
             continue
         if a.get("single") and len(paths) != 1:
             continue
-        if exts and exts <= set(a["exts"]):
+        if exts and a["exts"] and exts <= set(a["exts"]):
             out.append(a)
     return out
+
+
+def export_exts(available, actions=None):
+    """«選択を保存» に足す拡張子 [(拡張子, action)]（その Maya で使えるものだけ）。"""
+    acts = ACTIONS if actions is None else actions
+    return [(a["export_ext"], a) for a in acts if a.get("export_ext") and (available or {}).get(a["id"])]
+
+
+def export_action(ext, actions=None):
+    acts = ACTIONS if actions is None else actions
+    for a in acts:
+        if a.get("export_ext") == (ext or "").lower():
+            return a
+    return None
 
 
 def run_code(action, paths):

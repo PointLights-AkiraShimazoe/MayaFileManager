@@ -2605,8 +2605,19 @@ class MainWindowDccMixin:
         picked = bool(initial)
         if not initial and mode == "save":
             initial = self._connected_scene_name(dcc)
+        extra = []
+        if dcc != "blender" and mode == "export":
+            # 2026-12-17: 接続中の Maya のツールで増える書き出し形式（mGear の .sgt など）
+            try:
+                from core import dcc_tool_actions as dta
+                br = self._connected_maya_bridge() if hasattr(self, "_connected_maya_bridge") else None
+                port = getattr(br, "port", None) if br is not None else None
+                avail = (self.__dict__.get("_tool_avail") or {}).get(self._tools_key(port)) if port else None
+                extra = [e for e, _a in dta.export_exts(avail or {})]
+            except Exception as _e:
+                _swallow(_e, "ui/main_window_dcc.py save dialog extra exts")
         dlg = SaveDialog(dcc, mode, folder, initial, self._sm,
-                         parent=self.window(), initial_is_selection=picked)
+                         parent=self.window(), initial_is_selection=picked, extra_exts=extra)
         # r146（ユーザー指示 2026-10-15）:
         #   「maya のシーン保存の際に manager 本体を触れなくなっています。
         #     全てのウィンドウで拘束するなと伝えたはずですが？」
