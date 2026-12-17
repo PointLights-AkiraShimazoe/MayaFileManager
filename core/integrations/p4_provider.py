@@ -461,6 +461,10 @@ class P4Provider(Provider):
             if not line.startswith("... "):
                 continue
             body = line[4:]
+            # 2026-12-17: 他の人の一覧は «... ... otherOpen0 user@ws» と一段下げて出る
+            # （p4 fstat の資料）。以前は «...» をキーにしてしまい、誰が使っているかが取れなかった
+            while body.startswith("... "):
+                body = body[4:]
             key, _, val = body.partition(" ")
             if key == "clientFile" and cur:
                 flush()

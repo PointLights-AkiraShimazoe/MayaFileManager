@@ -294,31 +294,66 @@ _GROUPS = (b"FOR8", b"FOR4", b"LIS8", b"LIST", b"CAT8", b"CAT ")
 
 
 def mb_plugs(path, head_limit=4 * 1024 * 1024):
-    """.mb の先頭 HEAD の PLUG を読む: ([(名前, 開始, 長さ)], HEAD の開始, 先頭の bytes)。"""
+    """.mb の HEAD の PLUG を読む: ([(名前, 開始, 長さ)], HEAD の開始, 先頭の bytes)。
+
+    2026-12-17（ユーザー報告: 無いプラグインが相当数ある .mb でクリーンアップが出ない）:
+    HEAD が «最初の子» でない .mb、PLUG が HEAD の中の入れ子のグループにある .mb も読む。
+    読めなかった時は理由を mfm_cleanup.log に残す（次の調査のため）。
+    PLUG ごとの «含んでいるグループ» の位置は mb_plugs.parents に置く（消す時に大きさを直す）。"""
+    mb_plugs.parents = {}
     with open(path, "rb") as f:
         buf = f.read(head_limit)
     lay = _mb_layout(buf)
     if not lay or buf[_mb_hdr(lay):_mb_hdr(lay) + 4] != b"Maya":
+        _mb_log(path, "形式が違う（先頭 %r）" % buf[:12])
         return [], None, buf
     hdr, kids, rsize, _w, _o = lay
     a = 8 if hdr == 16 else 4
-    off = kids                        # 最初の子（HEAD のはず）
-    if buf[off:off + 4] not in (b"FOR8", b"FOR4") or buf[off + hdr:off + hdr + 4] != b"HEAD":
-        return [], None, buf
-    head_size = rsize(buf, off)
-    end = off + hdr + head_size
-    p = off + kids                    # HEAD の子
-    out = []
-    while p + hdr <= end and p + hdr <= len(buf):
-        tag = buf[p:p + 4]
-        size = rsize(buf, p)
+    top_end = min(len(buf), hdr + rsize(buf, 0))
+    off, head_off = kids, None
+    while off + hdr <= top_end:
+        tag = buf[off:off + 4]
+        size = rsize(buf, off)
+        if tag in (b"FOR8", b"FOR4") and buf[off + hdr:off + hdr + 4] == b"HEAD":
+            head_off = off
+            break
         step = hdr + (size if tag in _GROUPS else _pad(size, a))
-        if tag == b"PLUG":
-            data = buf[p + hdr:p + hdr + size]
-            name = data.split(b"\x00", 1)[0].decode("utf-8", "replace")
-            out.append((name, p, step))
-        p += step
-    return out, off, buf
+        if step <= 0:
+            break
+        off += step
+    if head_off is None:
+        _mb_log(path, "HEAD が見つからない")
+        return [], None, buf
+    out = []
+    parents = {}
+
+    def _walk(start, end, chain):
+        p = start
+        while p + hdr <= end and p + hdr <= len(buf):
+            tag = buf[p:p + 4]
+            size = rsize(buf, p)
+            step = hdr + (size if tag in _GROUPS else _pad(size, a))
+            if tag == b"PLUG":
+                data = buf[p + hdr:p + hdr + size]
+                name = data.split(b"\x00", 1)[0].decode("utf-8", "replace")
+                out.append((name, p, step))
+                parents[p] = list(chain)
+            elif tag in _GROUPS and size > 4:
+                _walk(p + hdr + 4, p + hdr + size, chain + [p])     # 入れ子のグループの中も見る
+            if step <= 0:
+                break
+            p += step
+    _walk(head_off + kids, head_off + hdr + rsize(buf, head_off), [0, head_off])
+    mb_plugs.parents = parents
+    return out, head_off, buf
+
+
+def _mb_log(path, msg):
+    try:
+        from core import scene_cleanup as _sc
+        _sc.clog(".mb の読み取り: %s: %s" % (msg, path))
+    except Exception:
+        pass
 
 
 def _mb_hdr(lay):
@@ -339,14 +374,17 @@ def remove_requires_mb(path, plugin_names, progress=None):
         return 0
     lay = _mb_layout(buf)
     hdr, _kids, rsize, wsize, szoff = lay
-    removed = sum(ln for _s, ln in cut)
+    parents = dict(getattr(mb_plugs, "parents", {}) or {})
     head_end = head_off + hdr + rsize(buf, head_off)
     head = bytearray(buf[:head_end])
-    for s, ln in sorted(cut, reverse=True):
-        del head[s:s + ln]
-    # 大きさを書き直す（全体 = 先頭のグループ、HEAD）
-    head[szoff:szoff + len(wsize(0))] = wsize(rsize(buf, 0) - removed)
-    head[head_off + szoff:head_off + szoff + len(wsize(0))] = wsize(rsize(buf, head_off) - removed)
+    w = len(wsize(0))
+    # 後ろから消す（前のかたまり・グループの位置はずれない）。消した分だけ、それを含む
+    # グループ（全体・HEAD・入れ子。2026-12-17）の大きさを減らす
+    for s_, ln in sorted(cut, reverse=True):
+        for q in parents.get(s_, [0, head_off]):
+            cur = rsize(bytes(head[q:q + hdr]), 0)
+            head[q + szoff:q + szoff + w] = wsize(cur - ln)
+        del head[s_:s_ + ln]
     tmp = path + ".mfmtmp"
     try:
         total = os.path.getsize(path)

@@ -118,6 +118,23 @@ def s1():
     check([x[0] for x in sp.requires_of_mb(mb)] == ["mtoa"], ".mb から選んだものだけ消す")
     check(struct.unpack(">Q", data[8:16])[0] == len(data) - 16, "全体の大きさを書き直す")
     check(b"keepNode" in data and b"FINF" in data, "残りのかたまりはそのまま")
+    # 2026-12-17: HEAD が最初の子でない／PLUG が HEAD の中の入れ子のグループにある .mb
+    def _list(kids):
+        body = b"PLGS" + b"".join(kids)
+        return b"LIS8" + b"\0" * 4 + struct.pack(">Q", len(body)) + body
+    head2 = _group(b"HEAD", [_leaf(b"VERS", b"2027\0"),
+                             _list([_leaf(b"PLUG", b"deepOld\0" + b"1.0\0"), _leaf(b"PLUG", b"mtoa\0" + b"5\0")]),
+                             _leaf(b"PLUG", b"topOld\0" + b"1\0")])
+    body2 = b"Maya" + _leaf(b"INFO", b"x\0") + head2 + _group(b"XFRM", [_leaf(b"CREA", b"keep2\0")])
+    mb2 = os.path.join(d, "asset2.mb")
+    io.open(mb2, "wb").write(b"FOR8" + b"\0" * 4 + struct.pack(">Q", len(body2)) + body2)
+    got = [x[0] for x in sp.requires_of_mb(mb2)]
+    check(got == ["deepOld", "mtoa", "topOld"], ".mb: HEAD の位置・入れ子に関わらず PLUG を読む（%r）" % got)
+    sp.remove_requires_mb(mb2, ["deepOld", "topOld"])
+    data2 = io.open(mb2, "rb").read()
+    check([x[0] for x in sp.requires_of_mb(mb2)] == ["mtoa"], ".mb: 入れ子の PLUG も消せる")
+    check(struct.unpack(">Q", data2[8:16])[0] == len(data2) - 16 and b"keep2" in data2,
+          ".mb: 入れ子のグループの大きさも直し、残りはそのまま")
 
     # ── 4) 一覧の窓 ───────────────────────────────────────────
     from ui import stale_plugin_dialog as spd

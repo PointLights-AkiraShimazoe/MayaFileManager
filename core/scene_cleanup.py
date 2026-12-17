@@ -413,3 +413,47 @@ def _recount(line, cut):
         return line
     n = max(0, int(m.group(3)) - cut)
     return b'%s"%s" %d%s' % (m.group(1), m.group(2), n, m.group(4))
+
+
+# ── 開いた後の片付け（2026-12-17）───────────────────────────────────────
+_POST_SRC = r'''
+import maya.cmds as cmds
+def _mfm_post(names):
+    try:
+        cmds.progressWindow(endProgress=True)        # シーンクリーンアップの進み具合の窓を必ず閉じる
+    except Exception:
+        pass
+    want = set(n.lower() for n in names)
+    def _key(n):
+        n = (n or '').lower()
+        for e in ('.mll', '.py', '.so', '.bundle', '.nll.dll', '.dll'):
+            if n.endswith(e):
+                return n[:-len(e)]
+        return n
+    gone_nodes = 0
+    for n in cmds.ls(type=['unknown', 'unknownDag', 'unknownTransform']) or []:
+        try:
+            if _key(cmds.unknownNode(n, q=True, plugin=True)) in want and cmds.objExists(n):
+                cmds.lockNode(n, lock=False)
+                cmds.delete(n)
+                gone_nodes += 1
+        except Exception:
+            pass
+    gone = []
+    for p in cmds.unknownPlugin(q=True, list=True) or []:
+        if _key(p) in want:
+            try:
+                cmds.unknownPlugin(p, remove=True)
+                gone.append(p)
+            except Exception as e:
+                print('[Maya File Manager] 外せなかったプラグインの要求: %s (%s)' % (p, e))
+    print('[Maya File Manager] シーンクリーンアップ（開いた後）: 要求 %d 件・不明なノード %d 個を外しました（未保存）'
+          % (len(gone), gone_nodes))
+    return 'post:%d:%d' % (len(gone), gone_nodes)
+'''
+
+
+def post_open_code(names):
+    """開いたシーンで、選んだプラグインの要求と不明なノードを外す（commandPort へ送る単一式）。"""
+    src = _POST_SRC + "_mfm_result = _mfm_post(%r)\n" % (list(names),)
+    return "(lambda _ns: (exec(%r, _ns), _ns.get('_mfm_result'))[1])({})" % src

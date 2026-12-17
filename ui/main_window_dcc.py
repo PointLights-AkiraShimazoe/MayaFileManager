@@ -71,6 +71,20 @@ DESTRUCTIVE_KINDS = ("open", "run_script")
 DESTRUCTIVE_HOLD_SEC = 600.0
 
 
+def _force_hide(w):
+    """閉じたはずの窓が見えたままなら隠して片付ける（2026-12-17）。"""
+    try:
+        if w is not None and w.isVisible():
+            try:
+                w._running = False
+            except Exception:
+                pass
+            w.hide()
+            w.deleteLater()
+    except Exception:
+        pass
+
+
 def _stale_or_go(host, path, kind, go):
     """r158: 点検の仕組み（_stale_gate）を持つ窓なら点検してから、持たない呼び出し元
     （テストの代役等）ならそのまま go()。"""
@@ -2003,6 +2017,9 @@ class MainWindowDccMixin:
                 return False
             state["settled"] = True
             _close_busy()
+            # 2026-12-17（ユーザー報告: 点検の窓が出たまま）: 閉じられなかった時の最後の砦
+            if busy is not None:
+                QTimer.singleShot(600, lambda: _force_hide(busy))
             if why != "done":
                 from core import scene_cleanup as _sc
                 _sc.clog("点検を打ち切り（%s）: %s" % (why, path))
@@ -2063,7 +2080,44 @@ class MainWindowDccMixin:
         if d.choice == SKIP:
             return go()
         self._stale_top = path
-        return self._stale_apply(list(d.plan_ops()), go)
+        plan = list(d.plan_ops())
+        # 2026-12-17（ユーザー報告: 実行しても消えないまま開く）: ファイルの記述を消しても、
+        # そのプラグインの «不明なノード» が残っていると Maya は開いた後も要求を戻す。
+        # 開いた後に Maya の中でも、選んだプラグインの要求と不明なノードを外す（未保存のまま）。
+        names = []
+        for f_, ops_ in plan:
+            names += list((ops_ or {}).get("plugins") or []) if isinstance(ops_, dict) else list(ops_ or [])
+        names = sorted(set(names))
+
+        def _go_then_clean():
+            r = go()
+            if names and kind == "open":
+                self._stale_post_open(names)
+            return r
+        return self._stale_apply(plan, _go_then_clean)
+
+    def _stale_post_open(self, names):
+        """開いたシーンから、選んだプラグインの要求と、そのプラグインの不明なノードを外す。
+        «開く» の後に同じ Maya へ送る（commandPort は届いた順に実行するので、開き終わってから走る）。"""
+        from core import scene_cleanup as sc
+        code = sc.post_open_code(names)
+        if self._inside_maya:
+            QTimer.singleShot(0, lambda: eval(code, {}))
+            return
+        br = getattr(self, "_bridge", None)
+        if br is None:
+            return
+        import threading
+        import time as _t
+
+        def _run():
+            _t.sleep(0.8)            # «開く» が先に届くように
+            try:
+                ok, rep = br.send_python(code, timeout=900.0, tag="stale-post-open")
+                sc.clog("開いた後の片付け: ok=%s %s" % (ok, str(rep)[:200]))
+            except Exception as e:
+                sc.clog("開いた後の片付け: 失敗 %r" % (e,))
+        threading.Thread(target=_run, daemon=True, name="mfm-stale-post").start()
 
     def _ask_register_stale(self, preset, rows):
         """rows = [(名前, これまで(None/True/False), 今回(bool))]。保存するなら True。"""
@@ -2140,15 +2194,24 @@ class MainWindowDccMixin:
         return self._stale_writable(rest, ok + [(fpath, names)], go)
 
     def _stale_maya_progress(self, op, n=0, i=0, status=""):
-        """Maya 側の進み具合の窓（つながっている時だけ。失敗しても書き換えは続ける）。"""
+        """Maya 側の進み具合の窓（つながっている時だけ。失敗しても書き換えは続ける）。
+        2026-12-17: «閉じる» は届くまで何度か送る（届かないと Maya に窓が残り続ける）。"""
         from ui.stale_plugin_dialog import maya_progress_code
         br = getattr(self, "_bridge", None)
         if br is None or getattr(self, "_inside_maya", False):
             return
-        try:
-            br.send_python(maya_progress_code(op, n, i, status), timeout=2.0, tag="stale-progress")
-        except Exception as _e:
-            _swallow(_e, "ui/main_window_dcc.py _stale_maya_progress")
+        tries = 4 if op == "end" else 1
+        for k in range(tries):
+            try:
+                ok, _rep = br.send_python(maya_progress_code(op, n, i, status),
+                                          timeout=2.0 if op != "end" else 6.0, tag="stale-progress")
+                if ok:
+                    return
+            except Exception as _e:
+                _swallow(_e, "ui/main_window_dcc.py _stale_maya_progress")
+            if k + 1 < tries:
+                import time as _t
+                _t.sleep(1.0)
 
     def _stale_run_batch(self, files, go):
         if not files:

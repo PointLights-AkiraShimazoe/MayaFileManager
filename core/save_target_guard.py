@@ -83,7 +83,9 @@ def parse_fstat(text):
         ln = ln.strip()
         if not ln.startswith("... "):
             continue
-        parts = ln[4:].split(" ", 1)
+        while ln.startswith("... "):      # «... ... otherOpen0 user@ws»（一段下げの行。2026-12-17）
+            ln = ln[4:]
+        parts = ln.split(" ", 1)
         k = parts[0]
         v = parts[1].strip() if len(parts) > 1 else ""
         if k == "depotFile":
