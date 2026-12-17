@@ -312,6 +312,7 @@ class ReferencePresetEditor(QDialog):
 
     preset_applied = Signal(dict)   # 適用に成功した時（Maya 内 / 接続経由とも）
     status_message = Signal(str)    # ステータスバーへ（r119）
+    presets_changed = Signal()      # 保存・削除・新規（ヘッダーのプルダウンを作り直す。2026-12-16）
 
     def __init__(self, settings_manager, parent=None, bridge_cb=None):
         super().__init__(parent)
@@ -326,7 +327,7 @@ class ReferencePresetEditor(QDialog):
         self._bridge_cb = bridge_cb
 
         self.setWindowTitle(tr("リファレンスプリセットエディタ", "Reference Preset Editor"))
-        self.setMinimumSize(800, 640)
+        self.setMinimumSize(440, 300)   # 2026-12-16: 小さくできるように（ユーザー指示）
         self._build_ui()
         self._disable_auto_default()
         self._refresh_preset_list()
@@ -361,7 +362,8 @@ class ReferencePresetEditor(QDialog):
 
         # ── Left: preset list ─────────────────────────────────────────
         left = QWidget()
-        left.setFixedWidth(200)
+        left.setMinimumWidth(120)
+        left.setMaximumWidth(200)
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(4)
@@ -413,6 +415,12 @@ class ReferencePresetEditor(QDialog):
         add_ref_btn = QPushButton(tr("＋ リファレンス追加", "+ Add reference"))
         add_ref_btn.clicked.connect(self._add_reference)
         ref_toolbar.addWidget(add_ref_btn)
+        # 2026-12-16（ユーザー指示）: 今のシーン（接続中の Maya）か .ma から取り込む
+        self._from_scene_btn = QPushButton(tr("⇩ シーンから", "⇩ From scene"))
+        self._from_scene_btn.setToolTip(tr("接続中の Maya の今のシーンのリファレンスを取り込む（Maya が無い時は .ma を選ぶ）",
+                                           "Import the references of the connected Maya's current scene (or pick a .ma when no Maya)"))
+        self._from_scene_btn.clicked.connect(self._import_from_scene)
+        ref_toolbar.addWidget(self._from_scene_btn)
         ref_toolbar.addStretch()
         ref_layout.addLayout(ref_toolbar)
 
@@ -571,6 +579,48 @@ class ReferencePresetEditor(QDialog):
         self._ref_layout.insertWidget(self._ref_layout.count() - 1, w)
         w.setAcceptDrops(True)
 
+    def _import_from_scene(self):
+        from core import ma_refs
+        entries, src = None, ""
+        bridge = self._bridge_cb() if callable(self._bridge_cb) else None
+        if bridge is not None:
+            try:
+                ok, rep = bridge.send_python(ma_refs.SCENE_REFS_CODE, timeout=8.0, tag="preset-from-scene")
+                if ok:
+                    entries, src = ma_refs.parse_scene_refs(rep), "Maya"
+            except Exception:
+                entries = None
+        if entries is None:
+            p, _ = pick_open_file(self, tr("リファレンスを取り込む .ma", "A .ma to import references from"),
+                                  "", "Maya ASCII (*.ma)")
+            if not p:
+                return
+            entries, src = ma_refs.parse_file(p), os.path.basename(p)
+        if not entries:
+            self.status_message.emit(tr("リファレンスがありません（%s）", "No references (%s)") % src)
+            return
+        if self._current_name is None:
+            self._new_preset()
+            if self._current_name is None:
+                return
+        have = set()
+        for i in range(self._ref_layout.count()):
+            w_ = self._ref_layout.itemAt(i).widget()
+            if isinstance(w_, ReferenceEntryWidget):
+                e_ = w_.get_entry()
+                have.add((e_.get("path"), e_.get("namespace")))
+        n = 0
+        for e in entries:
+            key = (e.get("path"), e.get("namespace"))
+            if key in have:
+                continue
+            self._insert_reference_widget({"namespace": e.get("namespace", ""), "path": e.get("path", ""),
+                                           "enabled": bool(e.get("loaded", True))})
+            n += 1
+        if n:
+            self._mark_dirty()
+        self.status_message.emit(tr("%d 件を取り込みました（%s）", "Imported %d (%s)") % (n, src))
+
     def _add_reference(self):
         entry = {"namespace": "", "path": "", "enabled": True}
         self._insert_reference_widget(entry)
@@ -670,7 +720,7 @@ class ReferencePresetEditor(QDialog):
         import copy
         new_name = self._current_name + "_copy"
         self._presets[new_name] = copy.deepcopy(self._presets[self._current_name])
-        self._sm.save_reference_presets(self._presets)
+        self._sm.save_reference_presets(self._presets); self.presets_changed.emit()
         self._refresh_preset_list()
 
     def _delete_preset(self):
@@ -682,7 +732,7 @@ class ReferencePresetEditor(QDialog):
                                    QMessageBox.Yes | QMessageBox.No)
         if ret == QMessageBox.Yes:
             del self._presets[self._current_name]
-            self._sm.save_reference_presets(self._presets)
+            self._sm.save_reference_presets(self._presets); self.presets_changed.emit()
             self._refresh_preset_list()
 
     def _save_preset(self):
@@ -698,7 +748,7 @@ class ReferencePresetEditor(QDialog):
 
         self._presets[name] = self._collect_preset()
         self._current_name = name
-        self._sm.save_reference_presets(self._presets)
+        self._sm.save_reference_presets(self._presets); self.presets_changed.emit()
         self._refresh_preset_list()
 
         items = self._preset_list.findItems(name, Qt.MatchExactly)
@@ -774,7 +824,7 @@ class ReferencePresetEditor(QDialog):
                                    "A preset with that name already exists."))
             return
         self._presets[name] = {"references": [], "constraints": [], "scripts": []}
-        self._sm.save_reference_presets(self._presets)
+        self._sm.save_reference_presets(self._presets); self.presets_changed.emit()
         self._refresh_preset_list()
         items = self._preset_list.findItems(name, Qt.MatchExactly)
         if items:

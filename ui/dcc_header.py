@@ -886,10 +886,27 @@ class ActionBlock(QWidget):
             _elastic_width(c, 96, 150)
         # ユーザー指示 2026-12-05: クリック動作と D&D 動作は最上部に 1 行で並べ、その下に
         # «シーンクリーンアップ» のスイッチ（既定 OFF）
-        g.addWidget(self.click_icon, 0, 0, Qt.AlignCenter)
-        g.addWidget(self.click_combo, 0, 1)
-        g.addWidget(self.dnd_icon, 0, 2, Qt.AlignCenter)
-        g.addWidget(self.dnd_combo, 0, 3)
+        # 2026-12-16（ユーザー指示）: クリック動作の左隣にリファレンスプリセットの実行ボタン。
+        # プルダウンは切り離せる（続けて別のプリセットを実行する時に毎回開かせない）。
+        # 中身（一番上に歯車でエディタ・プリセットごとに «新規シーンに実行» «既存シーンに実行»）は
+        # MainWindow が作る（_rebuild_preset_menu）。
+        from core.compat import QMenu as _QMenu
+        self.preset_btn = QToolButton()
+        self.preset_btn.setObjectName("mfmPresetButton")
+        self.preset_btn.setIcon(glyph_icon("🔗", 16))
+        self.preset_btn.setAutoRaise(True)
+        self.preset_btn.setPopupMode(QToolButton.InstantPopup)
+        self.preset_btn.setToolTip(tr("リファレンスプリセットを実行", "Run a reference preset"))
+        self.preset_menu = _QMenu(self.preset_btn)
+        self.preset_menu.setTitle(tr("リファレンスプリセット", "Reference presets"))
+        self.preset_menu.setTearOffEnabled(True)
+        self.preset_menu.setToolTipsVisible(True)
+        self.preset_btn.setMenu(self.preset_menu)
+        g.addWidget(self.preset_btn, 0, 0, Qt.AlignCenter)
+        g.addWidget(self.click_icon, 0, 1, Qt.AlignCenter)
+        g.addWidget(self.click_combo, 0, 2)
+        g.addWidget(self.dnd_icon, 0, 3, Qt.AlignCenter)
+        g.addWidget(self.dnd_combo, 0, 4)
         # 2 段目: ラベル → スイッチ（右端に揃える。ユーザー指示 2026-12-05）。文字はコンボと同じ大きさ・色
         from core.compat import QCheckBox as _QCB
         tip = tr("ON の時、Maya で開く・インポート・リファレンスする前にシーンを点検し、\n"
@@ -912,7 +929,7 @@ class ActionBlock(QWidget):
         self.cleanup_label.mousePressEvent = lambda _e: self.cleanup_cb.toggle()
         rl.addWidget(self.cleanup_label)
         rl.addWidget(self.cleanup_cb)
-        g.addWidget(row, 1, 0, 1, 4)
+        g.addWidget(row, 1, 0, 1, 5)
 
 
 def _elastic_width(w, minimum: int, maximum: int):

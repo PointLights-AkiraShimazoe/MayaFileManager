@@ -518,6 +518,9 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._conn_combo = self._dcc_hdr.maya_conn
         self._bl_conn_combo = self._dcc_hdr.blender_conn
         self._action_combo = self._action_blk.click_combo
+        # 2026-12-16: リファレンスプリセットの実行（ヘッダー）
+        self._action_blk.preset_menu.aboutToShow.connect(self._rebuild_preset_menu)
+        self._rebuild_preset_menu()
         self._dnd_combo = self._action_blk.dnd_combo
 
         # バージョン一覧（スタンドアロン時のみ意味がある。Maya 内では Maya 側を無効化）
@@ -810,8 +813,49 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
                                       bridge_cb=self._connected_maya_bridge)
             d.status_message.connect(
                 lambda msg: self.statusBar().showMessage(msg, 8000))
+            d.presets_changed.connect(self._rebuild_preset_menu)
             return d
         self._show_tool_window("_preset_editor_dlg", _make)
+
+    # ── リファレンスプリセットをヘッダーから実行（2026-12-16 ユーザー指示）──────────
+    def _rebuild_preset_menu(self):
+        m = getattr(getattr(self, "_action_blk", None), "preset_menu", None)
+        if m is None:
+            return
+        from ui.dcc_header import glyph_icon
+        m.clear()
+        ed = m.addAction(glyph_icon("⚙"), tr("リファレンスプリセットエディタ...", "Reference Preset Editor..."))
+        ed.triggered.connect(lambda _c=False: self._open_preset_editor())
+        names = sorted((self._sm.get_reference_presets() or {}).keys())
+        if names:
+            m.addSeparator()
+        for name in names:
+            sub = m.addMenu(name)
+            a1 = sub.addAction(tr("新規シーンに実行", "Run in a new scene"))
+            a1.triggered.connect(lambda _c=False, n=name: self._run_ref_preset(n, True))
+            a2 = sub.addAction(tr("既存シーンに実行", "Run in the current scene"))
+            a2.triggered.connect(lambda _c=False, n=name: self._run_ref_preset(n, False))
+
+    def _run_ref_preset(self, name: str, new_scene: bool):
+        from ui.preset_editor import preset_apply_code
+        preset = dict((self._sm.get_reference_presets() or {}).get(name) or {})
+        if not preset:
+            return
+        preset.setdefault("name", name)
+        code = preset_apply_code(preset)
+        if new_scene:
+            # Maya の «保存しますか？» を出してから新規シーン（キャンセルなら実行しない）
+            code = ("(lambda m: (m.eval('saveChanges(\"file -force -new\")') and %s) or 'Cancelled')"
+                    "(__import__('maya.mel', fromlist=['mel']))" % code)
+        label = tr("プリセット %s", "Preset %s") % name
+        if self._inside_maya:
+            try:
+                r = eval(code, {})
+                self.statusBar().showMessage("%s: %s" % (label, r), 8000)
+            except Exception as e:
+                QMessageBox.warning(self, label, str(e))
+            return
+        self._maya_send_or_prompt(code, label, log=(tr("プリセット", "Preset"), name))
 
     def _connected_maya_bridge(self):
         """スタンドアロンから適用する時の送信先（接続中の Maya）。無ければ None。"""
