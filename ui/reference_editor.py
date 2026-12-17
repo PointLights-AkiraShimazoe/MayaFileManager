@@ -126,7 +126,7 @@ class ReferenceEditor(QDialog):
         self._apply_btn.clicked.connect(self._apply_to_file)
         foot.addWidget(self._apply_btn)
         self._pending_label = QLabel("")
-        self._pending_label.setStyleSheet("color:%s;" % _tv().get("warning", _tv().get("error", "#e0a040")))
+        self._pending_label.setStyleSheet("color:%s;" % _tv()["warning"])
         foot.addWidget(self._pending_label, 1)
         self._open_btn = QPushButton(tr("開く", "Open"))
         self._open_btn.setToolTip(tr("ファイルは書き換えず、変更を当てて Maya で開く",
