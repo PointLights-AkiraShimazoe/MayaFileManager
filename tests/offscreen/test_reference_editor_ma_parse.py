@@ -165,17 +165,17 @@ def step():
     assert ed._ops[0]["namespace"] == "heroB" and ed._apply_btn.isEnabled()
     assert ed._table.item(0, 1).text() == "heroB", "一覧の表示もその場で変わる"
     assert ed._reset_btn.isEnabled()
-    ed._reset_row()
-    assert ed._ops[0]["namespace"] == "hero" and not ed._apply_btn.isEnabled(), "リセットでファイルの状態に戻る"
+    ed._reset_btn.click()
+    assert ed._ops[0]["namespace"] == "hero" and not ed._apply_btn.isEnabled() and not ed._reset_btn.isEnabled(), "リセットでファイルの状態に戻る"
     # ロード列の 🗑 で削除の印、もう一度で取り消し、リセットでも戻る
     w1 = ed._table.cellWidget(1, 0)
     w1._trash.click()
     for _ in range(5):
         app.processEvents()
     assert ed._ops[1]["delete"] and "1" in ed._pending_label.text()
-    ed._table.selectRow(1)
-    ed._reset_row()
-    assert not ed._ops[1]["delete"], "リセットで削除の印も外れる"
+    ed._table.selectRow(0)
+    ed._reset_btn.click()
+    assert not ed._ops[1]["delete"], "選んでいない行も含め、リセットで削除の印も外れる"
     ed._table.cellWidget(1, 0)._trash.click()
     # ロードのチェックもその場で当たる
     ed._table.cellWidget(0, 0)._cb.setChecked(False)

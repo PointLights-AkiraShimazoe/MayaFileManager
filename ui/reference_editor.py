@@ -6,7 +6,7 @@
 
 * 一覧: ロード・Namespace・ファイル・場所・変更（.ma のテキストを読むだけ。Maya 不要）
 * 2026-12-18（ユーザー指示）: パス・Namespace は打った時点で一覧に当たる（«変更を保存» は無い）。
-  ロード列のチェックとゴミ箱（削除の印）も同じ。«リセット» で選んだ行をファイルの状態に戻す
+  ロード列のチェックとゴミ箱（削除の印）も同じ。«リセット» で全部の行をファイルの状態に戻す
 * «上書き保存»: 印を付けた変更・削除をまとめて .ma に書く（元は .mfm_bak に残す）。ファイルを書き換えるのはこれだけ
 * «開く»: エディタの状態で Maya に開き、エディタは残す（ファイルは保存しない）
 * «開いて閉じる»: 同じく開いてエディタを閉じる／«閉じる»: エディタを閉じる。どれも保存しない
@@ -129,14 +129,6 @@ class ReferenceEditor(QDialog):
         self._ns_edit = QLineEdit()
         self._ns_edit.textEdited.connect(self._edit_live)
         g.addWidget(self._ns_edit, 1, 1, 1, 2)
-        row = QHBoxLayout()
-        self._reset_btn = QPushButton(tr("リセット", "Reset"))
-        self._reset_btn.setToolTip(tr("選んだ行をファイルの状態に戻す（ロード・パス・Namespace・削除の印）",
-                                      "Put the selected row back to the file's state"))
-        self._reset_btn.clicked.connect(self._reset_row)
-        row.addWidget(self._reset_btn)
-        row.addStretch()
-        g.addLayout(row, 2, 0, 1, 3)
         root.addLayout(g)
 
         foot = QHBoxLayout()
@@ -147,6 +139,12 @@ class ReferenceEditor(QDialog):
                                       "Write all changes and removals to the .ma (rewrites the file; the original is kept as .mfm_bak)"))
         self._apply_btn.clicked.connect(self._apply_to_file)
         foot.addWidget(self._apply_btn)
+        # 2026-12-18（ユーザー指示）: リセットは全部の行をファイルの状態に戻す。上書き保存の横に置く
+        self._reset_btn = QPushButton(tr("リセット", "Reset"))
+        self._reset_btn.setToolTip(tr("全部の行をファイルの状態に戻す（ロード・パス・Namespace・削除の印）",
+                                      "Put every row back to the file's state"))
+        self._reset_btn.clicked.connect(self._reset_all)
+        foot.addWidget(self._reset_btn)
         self._pending_label = QLabel("")
         self._pending_label.setStyleSheet("color:%s;" % _tv()["warning"])
         foot.addWidget(self._pending_label, 1)
@@ -250,10 +248,10 @@ class ReferenceEditor(QDialog):
         on = o is not None and not o["delete"]
         for w in (self._path_edit, self._ns_edit, self._browse_btn):
             w.setEnabled(on)
-        self._reset_btn.setEnabled(bool(o and ma_refs.changed(o)))
         pend = [x for x in self._ops if ma_refs.changed(x)]
         nd = sum(1 for x in pend if x["delete"])
         self._apply_btn.setEnabled(bool(pend))
+        self._reset_btn.setEnabled(bool(pend))
         self._pending_label.setText(
             (tr("ファイル未保存: 変更 %d・削除 %d", "Not in the file: %d changed, %d removed") % (len(pend) - nd, nd))
             if pend else "")
@@ -335,6 +333,12 @@ class ReferenceEditor(QDialog):
             if it is not None:
                 it.setText(v)
         self._table.blockSignals(False)
+
+    def _reset_all(self):
+        r = self._row()
+        for o in self._ops:
+            o.update(path=o["orig_path"], namespace=o["orig_namespace"], loaded=o["orig_loaded"], delete=False)
+        self._refresh_row(r)
 
     def _reset_row(self):
         r = self._row()
