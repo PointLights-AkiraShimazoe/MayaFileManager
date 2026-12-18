@@ -20,4 +20,5 @@ IS_PRERELEASE = True
 
 
 def version_string() -> str:
-    return "v%s%s" % (__version__, "（開発版）" if IS_PRERELEASE else "")
+    # 2026-12-18（ユーザー指示）: 表示は «（開発版）» ではなく «Beta»
+    return "v%s%s" % (__version__, " Beta" if IS_PRERELEASE else "")
