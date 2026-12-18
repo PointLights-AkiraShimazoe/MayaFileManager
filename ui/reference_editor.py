@@ -5,12 +5,11 @@
 右クリック › リファレンス の下から、選んだ .ma を対象に開く。
 
 * 一覧: ロード・Namespace・ファイル・場所・変更（.ma のテキストを読むだけ。Maya 不要）
-* 選んだ行のパス・Namespace を直して «変更を保存»（ファイルにはまだ書かない）。
-  «リセット» で読んだ時の値に戻す。«削除» は印を付けるだけ（取り消せる）
+* 2026-12-18（ユーザー指示）: パス・Namespace は打った時点で一覧に当たる（«変更を保存» は無い）。
+  ロード列のチェックと 🗑（削除の印）も同じ。«リセット» で選んだ行をファイルの状態に戻す
 * «上書き保存»: 印を付けた変更・削除をまとめて .ma に書く（元は .mfm_bak に残す）。ファイルを書き換えるのはこれだけ
 * «Maya で開く»: ファイルはそのままで、一覧の状態を当てて Maya で開く
-* «開く» / «開いて閉じる»: ファイルは書き換えず、変更を当てた状態で Maya に開く
-  （問題が無ければ Maya で保存すればよい）
+* «開いて閉じる»: 同じくファイルは書き換えない（問題が無ければ Maya で保存すればよい）
 """
 import os
 from pathlib import Path
@@ -21,7 +20,7 @@ from core import ma_refs
 from core.compat import (
     Qt, QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
     QToolButton, QLineEdit, QTableWidget, QTableWidgetItem, QHeaderView,
-    QAbstractItemView, QMessageBox, QColor,
+    QAbstractItemView, QMessageBox, QColor, QWidget, QCheckBox,
 )
 from ui.dialog_util import pick_open_file
 
@@ -48,13 +47,9 @@ class ReferenceEditor(QDialog):
         self.setMinimumSize(420, 300)
         self.resize(860, 520)
         self._build_ui()
-        # 既定ボタン（Enter で押されるボタン）を作らない。無効時に強調色のまま文字が沈んで読めなくなるため。
-        # Enter はパス・Namespace の欄で «変更を保存» に割り当てる（2026-12-17）
+        # 既定ボタン（Enter で押されるボタン）を作らない。無効時に強調色のまま文字が沈んで読めなくなるため
         for _b in self.findChildren(QPushButton):
             _b.setAutoDefault(False); _b.setDefault(False)
-        for _e in (getattr(self, "_path_edit", None), getattr(self, "_ns_edit", None)):
-            if _e is not None:
-                _e.returnPressed.connect(lambda: self._save_btn.isEnabled() and self._save_row())
         self._load()
 
     # ── 画面 ───────────────────────────────────────────────────────
@@ -100,7 +95,7 @@ class ReferenceEditor(QDialog):
         g.setVerticalSpacing(4)
         g.addWidget(QLabel(tr("パス", "Path")), 0, 0, Qt.AlignRight)
         self._path_edit = QLineEdit()
-        self._path_edit.textEdited.connect(self._sync_buttons)
+        self._path_edit.textEdited.connect(self._edit_live)
         g.addWidget(self._path_edit, 0, 1)
         self._browse_btn = QToolButton()
         self._browse_btn.setText("…")
@@ -109,20 +104,14 @@ class ReferenceEditor(QDialog):
         g.addWidget(self._browse_btn, 0, 2)
         g.addWidget(QLabel("Namespace"), 1, 0, Qt.AlignRight)
         self._ns_edit = QLineEdit()
-        self._ns_edit.textEdited.connect(self._sync_buttons)
+        self._ns_edit.textEdited.connect(self._edit_live)
         g.addWidget(self._ns_edit, 1, 1, 1, 2)
         row = QHBoxLayout()
-        self._save_btn = QPushButton(tr("変更を保存", "Keep change"))
-        self._save_btn.setToolTip(tr("この行の変更を一覧に保存（ファイルにはまだ書かない）",
-                                     "Keep this row's change in the list (not written to the file yet)"))
-        self._save_btn.clicked.connect(self._save_row)
         self._reset_btn = QPushButton(tr("リセット", "Reset"))
-        self._reset_btn.setToolTip(tr("この行を読んだ時の値に戻す", "Put this row back as it was read"))
+        self._reset_btn.setToolTip(tr("選んだ行をファイルの状態に戻す（ロード・パス・Namespace・削除の印）",
+                                      "Put the selected row back to the file's state"))
         self._reset_btn.clicked.connect(self._reset_row)
-        self._del_btn = QPushButton(tr("削除", "Remove"))
-        self._del_btn.clicked.connect(self._toggle_delete)
-        for b in (self._save_btn, self._reset_btn, self._del_btn):
-            row.addWidget(b)
+        row.addWidget(self._reset_btn)
         row.addStretch()
         g.addLayout(row, 2, 0, 1, 3)
         root.addLayout(g)
@@ -177,11 +166,8 @@ class ReferenceEditor(QDialog):
         dim = QColor(_tv()["on_surface_dim"])
         err = QColor(_tv()["error"])
         for r, o in enumerate(self._ops):
-            ld = QTableWidgetItem()
-            ld.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-            ld.setCheckState(Qt.Checked if o["loaded"] else Qt.Unchecked)
-            ld.setToolTip(tr("開く時に読み込む", "Load when opening"))
-            self._table.setItem(r, 0, ld)
+            self._table.setItem(r, 0, QTableWidgetItem(""))
+            self._table.setCellWidget(r, 0, self._load_cell(r, o))
             p = o["path"].replace("\\", "/")
             vals = (o["namespace"], p.rsplit("/", 1)[-1], p.rsplit("/", 1)[0] if "/" in p else "")
             for c, v in enumerate(vals, 1):
@@ -240,16 +226,7 @@ class ReferenceEditor(QDialog):
         on = o is not None and not o["delete"]
         for w in (self._path_edit, self._ns_edit, self._browse_btn):
             w.setEnabled(on)
-        dirty = bool(on and (self._path_edit.text().strip() != o["path"]
-                             or self._ns_edit.text().strip() != o["namespace"]))
-        self._save_btn.setEnabled(dirty)
-        self._reset_btn.setEnabled(bool(o and (ma_refs.changed(o) or dirty)))
-        self._del_btn.setEnabled(o is not None)
-        deleting = bool(o and o["delete"])
-        self._del_btn.setText(tr("削除を取り消す", "Undo remove") if deleting else tr("削除", "Remove"))
-        self._del_btn.setToolTip("" if deleting else tr(
-            "削除の印を付ける。«上書き保存» で .ma から消える／«Maya で開く» ではファイルはそのままで Maya で外して開く",
-            "Mark for removal: «Save to file» removes it from the .ma, «Open in Maya» removes it in Maya only"))
+        self._reset_btn.setEnabled(bool(o and ma_refs.changed(o)))
         pend = [x for x in self._ops if ma_refs.changed(x)]
         nd = sum(1 for x in pend if x["delete"])
         self._apply_btn.setEnabled(bool(pend))
@@ -281,14 +258,61 @@ class ReferenceEditor(QDialog):
             self._path_edit.setText(p.replace("\\", "/"))
             self._sync_buttons()
 
-    def _save_row(self):
+    def _load_cell(self, r, o):
+        """ロード列: 読み込むかのチェックと、削除の印（🗑）。どちらも押した時点で一覧に当たる。"""
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(6, 0, 2, 0)
+        h.setSpacing(2)
+        cb = QCheckBox()
+        cb.setChecked(bool(o["loaded"]))
+        cb.setEnabled(not o["delete"])
+        cb.setToolTip(tr("開く時に読み込む", "Load when opening"))
+        # 一覧を作り直すとこの部品も消えるので、押した処理が終わってから当てる
+        from core.compat import QTimer
+        cb.toggled.connect(lambda on, rr=r: QTimer.singleShot(0, lambda: self._set_loaded(rr, on)))
+        trash = QToolButton()
+        trash.setText("🗑")
+        trash.setAutoRaise(True)
+        trash.setCheckable(True)
+        trash.setChecked(bool(o["delete"]))
+        trash.setToolTip(tr("削除の印（もう一度押すと取り消し）。«Maya で開く» ではファイルはそのままで外して開く／«上書き保存» で .ma から消える",
+                            "Mark for removal (click again to undo). «Open in Maya» removes it in Maya only; «Save to file» removes it from the .ma"))
+        if o["delete"]:
+            trash.setStyleSheet("color:%s;" % _tv()["error"])
+        trash.clicked.connect(lambda _c=False, rr=r: QTimer.singleShot(0, lambda: self._toggle_delete(rr)))
+        h.addWidget(cb)
+        h.addWidget(trash)
+        w._cb, w._trash = cb, trash
+        return w
+
+    def _set_loaded(self, r, on):
+        if 0 <= r < len(self._ops):
+            self._ops[r]["loaded"] = bool(on)
+            self._refresh_row(r)
+
+    def _edit_live(self, *_a):
+        """パス・Namespace は打った時点で一覧に当てる（«変更を保存» は無い。2026-12-18）。"""
         r = self._row()
-        if r < 0:
+        if r < 0 or self._ops[r]["delete"]:
             return
         o = self._ops[r]
-        o["path"] = self._path_edit.text().strip() or o["path"]
+        o["path"] = self._path_edit.text().strip() or o["orig_path"]
         o["namespace"] = self._ns_edit.text().strip()
-        self._refresh_row(r)
+        self._update_row_cells(r)
+        self._sync_buttons()
+
+    def _update_row_cells(self, r):
+        """行の表示だけを直す（入力中の欄の文字やカーソルを動かさない）。"""
+        o = self._ops[r]
+        p = o["path"].replace("\\", "/")
+        self._table.blockSignals(True)
+        for c, v in ((1, o["namespace"]), (2, p.rsplit("/", 1)[-1]), (3, p.rsplit("/", 1)[0] if "/" in p else ""),
+                     (4, self._state_text(o))):
+            it = self._table.item(r, c)
+            if it is not None:
+                it.setText(v)
+        self._table.blockSignals(False)
 
     def _reset_row(self):
         r = self._row()
@@ -298,9 +322,9 @@ class ReferenceEditor(QDialog):
         o.update(path=o["orig_path"], namespace=o["orig_namespace"], loaded=o["orig_loaded"], delete=False)
         self._refresh_row(r)
 
-    def _toggle_delete(self):
-        r = self._row()
-        if r < 0:
+    def _toggle_delete(self, r=None):
+        r = self._row() if r is None or isinstance(r, bool) else r
+        if not (0 <= r < len(self._ops)):
             return
         self._ops[r]["delete"] = not self._ops[r]["delete"]
         self._refresh_row(r)
@@ -324,8 +348,7 @@ class ReferenceEditor(QDialog):
 
     def _take_row_edit(self):
         """«変更を保存» を押していない行の入力も、開く・上書きの前に取り込む。"""
-        if self._save_btn.isEnabled():
-            self._save_row()
+        return      # 入力は打った時点で当たる（2026-12-18）。呼び出し側の互換のため残す
 
     def _apply_to_file(self):
         self._take_row_edit()

@@ -115,29 +115,37 @@ def step():
     ed = ReferenceEditor(ma_file_path=p, run_open=lambda code, label, path: sent.append((label, path)))
     ed.show()
     assert ed._table.rowCount() == 3
-    assert not ed._apply_btn.isEnabled() and not ed._save_btn.isEnabled()
+    assert not ed._apply_btn.isEnabled() and not hasattr(ed, "_save_btn") and not hasattr(ed, "_del_btn")
+    # 2026-12-18: 打った時点で一覧に当たる（«変更を保存» は無い）
     ed._table.selectRow(0)
     ed._ns_edit.setText("heroB")
-    ed._sync_buttons()
-    assert ed._save_btn.isEnabled(), "NS を変えたら «変更を保存» が押せる"
-    ed._save_row()
+    ed._ns_edit.textEdited.emit("heroB")
     assert ed._ops[0]["namespace"] == "heroB" and ed._apply_btn.isEnabled()
+    assert ed._table.item(0, 1).text() == "heroB", "一覧の表示もその場で変わる"
     assert ed._reset_btn.isEnabled()
     ed._reset_row()
-    assert ed._ops[0]["namespace"] == "hero" and not ed._apply_btn.isEnabled(), "リセットで戻る"
-    ed._table.selectRow(1)
-    ed._toggle_delete()
+    assert ed._ops[0]["namespace"] == "hero" and not ed._apply_btn.isEnabled(), "リセットでファイルの状態に戻る"
+    # ロード列の 🗑 で削除の印、もう一度で取り消し、リセットでも戻る
+    w1 = ed._table.cellWidget(1, 0)
+    w1._trash.click()
+    for _ in range(5):
+        app.processEvents()
     assert ed._ops[1]["delete"] and "1" in ed._pending_label.text()
-    # 2026-12-18: «変更を保存» を押さずに入力した Namespace も «Maya で開く» で当たる
-    ed._table.selectRow(0)
-    ed._ns_edit.setText("heroC")
-    ed._sync_buttons()
+    ed._table.selectRow(1)
+    ed._reset_row()
+    assert not ed._ops[1]["delete"], "リセットで削除の印も外れる"
+    ed._table.cellWidget(1, 0)._trash.click()
+    # ロードのチェックもその場で当たる
+    ed._table.cellWidget(0, 0)._cb.setChecked(False)
+    for _ in range(5):
+        app.processEvents()
+    assert ed._ops[0]["loaded"] is False and ed._ops[1]["delete"]
+    ed._table.cellWidget(0, 0)._cb.setChecked(True)
+    for _ in range(5):
+        app.processEvents()
     ed._open(close=False)
-    assert ed._ops[0]["namespace"] == "heroC", "開く前に行の入力を取り込む"
     assert sent and sent[-1][1] == p
     assert ed._open_btn.text() in ("Maya で開く", "Open in Maya") and ed._apply_btn.text() in ("上書き保存", "Save to file")
-    ed._table.selectRow(0)
-    ed._reset_row()
     with open(p, encoding="utf-8") as f:
         assert f.read() == MA, "開くだけではファイルを書き換えない"
     ed._apply_to_file()
