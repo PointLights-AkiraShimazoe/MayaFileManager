@@ -74,9 +74,10 @@ DESTRUCTIVE_HOLD_SEC = 600.0
 def _force_hide(w):
     """閉じたはずの窓が見えたままなら隠して片付ける（2026-12-17）。"""
     try:
-        if w is not None and w.isVisible():
+        if w is not None:
             try:
                 w._running = False
+                w._no_restore = True
             except Exception:
                 pass
             w.hide()

@@ -949,7 +949,10 @@ class StaleBusyDialog(QDialog):
 
     def finish(self):
         self._running = False
+        self._no_restore = True          # コンパクトから開いた時に出し直さない（2026-12-18）
         self.close()
+        self.hide()
+        self.deleteLater()
 
     def closeEvent(self, ev):
         if self._running:

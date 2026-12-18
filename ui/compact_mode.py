@@ -1446,6 +1446,10 @@ class CompactController(QObject):
         for item in kept:
             w, rect = item if isinstance(item, tuple) else (item, None)
             try:
+                # 2026-12-18（ユーザー報告: «シーンを点検しています…» が出たまま）: 畳んでいる間に
+                # 役目を終えた窓（点検・進み具合の窓）を、開いた時に出し直していた
+                if getattr(w, "_no_restore", False) or getattr(w, "_running", None) is False:
+                    continue
                 if rect is not None:
                     w.setAttribute(Qt.WA_Moved, True)   # 中央へ置き直させない
                 w.show()
