@@ -55,6 +55,22 @@ ACTIONS = [
                 "    raise RuntimeError('mGear のガイドを選んでから書き出してください')\n"
                 "from mgear.shifter import io as _mg_io\n_mg_io.export_guide_template(filePath=PATH)\n"),
     },
+    {
+        # 2026-12-18（ユーザー報告: 新規はできるが、既存の .sgt に上書きで書き出せない）:
+        # 既存の .sgt の右クリックから、選んでいるガイドをそのファイルに上書きで書き出す（確認を出す）
+        "id": "mgear_export_template_overwrite",
+        "tool": "mGear",
+        "label": ("選択したガイドをこのファイルに書き出し（上書き）", "Export Selected Guide to This File (overwrite)"),
+        "exts": (".sgt",),
+        "single": True,
+        "confirm": ("%s を、選んでいるガイドで上書きします。よろしいですか？",
+                    "Overwrite %s with the selected guide?"),
+        "probe": "callable(getattr(__import__('mgear.shifter.io', fromlist=['io']), 'export_guide_template', None))",
+        "run": ("import maya.cmds as _c\n"
+                "if not (_c.ls(selection=True) or []):\n"
+                "    raise RuntimeError('mGear のガイドを選んでから書き出してください')\n"
+                "from mgear.shifter import io as _mg_io\n_mg_io.export_guide_template(filePath=PATH)\n"),
+    },
 ]
 
 _PROBE_SRC = """

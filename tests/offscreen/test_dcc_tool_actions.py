@@ -17,6 +17,7 @@ EXPECT = {
     "mgear_build_from_template": (".sgt", _MG(build_from_file=lambda **k: None)),
     "mgear_import_template": (".sgt", _MG(import_guide_template=lambda *a, **k: None)),
     "mgear_export_template": (None, _MG(export_guide_template=lambda **k: None)),
+    "mgear_export_template_overwrite": (".sgt", _MG(export_guide_template=lambda **k: None)),
 }
 
 
@@ -58,7 +59,7 @@ def step():
     print("probe: feature detection OK")
     # 対象の拡張子・単一選択
     avail = {i: True for i in ids}
-    assert [a["id"] for a in dta.matching(["D:/w/a.sgt"], avail)] == ["mgear_build_from_template", "mgear_import_template"]
+    assert [a["id"] for a in dta.matching(["D:/w/a.sgt"], avail)] == ["mgear_build_from_template", "mgear_import_template", "mgear_export_template_overwrite"]
     assert [e for e, _a in dta.export_exts(avail)] == [".sgt"] and dta.export_exts({}) == []
     assert dta.matching(["D:/w/a.sgt", "D:/w/b.sgt"], avail) == []          # single
     assert dta.matching(["D:/w/a.ma"], avail) == []

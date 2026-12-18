@@ -1953,6 +1953,12 @@ class MainWindowDccMixin:
 
     def _run_tool_action(self, action, paths, label):
         from core import dcc_tool_actions as dta
+        cf = action.get("confirm")
+        if cf and paths:
+            from core.i18n import tr as _tr
+            if QMessageBox.question(self, label, _tr(cf[0], cf[1]) % Path(paths[0]).name,
+                                    QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
+                return
         if self._maya_send_or_prompt(dta.run_code(action, paths), label, log=(label, paths[0])):
             QTimer.singleShot(400, self._focus_connected_maya)
 
