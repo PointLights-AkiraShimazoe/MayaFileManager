@@ -556,7 +556,8 @@ class P4Provider(Provider):
     _SKIP_MARKERS = ("can't add existing file", "currently opened for add",
                      "already opened for edit", "can't edit (already opened",
                      "file(s) up-to-date", "file(s) not opened on this client",
-                     "no file(s) to reconcile", "can't add (already opened")
+                     "no file(s) to reconcile", "can't add (already opened",
+                     "already opened for delete", "currently opened for delete")
     # 実際に何かが行われた行
     _OK_MARKERS = ("opened for ", "reverted", "added as ", "refreshing ",
                    "updating ", "deleted as ", "- opened", "submitted")
@@ -700,6 +701,15 @@ class P4Provider(Provider):
             co,
             (tr("追加（p4 add）", "Add (p4 add)"),
              self._cli(["add"] + rpaths, cwd, tr("追加", "Add"), file_from=1)),
+            # 2026-12-18（ユーザー指示）: 削除（p4 delete）。サブミットで確定するまでは revert で戻せる
+            (tr("削除（p4 delete）", "Delete (p4 delete)"),
+             self._cli(["delete"] + rpaths, cwd, tr("削除", "Delete"), file_from=1),
+             {"confirm": tr("%d 件を削除の対象にします（作業フォルダのファイルは消えます）。"
+                            "サブミットで確定し、それまでは «変更を元に戻す» で戻せます。よろしいですか？"
+                            % len(paths),
+                            "Mark %d file(s) for delete (the local files are removed). "
+                            "It is final on submit; until then Revert brings them back. Continue?"
+                            % len(paths))}),
             (tr("最新を取得（p4 sync）", "Get latest (p4 sync)"),
              self._cli(["sync"] + rpaths, cwd, tr("最新を取得", "Sync"), file_from=1)),
             (tr("変更を元に戻す（p4 revert）", "Revert (p4 revert)"),

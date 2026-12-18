@@ -46,7 +46,7 @@ sent = []
 p.run_cli_async = lambda cmd, cwd, what, **k: sent.append((what, list(cmd)))
 acts = p.actions(root, [sub])
 labels = [a[0] for a in acts if a[0]]
-for want in ("追加", "チェックアウト", "最新を取得", "変更を元に戻す"):
+for want in ("追加", "削除", "チェックアウト", "最新を取得", "変更を元に戻す"):
     hit = [a for a in acts if a[0] and want in a[0]]
     assert hit, ("%s の項目が無い" % want, labels)
     sent.clear()
@@ -57,6 +57,12 @@ for want in ("追加", "チェックアウト", "最新を取得", "変更を元
         ("%s がフォルダを再帰で渡していない" % want, cmd)
     assert sub not in cmd, ("%s が素のフォルダパスを渡している" % want, cmd)
 print("add / checkout / sync / revert all pass <dir>/...: OK")
+# 2026-12-18: 削除（p4 delete）は確認を出してから
+dl = [a for a in acts if a[0] and "p4 delete" in a[0]][0]
+assert len(dl) > 2 and dl[2].get("confirm"), ("削除に確認が無い", dl)
+sent.clear(); dl[1]()
+assert "delete" in sent[0][1], sent
+print("delete (p4 delete) with a confirmation: OK")
 
 # ── 3) 「一部は対象外」を失敗にしないこと ─────────────────────────────
 mixed = (
