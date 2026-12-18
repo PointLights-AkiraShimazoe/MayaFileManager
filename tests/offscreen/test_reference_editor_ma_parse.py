@@ -145,7 +145,8 @@ def step():
         app.processEvents()
     ed._open(close=False)
     assert sent and sent[-1][1] == p
-    assert ed._open_btn.text() in ("Maya で開く", "Open in Maya") and ed._apply_btn.text() in ("上書き保存", "Save to file")
+    assert [b.text() for b in (ed._open_btn, ed._open_close_btn, ed._close_btn)] in (["開く", "開いて閉じる", "閉じる"], ["Open", "Open and close", "Close"])
+    assert ed._apply_btn.text() in ("上書き保存", "Save to file")
     with open(p, encoding="utf-8") as f:
         assert f.read() == MA, "開くだけではファイルを書き換えない"
     ed._apply_to_file()

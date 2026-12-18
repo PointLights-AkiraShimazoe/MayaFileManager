@@ -6,10 +6,10 @@
 
 * 一覧: ロード・Namespace・ファイル・場所・変更（.ma のテキストを読むだけ。Maya 不要）
 * 2026-12-18（ユーザー指示）: パス・Namespace は打った時点で一覧に当たる（«変更を保存» は無い）。
-  ロード列のチェックと 🗑（削除の印）も同じ。«リセット» で選んだ行をファイルの状態に戻す
+  ロード列のチェックとゴミ箱（削除の印）も同じ。«リセット» で選んだ行をファイルの状態に戻す
 * «上書き保存»: 印を付けた変更・削除をまとめて .ma に書く（元は .mfm_bak に残す）。ファイルを書き換えるのはこれだけ
-* «Maya で開く»: ファイルはそのままで、一覧の状態を当てて Maya で開く
-* «開いて閉じる»: 同じくファイルは書き換えない（問題が無ければ Maya で保存すればよい）
+* «開く»: エディタの状態で Maya に開き、エディタは残す（ファイルは保存しない）
+* «開いて閉じる»: 同じく開いてエディタを閉じる／«閉じる»: エディタを閉じる。どれも保存しない
 """
 import os
 from pathlib import Path
@@ -31,6 +31,29 @@ def _tv():
 
 
 COLS = ("load", "ns", "file", "dir", "state")
+
+
+def _trash_icon(color, size=16):
+    """ゴミ箱のアイコン（絵文字は環境で出ないことがあるので描く）。"""
+    from core.compat import QPixmap, QPainter, QIcon, QPen
+    pm = QPixmap(size * 2, size * 2)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color))
+    pen.setWidthF(2.4)
+    p.setPen(pen)
+    k = size * 2 / 32.0
+    p.drawLine(int(7 * k), int(9 * k), int(25 * k), int(9 * k))          # ふた
+    p.drawLine(int(13 * k), int(6 * k), int(19 * k), int(6 * k))         # 取っ手
+    p.drawLine(int(13 * k), int(6 * k), int(13 * k), int(9 * k))
+    p.drawLine(int(19 * k), int(6 * k), int(19 * k), int(9 * k))
+    p.drawRoundedRect(int(9 * k), int(11 * k), int(14 * k), int(16 * k), 2 * k, 2 * k)   # 箱
+    p.drawLine(int(14 * k), int(15 * k), int(14 * k), int(23 * k))
+    p.drawLine(int(18 * k), int(15 * k), int(18 * k), int(23 * k))
+    p.end()
+    pm.setDevicePixelRatio(2.0)
+    return QIcon(pm)
 
 
 class ReferenceEditor(QDialog):
@@ -118,7 +141,7 @@ class ReferenceEditor(QDialog):
 
         foot = QHBoxLayout()
         # 2026-12-18（ユーザー: «適用» で上書きされるのか分からない。状態を変えて開いてみたいだけの時の操作が
-        # 分からない）: ファイルを書き換えるのは «上書き保存» だけ。«Maya で開く» はファイルをそのままにする
+        # 分からない）: ファイルを書き換えるのは «上書き保存» だけ。«開く»・«開いて閉じる»・«閉じる» は保存しない
         self._apply_btn = QPushButton(tr("上書き保存", "Save to file"))
         self._apply_btn.setToolTip(tr("変更・削除をまとめて .ma に書き込む（ファイルを書き換える。元は .mfm_bak に残す）",
                                       "Write all changes and removals to the .ma (rewrites the file; the original is kept as .mfm_bak)"))
@@ -127,18 +150,19 @@ class ReferenceEditor(QDialog):
         self._pending_label = QLabel("")
         self._pending_label.setStyleSheet("color:%s;" % _tv()["warning"])
         foot.addWidget(self._pending_label, 1)
-        self._open_btn = QPushButton(tr("Maya で開く", "Open in Maya"))
-        self._open_btn.setToolTip(tr("ファイルは書き換えない。一覧の状態（ロード・Namespace・パス・削除）を当てて Maya で開く",
-                                     "Does not rewrite the file: opens in Maya with the list's state applied"))
+        # 2026-12-18（ユーザー指示）: 開く／開いて閉じる／閉じる。どれもファイルは保存しない
+        self._open_btn = QPushButton(tr("開く", "Open"))
+        self._open_btn.setToolTip(tr("エディタの状態で Maya に開き、エディタは残す（ファイルは保存しない）",
+                                     "Open in Maya with the editor's state and keep the editor (the file is not saved)"))
         self._open_btn.clicked.connect(lambda: self._open(close=False))
         self._open_close_btn = QPushButton(tr("開いて閉じる", "Open and close"))
-        self._keep_lbl = QLabel(tr("ファイルはそのまま", "File unchanged"))
-        self._keep_lbl.setEnabled(False)
-        self._open_close_btn.setToolTip(self._open_btn.toolTip())
+
+        self._open_close_btn.setToolTip(tr("エディタの状態で Maya に開き、エディタを閉じる（ファイルは保存しない）",
+                                           "Open in Maya with the editor's state and close the editor (the file is not saved)"))
         self._open_close_btn.clicked.connect(lambda: self._open(close=True))
         self._close_btn = QPushButton(tr("閉じる", "Close"))
-        self._close_btn.clicked.connect(self.close)
-        foot.addWidget(self._keep_lbl)
+        self._close_btn.setToolTip(tr("エディタを閉じる（ファイルは保存しない）", "Close the editor (the file is not saved)"))
+        self._close_btn.clicked.connect(self._close_clicked)
         for b in (self._open_btn, self._open_close_btn, self._close_btn):
             foot.addWidget(b)
         root.addLayout(foot)
@@ -272,14 +296,12 @@ class ReferenceEditor(QDialog):
         from core.compat import QTimer
         cb.toggled.connect(lambda on, rr=r: QTimer.singleShot(0, lambda: self._set_loaded(rr, on)))
         trash = QToolButton()
-        trash.setText("🗑")
+        trash.setIcon(_trash_icon(_tv()["error"] if o["delete"] else _tv()["on_surface_dim"]))
         trash.setAutoRaise(True)
         trash.setCheckable(True)
         trash.setChecked(bool(o["delete"]))
-        trash.setToolTip(tr("削除の印（もう一度押すと取り消し）。«Maya で開く» ではファイルはそのままで外して開く／«上書き保存» で .ma から消える",
-                            "Mark for removal (click again to undo). «Open in Maya» removes it in Maya only; «Save to file» removes it from the .ma"))
-        if o["delete"]:
-            trash.setStyleSheet("color:%s;" % _tv()["error"])
+        trash.setToolTip(tr("削除の印（もう一度押すと取り消し）。«開く» ではファイルはそのままで外して開く／«上書き保存» で .ma から消える",
+                            "Mark for removal (click again to undo). «Open» removes it in Maya only; «Save to file» removes it from the .ma"))
         trash.clicked.connect(lambda _c=False, rr=r: QTimer.singleShot(0, lambda: self._toggle_delete(rr)))
         h.addWidget(cb)
         h.addWidget(trash)
@@ -391,6 +413,11 @@ class ReferenceEditor(QDialog):
                                     QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
                 return
         self._load()
+
+    def _close_clicked(self):
+        """«閉じる»: 保存せずに閉じる（聞かない。2026-12-18 ユーザー指示）。"""
+        self._discard_ok = True
+        self.close()
 
     def closeEvent(self, ev):
         if not self._discard_ok and any(ma_refs.changed(o) for o in self._ops):
