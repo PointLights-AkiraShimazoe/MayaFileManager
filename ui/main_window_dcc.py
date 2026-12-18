@@ -2068,6 +2068,11 @@ class MainWindowDccMixin:
         from ui.stale_plugin_dialog import StalePluginDialog, RUN, SKIP
         preset = self._stale_preset_name()
         rules = self._sm.get_stale_rules(preset) if hasattr(self._sm, "get_stale_rules") else {}
+        from core import scene_cleanup as _sc
+        if not _sc.needs_dialog(info, rules):
+            # 2026-12-18（ユーザー指示）: 決めること・やることが無ければ窓を出さずにそのまま開く
+            _sc.clog("問題なし（登録どおり残す・情報だけ）: 窓を出さずに開く %s" % path)
+            return go()
         d = StalePluginDialog(info, kind, parent=self, rules=rules, preset=preset)
         # モーダルのまま: 答えが出るまで «開く» を送れない（開いた後では消しても
         # Maya のエラーは出てしまう）。

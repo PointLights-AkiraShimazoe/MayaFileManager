@@ -255,6 +255,32 @@ def _check(path, available, budget_sec=1.5):
     return info
 
 
+def needs_dialog(info, rules):
+    """クリーンアップの窓を出すか。2026-12-18（ユーザー指示: 何も問題が無い時は開かずに Maya で開く）。
+
+    出すのは «決めること・やること» がある時だけ:
+      * プラグイン: 未判別、または «削除» と登録したもの（«残す» と登録したものは問題ではない）
+      * USD・techniqueEnum・lockNode: 未判別、または «残す／何もしない» 以外に登録したもの
+    フレームレートの違いは情報だけ（直さない）なので、それだけなら出さない。"""
+    if not isinstance(info, dict):
+        return False
+    from core import cleanup_rules as cr
+    prules = {k.lower(): v for k, v in cr.plugin_rules(rules).items()}
+    names = list(info.get("top") or []) + list((info.get("refs") or {}).keys())
+    for n in names:
+        r = prules.get(str(n).lower())
+        if r is None or r.get("remove"):
+            return True
+    cl = cr.cleanup_rules(rules)
+    for _p, e in (info.get("extras") or {}).items():
+        for item in cr.ITEMS:
+            if e.get(item):
+                saved = cl.get(item)
+                if saved is None or saved != "keep":
+                    return True
+    return False
+
+
 # ── 書き換え ─────────────────────────────────────────────────
 def apply(path, ops, progress=None):
     """ops = {"plugins": [名前], "usd": "remove"|"require"|None, "techenum": bool, "locknode": bool}。
