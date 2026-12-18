@@ -7,7 +7,8 @@
 * 一覧: ロード・Namespace・ファイル・場所・変更（.ma のテキストを読むだけ。Maya 不要）
 * 選んだ行のパス・Namespace を直して «変更を保存»（ファイルにはまだ書かない）。
   «リセット» で読んだ時の値に戻す。«削除» は印を付けるだけ（取り消せる）
-* «ファイルに適用»: 印を付けた変更・削除をまとめて .ma に書く（元は .mfm_bak に残す）
+* «上書き保存»: 印を付けた変更・削除をまとめて .ma に書く（元は .mfm_bak に残す）。ファイルを書き換えるのはこれだけ
+* «Maya で開く»: ファイルはそのままで、一覧の状態を当てて Maya で開く
 * «開く» / «開いて閉じる»: ファイルは書き換えず、変更を当てた状態で Maya に開く
   （問題が無ければ Maya で保存すればよい）
 """
@@ -66,7 +67,7 @@ class ReferenceEditor(QDialog):
         self._reload_btn = QToolButton()
         self._reload_btn.setText("🔄")
         self._reload_btn.setAutoRaise(True)
-        self._reload_btn.setToolTip(tr("ファイルから読み直す（未適用の変更は消える）",
+        self._reload_btn.setToolTip(tr("ファイルから読み直す（ファイルに書いていない変更は消える）",
                                        "Reload from the file (unapplied changes are discarded)"))
         self._reload_btn.clicked.connect(self._reload_clicked)
         top.addWidget(self._reload_btn)
@@ -127,23 +128,28 @@ class ReferenceEditor(QDialog):
         root.addLayout(g)
 
         foot = QHBoxLayout()
-        self._apply_btn = QPushButton(tr("ファイルに適用", "Apply to file"))
-        self._apply_btn.setToolTip(tr("変更・削除をまとめて .ma に書き込む（元は .mfm_bak に残す）",
-                                      "Write all changes and removals to the .ma (the original is kept as .mfm_bak)"))
+        # 2026-12-18（ユーザー: «適用» で上書きされるのか分からない。状態を変えて開いてみたいだけの時の操作が
+        # 分からない）: ファイルを書き換えるのは «上書き保存» だけ。«Maya で開く» はファイルをそのままにする
+        self._apply_btn = QPushButton(tr("上書き保存", "Save to file"))
+        self._apply_btn.setToolTip(tr("変更・削除をまとめて .ma に書き込む（ファイルを書き換える。元は .mfm_bak に残す）",
+                                      "Write all changes and removals to the .ma (rewrites the file; the original is kept as .mfm_bak)"))
         self._apply_btn.clicked.connect(self._apply_to_file)
         foot.addWidget(self._apply_btn)
         self._pending_label = QLabel("")
         self._pending_label.setStyleSheet("color:%s;" % _tv()["warning"])
         foot.addWidget(self._pending_label, 1)
-        self._open_btn = QPushButton(tr("開く", "Open"))
-        self._open_btn.setToolTip(tr("ファイルは書き換えず、変更を当てて Maya で開く",
-                                     "Open in Maya with the changes, without rewriting the file"))
+        self._open_btn = QPushButton(tr("Maya で開く", "Open in Maya"))
+        self._open_btn.setToolTip(tr("ファイルは書き換えない。一覧の状態（ロード・Namespace・パス・削除）を当てて Maya で開く",
+                                     "Does not rewrite the file: opens in Maya with the list's state applied"))
         self._open_btn.clicked.connect(lambda: self._open(close=False))
         self._open_close_btn = QPushButton(tr("開いて閉じる", "Open and close"))
+        self._keep_lbl = QLabel(tr("ファイルはそのまま", "File unchanged"))
+        self._keep_lbl.setEnabled(False)
         self._open_close_btn.setToolTip(self._open_btn.toolTip())
         self._open_close_btn.clicked.connect(lambda: self._open(close=True))
         self._close_btn = QPushButton(tr("閉じる", "Close"))
         self._close_btn.clicked.connect(self.close)
+        foot.addWidget(self._keep_lbl)
         for b in (self._open_btn, self._open_close_btn, self._close_btn):
             foot.addWidget(b)
         root.addLayout(foot)
@@ -209,7 +215,7 @@ class ReferenceEditor(QDialog):
         if o["namespace"] != o["orig_namespace"]:
             parts.append("NS")
         if o["loaded"] != o["orig_loaded"]:
-            parts.append(tr("ロード", "Load"))
+            parts.append(tr("ロード", "Load") if o["loaded"] else tr("アンロード", "Unload"))
         return "・".join(parts)
 
     # ── 選択・編集 ─────────────────────────────────────────────────
@@ -242,13 +248,13 @@ class ReferenceEditor(QDialog):
         deleting = bool(o and o["delete"])
         self._del_btn.setText(tr("削除を取り消す", "Undo remove") if deleting else tr("削除", "Remove"))
         self._del_btn.setToolTip("" if deleting else tr(
-            "削除の印を付ける。«ファイルに適用» で .ma から消える／«開く» では Maya で外して開く",
-            "Mark for removal: «Apply to file» removes it from the .ma, «Open» removes it in Maya"))
+            "削除の印を付ける。«上書き保存» で .ma から消える／«Maya で開く» ではファイルはそのままで Maya で外して開く",
+            "Mark for removal: «Save to file» removes it from the .ma, «Open in Maya» removes it in Maya only"))
         pend = [x for x in self._ops if ma_refs.changed(x)]
         nd = sum(1 for x in pend if x["delete"])
         self._apply_btn.setEnabled(bool(pend))
         self._pending_label.setText(
-            (tr("未適用: 変更 %d・削除 %d", "Not applied: %d changed, %d removed") % (len(pend) - nd, nd))
+            (tr("ファイル未保存: 変更 %d・削除 %d", "Not in the file: %d changed, %d removed") % (len(pend) - nd, nd))
             if pend else "")
         has_run = callable(self._run_open) and bool(self._path)
         self._open_btn.setEnabled(has_run)
@@ -316,14 +322,20 @@ class ReferenceEditor(QDialog):
                               else tr("・アンロード: %s", "- Unload: %s")) % name)
         return "\n".join(lines)
 
+    def _take_row_edit(self):
+        """«変更を保存» を押していない行の入力も、開く・上書きの前に取り込む。"""
+        if self._save_btn.isEnabled():
+            self._save_row()
+
     def _apply_to_file(self):
+        self._take_row_edit()
         pend = [o for o in self._ops if ma_refs.changed(o)]
         if not pend or not self._path:
             return
         ret = QMessageBox.question(
-            self, tr("ファイルに適用", "Apply to file"),
-            tr("次の変更を %s に書き込みます。元のファイルは .mfm_bak に残します。\n\n%s",
-               "Write these changes to %s. The original is kept as .mfm_bak.\n\n%s")
+            self, tr("上書き保存", "Save to file"),
+            tr("%s を上書きして、次の変更を書き込みます。元のファイルは .mfm_bak に残します。\n\n%s",
+               "Overwrite %s with these changes. The original is kept as .mfm_bak.\n\n%s")
             % (Path(self._path).name, self._describe(pend)),
             QMessageBox.Yes | QMessageBox.Cancel)
         if ret != QMessageBox.Yes:
@@ -331,7 +343,7 @@ class ReferenceEditor(QDialog):
         try:
             ma_refs.apply_to_file(self._path, self._ops)
         except Exception as e:
-            QMessageBox.critical(self, tr("ファイルに適用", "Apply to file"),
+            QMessageBox.critical(self, tr("上書き保存", "Save to file"),
                                  tr("書き込めませんでした: %s", "Could not write: %s") % e)
             return
         self._load()
@@ -339,6 +351,7 @@ class ReferenceEditor(QDialog):
     def _open(self, close: bool):
         if not callable(self._run_open) or not self._path:
             return
+        self._take_row_edit()
         msg = tr("現在のシーンに未保存の変更があります。\n破棄して開きますか？",
                  "The current scene has unsaved changes.\nDiscard and open?")
         code = ma_refs.open_code(self._path, list(self._ops), msg)
@@ -350,7 +363,7 @@ class ReferenceEditor(QDialog):
     def _reload_clicked(self):
         if any(ma_refs.changed(o) for o in self._ops):
             if QMessageBox.question(self, tr("読み直す", "Reload"),
-                                    tr("未適用の変更を破棄して読み直しますか？",
+                                    tr("ファイルに書いていない変更を破棄して読み直しますか？",
                                        "Discard the unapplied changes and reload?"),
                                     QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
                 return
@@ -359,7 +372,7 @@ class ReferenceEditor(QDialog):
     def closeEvent(self, ev):
         if not self._discard_ok and any(ma_refs.changed(o) for o in self._ops):
             if QMessageBox.question(self, tr("閉じる", "Close"),
-                                    tr("未適用の変更があります。破棄して閉じますか？",
+                                    tr("ファイルに書いていない変更があります。破棄して閉じますか？",
                                        "There are unapplied changes. Discard them and close?"),
                                     QMessageBox.Yes | QMessageBox.Cancel) != QMessageBox.Yes:
                 ev.ignore()

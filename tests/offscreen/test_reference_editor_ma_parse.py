@@ -128,8 +128,16 @@ def step():
     ed._table.selectRow(1)
     ed._toggle_delete()
     assert ed._ops[1]["delete"] and "1" in ed._pending_label.text()
+    # 2026-12-18: «変更を保存» を押さずに入力した Namespace も «Maya で開く» で当たる
+    ed._table.selectRow(0)
+    ed._ns_edit.setText("heroC")
+    ed._sync_buttons()
     ed._open(close=False)
+    assert ed._ops[0]["namespace"] == "heroC", "開く前に行の入力を取り込む"
     assert sent and sent[-1][1] == p
+    assert ed._open_btn.text() in ("Maya で開く", "Open in Maya") and ed._apply_btn.text() in ("上書き保存", "Save to file")
+    ed._table.selectRow(0)
+    ed._reset_row()
     with open(p, encoding="utf-8") as f:
         assert f.read() == MA, "開くだけではファイルを書き換えない"
     ed._apply_to_file()
