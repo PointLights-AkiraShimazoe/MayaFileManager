@@ -103,6 +103,48 @@ def step():
     assert ((), {"loadReference": "camRN"}) not in flat             # アンロード指定は読み込まない
     print("open with changes: OK")
 
+    # 2026-12-18（ユーザー報告）: Maya はアンロードのリファレンスの NS 変更を受け付けない。
+    # それで以前は残りが全部止まり、削除もロードもされなかった。1 件の失敗で止めない／NS は読み込んでから
+    class _Strict(_Cmds):
+        def __init__(s):
+            s.loaded = set()
+        def file(s, *a, **k):
+            calls.append((a, tuple(sorted(k.items()))))
+            if k.get("q"):
+                return False
+            if k.get("loadReference"):
+                s.loaded.add(k["loadReference"])
+            if k.get("unloadReference"):
+                s.loaded.discard(k["unloadReference"])
+            if k.get("edit") and "namespace" in k:
+                rn = a[0].rsplit("/", 1)[-1]
+                if rn not in s.loaded:
+                    raise RuntimeError("cannot rename namespace of unloaded reference")
+            return None
+        def referenceQuery(s, rn, **k):
+            if k.get("isLoaded"):
+                return rn in s.loaded
+            return "D:/x/" + rn
+    ops2 = [dict(o) for o in ops]
+    for o in ops2:
+        if o["node"] == "camRN":
+            o["namespace"] = "camB"                     # アンロード指定のまま NS を変える
+    calls[:] = []
+    cm2 = _Strict()
+    sys.modules["maya"] = maya
+    sys.modules["maya.cmds"] = cm2
+    maya.cmds = cm2
+    try:
+        r = eval(ma_refs.open_code("D:/Work/SF/sc03/sh020.ma", ops2, "msg"), {})
+    finally:
+        sys.modules.pop("maya", None)
+        sys.modules.pop("maya.cmds", None)
+    flat = [(a, dict(k)) for a, k in calls]
+    assert ((), {"removeReference": True, "referenceNode": "bagRN"}) in flat, "削除される"
+    assert (("D:/x/camRN",), {"edit": True, "namespace": "camB"}) in flat, "アンロード指定でも NS は変わる"
+    assert "camRN" not in cm2.loaded and "heroRN" in cm2.loaded, "NS を変えた後はアンロードに戻し、ロード指定は読み込む"
+    print("open with changes (strict Maya): OK")
+
     # ── 画面 ──
     d = tmpdir()
     p = os.path.join(d, "shot.ma")

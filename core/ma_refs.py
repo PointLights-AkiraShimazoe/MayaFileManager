@@ -215,28 +215,65 @@ def _mfm_refopen(path, ops, msg):
         if (cmds.file(q=True, sceneName=True) or '').replace('\\', '/').lower() != path.replace('\\', '/').lower():
             raise
         print('[Maya File Manager] 開く時のエラー（続行）: %s' % e)
-    done = []
+    # 2026-12-18（ユーザー報告: 削除したのにアンロードで残る・NS を変えただけのカメラもアンロード）:
+    # 1 件でも失敗すると残りが全部止まっていた（アンロードのままの NS 変更は Maya が受け付けない）。
+    # 順番を «削除 → パス → ロード → NS → アンロード» にし、1 件ずつ失敗しても続ける。
+    done, errs = [], []
+
+    def _try(what, fn):
+        try:
+            fn()
+            done.append(what)
+        except Exception as e:
+            errs.append('%s: %s' % (what, e))
+
+    live = []
     for o in ops:
         rn = o['node']
         if not rn or not cmds.objExists(rn):
-            print('[Maya File Manager] リファレンスノードが見つかりません: %s' % rn)
+            errs.append('リファレンスノードが見つかりません: %s' % rn)
             continue
         if o.get('delete'):
-            cmds.file(removeReference=True, referenceNode=rn)
-            done.append('remove ' + rn)
-            continue
+            _try('remove ' + rn, lambda rn=rn: cmds.file(removeReference=True, referenceNode=rn))
+        else:
+            live.append(o)
+    for o in live:
+        rn = o['node']
         if o['path'] != o['orig_path']:
-            cmds.file(o['path'], loadReference=rn)
-            done.append('path ' + rn)
+            _try('path ' + rn, lambda o=o, rn=rn: cmds.file(o['path'], loadReference=rn))
+    for o in live:
+        rn = o['node']
+        ns_change = o['namespace'] != o['orig_namespace']
+        try:
+            loaded = cmds.referenceQuery(rn, isLoaded=True)
+        except Exception:
+            loaded = False
+        # NS を変えるには一度読み込む必要がある（アンロード指定なら後で外す）
+        if (o['loaded'] or ns_change) and not loaded:
+            _try('load ' + rn, lambda rn=rn: cmds.file(loadReference=rn))
+    for o in live:
+        rn = o['node']
         if o['namespace'] != o['orig_namespace']:
-            f = cmds.referenceQuery(rn, filename=True)
-            cmds.file(f, edit=True, namespace=o['namespace'])
-            done.append('ns ' + rn)
-        loaded = cmds.referenceQuery(rn, isLoaded=True)
-        if o['loaded'] and not loaded:
-            cmds.file(loadReference=rn)
-        elif not o['loaded'] and loaded:
-            cmds.file(unloadReference=rn)
+            def _ns(rn=rn, new=o['namespace']):
+                f = cmds.referenceQuery(rn, filename=True)
+                cmds.file(f, edit=True, namespace=new)
+            _try('ns ' + rn, _ns)
+    for o in live:
+        rn = o['node']
+        if not o['loaded']:
+            try:
+                loaded = cmds.referenceQuery(rn, isLoaded=True)
+            except Exception:
+                loaded = False
+            if loaded:
+                _try('unload ' + rn, lambda rn=rn: cmds.file(unloadReference=rn))
+    for e in errs:
+        print('[Maya File Manager] リファレンスの変更に失敗: %s' % e)
+    if errs:
+        try:
+            cmds.warning('[Maya File Manager] リファレンスの変更 %d 件に失敗しました（スクリプトエディタに詳細）' % len(errs))
+        except Exception:
+            pass
     print('[Maya File Manager] リファレンスを変更して開きました（ファイルは未保存）: %s' % ', '.join(done))
     return 'Opened'
 '''
