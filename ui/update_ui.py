@@ -117,6 +117,16 @@ class UpdateController(QObject):
 
         def work():
             try:
+                # 2026-12-18（ユーザー報告: HTTP Error 404）: 見つけた後にそのリリースが取り下げ・差し替え
+                # られていると、覚えていた URL が無い。押した時に最新をもう一度聞いてから落とす
+                fresh = updater.check_for_update()
+                if fresh:
+                    self._info = fresh
+                    state["tag"] = fresh["tag"]
+                elif fresh is None and updater.fetch_latest() is not None:
+                    state["uptodate"] = True
+                    state["done"] = True
+                    return
                 state["path"] = updater.download(
                     self._info,
                     progress=lambda d, t: state.__setitem__("pct", int(d * 100 / t) if t else 0),
@@ -135,6 +145,12 @@ class UpdateController(QObject):
             timer.stop()
             dlg.close()
             self._busy = False
+            if state.get("uptodate"):
+                self._on_found(None)
+                QMessageBox.information(self._win, tr("更新", "Update"),
+                                        tr("今の版が最新です（見つけた版は取り下げられました）。",
+                                           "You already have the latest version (the release found earlier was withdrawn)."))
+                return
             if state["err"] is not None:
                 if isinstance(state["err"], updater.Cancelled):
                     return

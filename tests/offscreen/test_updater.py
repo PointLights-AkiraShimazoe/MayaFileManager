@@ -172,7 +172,11 @@ check(opened == [info["page"]], "zip 版・開発版はリリースのページ�
 calls = []
 up.can_self_update = lambda: True
 up.installed_exe = lambda: r"C:\Apps\MayaFileManager\MayaFileManager.exe"
-up.download = lambda inf, progress=None, cancelled=None, timeout=30: (progress(5, 10), r"C:\Temp\u\Setup.exe")[1]
+# 2026-12-18（ユーザー報告: 404）: 押した時に最新を聞き直し、差し替わっていればそちらを落とす
+fresh = dict(info, tag="v0.9.99", setup_url="https://x/MayaFileManager_v0.9.99_Setup.exe")
+up.check_for_update = lambda timeout=15: fresh
+got = []
+up.download = lambda inf, progress=None, cancelled=None, timeout=30: (got.append(inf["tag"]), progress(5, 10), r"C:\Temp\u\Setup.exe")[2]
 up.run_installer = lambda setup: calls.append(("installer", setup))
 closed = []
 win.close = lambda: closed.append("close")
@@ -188,6 +192,23 @@ finally:
 check(calls == [("installer", r"C:\Temp\u\Setup.exe")],
       "インストール版は落とした Setup でインストーラを起動（%r）" % (calls,))
 check(closed == ["close"] and uu_quit == ["quit"], "インストーラに任せて Manager を終了する")
+check(got == ["v0.9.99"], "押した時に聞き直した最新を落とす（%r）" % (got,))
+
+# 見つけた版が取り下げられ、今が最新なら落とさずに知らせる
+import ui.update_ui as _uu
+infos = []
+_uu_qmb = __import__("core.compat", fromlist=["QMessageBox"]).QMessageBox
+_orig_info = _uu_qmb.information
+_uu_qmb.information = staticmethod(lambda *a, **k: infos.append(a[2]))
+up.check_for_update = lambda timeout=15: None
+up.fetch_latest = lambda timeout=15: {"tag": "v0.9.36"}
+got.clear(); ctl._busy = False; ctl._info = info
+try:
+    ctl.start_update()
+    pump(800)
+finally:
+    _uu_qmb.information = _orig_info
+check(got == [] and infos and not ctl.btn.isVisible(), "取り下げで最新なら落とさず、ボタンを消す（%r）" % (infos,))
 
 # ── 6) 確認に行かない時 ────────────────────────────────────────────
 ctl2 = UpdateController(win, mb)
