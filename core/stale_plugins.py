@@ -326,6 +326,7 @@ def mb_plugs(path, head_limit=4 * 1024 * 1024):
         return [], None, buf
     out = []
     parents = {}
+    refs = []
 
     def _walk(start, end, chain):
         p = start
@@ -338,6 +339,13 @@ def mb_plugs(path, head_limit=4 * 1024 * 1024):
                 name = data.split(b"\x00", 1)[0].decode("utf-8", "replace")
                 out.append((name, p, step))
                 parents[p] = list(chain)
+            elif tag in (b"FREF", b"FRDI"):
+                # 2026-12-18: 参照先（file -r / -rdi）。.mb でも参照先の «無いプラグイン» を辿るため
+                data = buf[p + hdr:p + hdr + size]
+                for part in data.split(b"\x00"):
+                    t = part.lstrip(b"\x00\x01").decode("utf-8", "replace")
+                    if t.lower().endswith((".ma", ".mb")) and ("/" in t or "\\" in t):
+                        refs.append(t)
             elif tag in _GROUPS and size > 4:
                 _walk(p + hdr + 4, p + hdr + size, chain + [p])     # 入れ子のグループの中も見る
             if step <= 0:
@@ -345,7 +353,63 @@ def mb_plugs(path, head_limit=4 * 1024 * 1024):
             p += step
     _walk(head_off + kids, head_off + hdr + rsize(buf, head_off), [0, head_off])
     mb_plugs.parents = parents
+    mb_plugs.refs = refs
     return out, head_off, buf
+
+
+def _mb_ref_strings(path, limit=8 * 1024 * 1024):
+    """.mb の FREF / FRDI（参照）の中のパスを先頭から辿って集める。HEAD の外のグループにある。"""
+    with open(path, "rb") as f:
+        buf = f.read(limit)
+    lay = _mb_layout(buf)
+    if not lay:
+        return []
+    hdr, kids, rsize, _w, _o = lay
+    a = 8 if hdr == 16 else 4
+    found = []
+
+    def _walk(start, end, depth):
+        p = start
+        while p + hdr <= end and p + hdr <= len(buf):
+            tag = buf[p:p + 4]
+            size = rsize(buf, p)
+            step = hdr + (size if tag in _GROUPS else _pad(size, a))
+            if tag in (b"FREF", b"FRDI"):
+                for part in buf[p + hdr:p + hdr + size].split(b"\x00"):
+                    t = part.lstrip(b"\x00\x01").decode("utf-8", "replace")
+                    if t.lower().endswith((".ma", ".mb")) and ("/" in t or "\\" in t):
+                        found.append(t)
+            elif tag in _GROUPS and size > 4 and depth < 3:
+                inner = buf[p + hdr:p + hdr + 4]
+                # 参照のグループと HEAD の中だけ見る（シーン本体の大きなグループは辿らない）
+                if inner in (b"FREF", b"FRDI", b"HEAD") or depth == 0 and inner == b"Maya":
+                    _walk(p + hdr + 4, p + hdr + size, depth + 1)
+            if step <= 0:
+                break
+            p += step
+    _walk(kids, min(len(buf), hdr + rsize(buf, 0)), 0)
+    return found
+
+
+def references_of_mb(path, scene_path=""):
+    """.mb の参照先のフルパス（重複なし・順番どおり）。読めなければ []。"""
+    try:
+        raw = _mb_ref_strings(path)
+    except Exception:
+        return []
+    base = os.path.dirname(scene_path or path)
+    out, seen = [], set()
+    for p in raw:
+        p = os.path.expandvars(p)
+        p = re.sub(r"(?<!^)(?<!:)//+", "/", p)
+        if not (os.path.isabs(p) or re.match(r"^[A-Za-z]:[\\/]", p)) and base:
+            p = os.path.join(base, p)
+        p = os.path.normpath(p)
+        k = os.path.normcase(p)
+        if k not in seen:
+            seen.add(k)
+            out.append(p)
+    return out
 
 
 def _mb_log(path, msg):
@@ -439,6 +503,10 @@ def check(path, available, budget_sec=1.5):
             ns = {p: n for p, n in rn}
         except Exception:
             refs = []
+    else:
+        # 2026-12-18（ユーザー報告: 無いプラグインが相当数ある .mb でクリーンアップが出ない／
+        # 実行しても消えないまま開く）: .mb は参照先を辿っていなかった。無いプラグインの多くは参照先にある
+        refs = references_of_mb(path, path)
     found, done = sources(refs, top, avail=avail, budget_sec=budget_sec) if refs else ({}, True)
     if not top and not found:
         return None

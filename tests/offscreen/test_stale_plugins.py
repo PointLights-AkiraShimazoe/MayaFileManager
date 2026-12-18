@@ -135,6 +135,22 @@ def s1():
     check([x[0] for x in sp.requires_of_mb(mb2)] == ["mtoa"], ".mb: 入れ子の PLUG も消せる")
     check(struct.unpack(">Q", data2[8:16])[0] == len(data2) - 16 and b"keep2" in data2,
           ".mb: 入れ子のグループの大きさも直し、残りはそのまま")
+    # 2026-12-18（ユーザー報告の .mb 2 本）: 無いプラグインは参照先にある。.mb の参照（HEAD の外の
+    # FRDI / FREF のグループ）を辿り、参照先の «無いプラグイン» を見つける
+    refmb = os.path.join(d, "common.mb").replace("\\", "/")
+    io.open(refmb, "wb").write(_mb(["refOldA", "refOldB", "mtoa"]))
+    def _refgrp(tag, path):
+        return _group(tag, [_leaf(tag, b"\x00\x00\x00\x01" + path.encode() + b"\x00ns\x00RN\x00")])
+    body3 = (b"Maya" + _group(b"HEAD", [_leaf(b"VERS", b"2027\0"), _leaf(b"PLUG", b"mtoa\0" + b"5\0")])
+             + _refgrp(b"FRDI", refmb) + _refgrp(b"FREF", refmb) + _group(b"XFRM", [_leaf(b"CREA", b"k3\0")]))
+    mb3 = os.path.join(d, "shot3.mb")
+    io.open(mb3, "wb").write(b"FOR8" + b"\0" * 4 + struct.pack(">Q", len(body3)) + body3)
+    check([os.path.normcase(p) for p in sp.references_of_mb(mb3)] == [os.path.normcase(os.path.normpath(refmb))],
+          ".mb の参照先を読む（%r）" % sp.references_of_mb(mb3))
+    info3 = sp.check(mb3, ["mtoa"])
+    check(info3 is not None and info3["top"] == [] and
+          sorted(info3["refs"]) == ["refOldA", "refOldB"],
+          ".mb: 自分に無くても参照先の無いプラグインでクリーンアップが出る（%r）" % (info3,))
 
     # ── 4) 一覧の窓 ───────────────────────────────────────────
     from ui import stale_plugin_dialog as spd

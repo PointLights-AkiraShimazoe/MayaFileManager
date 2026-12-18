@@ -238,6 +238,8 @@ def _check(path, available, budget_sec=1.5):
             ns = {p: n for p, n in rn}
         except Exception:
             refs = []
+    elif path.lower().endswith(".mb"):
+        refs = sp.references_of_mb(path, path)       # 2026-12-18: .mb も参照先を辿る
     try:
         extras, unit = check_extras(path, refs, budget_sec)
     except Exception:
