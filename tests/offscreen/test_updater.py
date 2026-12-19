@@ -214,6 +214,34 @@ check(got == [] and infos and not ctl.btn.isVisible(), "取り下げで最新な
 ctl2 = UpdateController(win, mb)
 ctl2.start(first_delay_ms=10)
 check(not ctl2._timer.isActive(), "試験（MFM_NO_UPDATE_CHECK）では確認に行かない")
+
+# ── 7) 窓を前に出した時の確かめ直し（r156）────────────────────────
+ctl3 = UpdateController(win, mb)
+calls3 = []
+_orig_ca = up.check_async
+up.check_async = lambda cb: calls3.append(1)
+try:
+    check(not ctl3.check_if_stale(now=1000.0), "start 前（試験・Maya の中）は確かめない")
+    ctl3._started = True
+    check(ctl3.check_if_stale(now=1000.0) and len(calls3) == 1, "まだ確かめていなければ確かめる")
+    t0 = ctl3._last_check
+    check(not ctl3.check_if_stale(now=t0 + up.RECHECK_ON_ACTIVATE_S - 1) and len(calls3) == 1,
+          "前回から 15 分経っていなければ確かめない")
+    check(ctl3.check_if_stale(now=t0 + up.RECHECK_ON_ACTIVATE_S + 1) and len(calls3) == 2,
+          "15 分以上経っていれば確かめる")
+    ctl3._last_check = None
+    ctl3._busy = True
+    check(not ctl3.check_if_stale(now=1.0), "更新の最中は確かめない")
+    ctl3._busy = False
+    from core.compat import QtCore as _QC
+    ctl3._last_check = None
+    n = len(calls3)
+    ctl3.eventFilter(win, _QC.QEvent(_QC.QEvent.WindowActivate))
+    check(len(calls3) == n + 1, "窓が前に出た（WindowActivate）時に確かめる")
+finally:
+    up.check_async = _orig_ca
+check(up.RECHECK_ON_ACTIVATE_S == 15 * 60, "確かめ直しの間隔は 15 分")
+
 from ui import main_window as _mw
 import inspect
 check("not self._inside_maya" in inspect.getsource(_mw.MainWindow.__init__), "Maya の中では出さない")

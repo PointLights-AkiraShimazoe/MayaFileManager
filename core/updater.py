@@ -41,6 +41,9 @@ APP_ID = "{E4A2F3B1-7C9D-4E5F-A8B0-123456789ABC}"     # build_tools/installer.is
 EXE_NAME = "MayaFileManager.exe"
 WORK_DIR_NAME = "MayaFileManager_update"
 CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+# r156（2026-12-19、ユーザー指示）: 窓を前に出した時も、前回の確認からこれ以上経っていれば
+# 確かめ直す。起動時と 6 時間ごとだけだと、急ぎの修正版が数時間届かなかった。
+RECHECK_ON_ACTIVATE_S = 15 * 60
 
 
 def _log(msg):

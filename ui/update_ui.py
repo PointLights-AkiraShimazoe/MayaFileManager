@@ -4,8 +4,11 @@ from core.diag import swallow as _swallow
 from core.i18n import tr
 
 import os
+import time
 
-from core.compat import QObject, Qt, QTimer, QToolButton, Signal
+from core.compat import QObject, Qt, QTimer, QToolButton, Signal, QtCore as _QtCore
+
+QEvent = _QtCore.QEvent
 
 
 class UpdateController(QObject):
@@ -33,6 +36,8 @@ class UpdateController(QObject):
         from core import updater
         self._timer.setInterval(updater.CHECK_INTERVAL_MS)
         self._timer.timeout.connect(self.check_now)
+        self._started = False
+        self._last_check = None           # time.monotonic()。None = まだ確かめていない
 
     # ── 確認 ────────────────────────────────────────────────────────
     def start(self, first_delay_ms=5000):
@@ -44,6 +49,31 @@ class UpdateController(QObject):
         QTimer.singleShot(60 * 1000, self._cleanup)
         QTimer.singleShot(first_delay_ms, self.check_now)
         self._timer.start()
+        self._started = True
+        # r156: 窓を前に出した時にも、前回から RECHECK_ON_ACTIVATE_S 以上経っていれば確かめる
+        try:
+            self._win.installEventFilter(self)
+        except Exception as _e:
+            _swallow(_e, "ui/update_ui.py installEventFilter")
+
+    def eventFilter(self, obj, ev):
+        try:
+            if obj is self._win and ev.type() == QEvent.WindowActivate:
+                self.check_if_stale()
+        except Exception as _e:
+            _swallow(_e, "ui/update_ui.py eventFilter")
+        return False
+
+    def check_if_stale(self, now=None):
+        """前回の確認から十分経っていれば確かめる。確かめたら True。"""
+        from core import updater
+        if not self._started or self._busy:
+            return False
+        now = time.monotonic() if now is None else now
+        if self._last_check is not None and now - self._last_check < updater.RECHECK_ON_ACTIVATE_S:
+            return False
+        self.check_now()
+        return True
 
     def _cleanup(self):
         try:
@@ -54,6 +84,10 @@ class UpdateController(QObject):
 
     def check_now(self):
         from core import updater
+        self._last_check = time.monotonic()
+        # 6 時間ごとの数え直し（窓を前に出して確かめた直後に、続けて確かめない）
+        if self._timer.isActive():
+            self._timer.start()
         updater.check_async(self._found.emit)
 
     def _on_found(self, info):
