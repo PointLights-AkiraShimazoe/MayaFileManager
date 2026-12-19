@@ -457,6 +457,8 @@ def uninitializePlugin(plugin):  # noqa: N802
 # 「開発版では動くのにリリース版だけ機能が欠ける」を機械で止めるための関所。
 # 新しい機能を足したら、その要になるモジュールをここへ追加すること。
 _REQUIRED_MODULES = [
+    # インストーラから引き継いだ制限の回避（r155。欠けると Maya で Arnold が読めない）
+    "core.redirection_guard",
     # 外部サービス連携（ここが落ちるとバッジも右クリックメニューも消える）
     "core.integrations",
     "core.integrations.manager",
@@ -653,5 +655,28 @@ if __name__ == "__main__":
 
     if args.selfcheck:
         raise SystemExit(selfcheck(args.selfcheck_out))
+
+    # r155: インストーラから起動された時に引き継がれる «ジャンクションを辿らない»
+    # 制限（RedirectionGuard）が掛かっていたら、エクスプローラー経由で起動し直す。
+    # 掛かったままだと、ここから起動した Maya で Arnold が読み込めない。
+    try:
+        from core import redirection_guard as _rg
+        from core.log_dir import user_log_dir as _uld
+
+        def _rg_log(msg):
+            import time
+            try:
+                with open(os.path.join(_uld(), "mfm_launch.log"), "a",
+                          encoding="utf-8") as _f:
+                    _f.write("[%s pid=%d] %s\n" % (
+                        time.strftime("%m-%d %H:%M:%S"), os.getpid(), msg))
+            except Exception:
+                pass
+        if _rg.relaunch_via_explorer_if_needed(log=_rg_log):
+            raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        pass
 
     run_standalone(skip_launcher=args.no_launcher)

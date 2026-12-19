@@ -35,6 +35,14 @@ LicenseFile=
 OutputDir=dist\installer
 OutputBaseFilename=MayaFileManager_v{#AppVersion}_Setup
 SetupIconFile=resources\icons\app.ico
+; r155（2026-12-19）: Inno Setup 6.5 以降はインストーラ自身に RedirectionGuard（ジャンクションを
+; 辿らない制限）を掛け、それが [Run] で起動したプログラムへ引き継がれる（Inno Setup 7 で直された
+; Inno の不具合）。Update の後・完了画面の «起動» で立ち上がった Manager から起動した Maya が、
+; PATH のジャンクションを越えられず Arnold（mtoa）を読み込めなかった。インストール先は
+; ユーザーのフォルダなので、この制限は要らない。
+#if Ver >= EncodeVer(6,5,0)
+RedirectionGuard=no
+#endif
 ; インストーラの画面の絵もアプリのアイコンから作る（generate_icon.py が出力）。
 ; 指定しないと Inno Setup の既定の絵になり、新しいアイコンが出ない（v0.9.13）
 WizardImageFile=resources\icons\wizard_large_164x314.bmp,resources\icons\wizard_large_246x459.bmp,resources\icons\wizard_large_328x604.bmp

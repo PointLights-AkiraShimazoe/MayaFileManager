@@ -663,6 +663,14 @@ def launch_maya(installation: MayaInstallation,
         if os.path.isdir(exe_dir):
             kwargs["cwd"] = exe_dir
         launch_log("launch: %s  [cwd=%s]" % (subprocess.list2cmdline(cmd), kwargs.get("cwd", "")))
+        # r155: Manager に RedirectionGuard が掛かっていると Maya へ引き継がれ、Arnold 等が
+        # PATH のジャンクションを越えられない。起こった時に記録で分かるようにする。
+        try:
+            from core.redirection_guard import is_enforced as _rg_on
+            if _rg_on():
+                launch_log("warning: RedirectionGuard が有効な Manager から起動（Maya へ引き継がれる）")
+        except Exception:
+            pass
         return subprocess.Popen(cmd, **kwargs)
 
     # ── ラッパーの .bat（r146、ユーザー報告 2026-10-31）──────────────
