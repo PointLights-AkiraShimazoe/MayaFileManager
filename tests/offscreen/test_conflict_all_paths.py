@@ -120,6 +120,63 @@ def test_overwrite_undo_restores():
     print("overwrite undo restores replaced file (copy/move): OK")
 
 
+def test_loops_and_counting():
+    """r158: 貼り付けが «進捗の画面のまま動かない»。祖先へ戻るリンクで数え終わらない／
+    自分の中へのコピーで写し終わらない、を止める。数えている間も知らせ・キャンセルが効く。"""
+    from core.file_operations import count_entries, FileOperationError
+    A, B = fresh("loop")
+    w(os.path.join(A, "F", "sub", "a.txt"), "a")
+    link = os.path.join(A, "F", "sub", "back")
+    made = False
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(os.path.join(A, "F"), link)
+        else:
+            os.symlink(os.path.join(A, "F"), link, target_is_directory=True)
+        made = True
+    except Exception as e:
+        print("link skip:", e)
+    seen = []
+    n = count_entries([os.path.join(A, "F")], lambda i, z: seen.append((i, z)))
+    assert n < 50, ("祖先へ戻るリンクを辿って数え続けた", n)
+    res = copy_items([os.path.join(A, "F")], B)
+    assert r(os.path.join(B, "F", "sub", "a.txt")) == "a"
+    if made:
+        print("junction loop: count=%d, copy finished" % n)
+    # 数えている途中の知らせ（件数, 0）と、そこでのキャンセル
+    for i in range(300):
+        w(os.path.join(A, "Many", "f%03d.txt" % i))
+
+    class Stop(Exception):
+        pass
+    calls = []
+
+    def cb(i, n):
+        calls.append((i, n))
+        if n == 0:
+            raise Stop()
+    import core.file_operations as fo
+    fo._CountTick.INTERVAL = 0.0       # 数えている途中の知らせを必ず出させる
+    try:
+        copy_items([os.path.join(A, "Many")], B, progress_cb=cb)
+        raise AssertionError("数えている途中で止められない")
+    except Stop:
+        pass
+    finally:
+        fo._CountTick.INTERVAL = 0.2
+    assert calls and calls[0][1] == 0, calls[:3]
+    assert not os.path.exists(os.path.join(B, "Many")), "キャンセル後に写している"
+    # 自分の中へのコピーは始める前に断る
+    for dst in (os.path.join(A, "F"), os.path.join(A, "F", "sub")):
+        try:
+            copy_items([os.path.join(A, "F")], dst)
+            raise AssertionError("自分の中へのコピーが走った: " + dst)
+        except FileOperationError:
+            pass
+    print("loop guard / counting progress / self-into copy refused: OK")
+
+
 class _FakeDlg:
     choice_value = CONFLICT_OVERWRITE
     calls = []
@@ -195,10 +252,11 @@ def main():
     test_self_copy_and_move()
     test_folder_merge_copy()
     test_overwrite_undo_restores()
+    test_loops_and_counting()
 
     def end():
         finish(True)
     QTimer.singleShot(50, lambda: test_ui_paths(end))
 
 
-run(main)
+run(main, timeout=90000)

@@ -42,21 +42,98 @@ class OperationCancelled(Exception):
 # r145 までは «選んだ項目の数» を分母にしていた。フォルダを 1 つ選べば
 # 分母は 1 なので、中に 3,000 ファイルあっても «0% → 100%» の 2 コマしか
 # 出ない。数えてから刻む。
-def count_entries(paths) -> int:
-    """paths の «中身も含めた» 件数（フォルダ自身も 1 件として数える）。"""
-    n = 0
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def _is_reparse_dir(path: str) -> bool:
+    """ジャンクション・シンボリックリンク等（リパースポイント）か。lstat だけ＝辿らない。"""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if getattr(st, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+        return True
+    return os.path.islink(path)
+
+
+def _real(path: str) -> str:
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except OSError:
+        return os.path.normcase(os.path.abspath(path))
+
+
+def _loops_back(path: str, chain) -> bool:
+    """リンク（ジャンクション）の行き先が、今たどっている途中のフォルダ
+    （自分の祖先）か、その下にあるか。辿ると無限に続くので辿らない（r158）。"""
+    if not _is_reparse_dir(path):
+        return False
+    tgt = _real(path)
+    for a in chain:
+        if tgt == a or tgt.startswith(a.rstrip("\\/") + os.sep):
+            return True
+    return False
+
+
+class _CountTick:
+    """数えている途中の知らせ（r158）。progress_cb(数えた件数, 0) を 0.2 秒ごとに
+    呼ぶ。呼び出し側はキャンセルなら例外を投げる＝数えている最中でも止められる。"""
+
+    INTERVAL = 0.2      # 一瞬で数え終わる時は知らせない（従来どおりの進捗だけ）
+
+    def __init__(self, cb):
+        import time as _t
+        self._t = _t
+        self.cb = cb
+        self.n = 0
+        self.last = _t.monotonic()
+
+    def add(self, k: int = 1):
+        self.n += k
+        if self.cb:
+            now = self._t.monotonic()
+            if now - self.last >= self.INTERVAL:
+                self.last = now
+                self.cb(self.n, 0)
+
+
+def count_entries(paths, progress_cb=None) -> int:
+    """paths の «中身も含めた» 件数（フォルダ自身も 1 件として数える）。
+
+    r158（ユーザー報告 2026-12-21「2 つ選んで Ctrl+C → 貼り付けで、進捗の画面のまま
+    動かない」）: os.walk は Windows のジャンクションを «リンクではない» とみなして
+    中へ入る。行き先が自分の祖先だと際限なく潜り続け、数え終わらない（その間は
+    進捗も出ず、キャンセルも効かなかった）。自分の祖先へ戻るリンクには入らず、
+    数えている途中も progress_cb(件数, 0) で知らせる（キャンセルできる）。"""
+    tick = _CountTick(progress_cb)
     for p in paths or []:
         try:
-            pp = Path(p)
-            if pp.is_dir() and not pp.is_symlink():
-                n += 1                                  # フォルダ自身
-                for _root, dirs, files in os.walk(str(pp)):
-                    n += len(dirs) + len(files)
+            pp = str(p)
+            if os.path.isdir(pp) and not os.path.islink(pp):
+                tick.add()                               # フォルダ自身
+                stack = [(pp, (_real(pp),))]
+                while stack:
+                    d, chain = stack.pop()
+                    try:
+                        with os.scandir(d) as it:
+                            entries = list(it)
+                    except OSError:
+                        continue
+                    for e in entries:
+                        tick.add()
+                        try:
+                            is_dir = e.is_dir(follow_symlinks=True)
+                        except OSError:
+                            is_dir = False
+                        if is_dir and not _loops_back(e.path, chain):
+                            stack.append((e.path, chain + (_real(e.path),)))
             else:
-                n += 1
+                tick.add()
+        except OperationCancelled:
+            raise
         except OSError:
-            n += 1          # 数えられないものは 1 件として扱う（止めない）
-    return max(1, n)
+            tick.add()      # 数えられないものは 1 件として扱う（止めない）
+    return max(1, tick.n)
 
 
 class _Progress:
@@ -73,11 +150,14 @@ class _Progress:
             self.cb(min(self.i, self.total), self.total)
 
 
-def _copy_tree_progress(src: str, dest: str, tick):
+def _copy_tree_progress(src: str, dest: str, tick, _chain=None):
     """shutil.copytree 相当。**1 件ごとに tick() を呼ぶ**（r146）。
 
     copytree をそのまま使うと、中で何千ファイル写していても進捗が出ず、
-    キャンセルも «フォルダ 1 つ終わるまで» 効かない。自前で歩く。"""
+    キャンセルも «フォルダ 1 つ終わるまで» 効かない。自前で歩く。
+    r158: 自分の祖先へ戻るジャンクションは辿らない（count_entries と同じ。辿ると
+    写し続けて終わらない）。"""
+    chain = tuple(_chain or ()) + (_real(src),)
     os.makedirs(dest, exist_ok=True)
     tick()
     try:
@@ -87,8 +167,13 @@ def _copy_tree_progress(src: str, dest: str, tick):
     for name in names:
         s = os.path.join(src, name)
         d = os.path.join(dest, name)
-        if os.path.isdir(s) and not os.path.islink(s):
-            _copy_tree_progress(s, d, tick)
+        if os.path.isdir(s):
+            # フォルダへのリンク（ジャンクション・シンボリックリンク）は中身を写す
+            # （Explorer と同じ）。ただし自分の祖先へ戻るものは辿らない。
+            # 以前はシンボリックリンクのフォルダを copy2 に渡して失敗していた。
+            if _loops_back(s, chain):
+                continue
+            _copy_tree_progress(s, d, tick, chain)
         else:
             shutil.copy2(s, d)
             tick()
@@ -128,8 +213,26 @@ def copy_items(src_paths: List[str], dst_dir: str,
 
     results = results if results is not None else []
     pairs = pairs if pairs is not None else []
+    # r158: フォルダを «自分の中» へコピーすると、写した物をまた写して終わらない
+    # （Explorer もここは断る）。始める前に断る。
+    dreal = _real(str(dst))
+    for p in src_paths:
+        if os.path.isdir(p) and not os.path.islink(p):
+            sreal = _real(p)
+            if dreal == sreal or dreal.startswith(sreal.rstrip("\\/") + os.sep):
+                raise FileOperationError(
+                    "フォルダを自分の中へはコピーできません: %s" % os.path.basename(p))
     # r146: 分母は «中身も含めた件数»（フォルダ 1 つでも中身の数だけ刻む）
-    counts = [count_entries([p]) for p in src_paths]
+    counted = [0]
+
+    def _count_cb(n, _z):
+        if progress_cb:
+            progress_cb(counted[0] + n, 0)
+    counts = []
+    for p in src_paths:
+        c = count_entries([p], _count_cb)
+        counts.append(c)
+        counted[0] += c
     prog = _Progress(progress_cb, sum(counts) or 1)
     if progress_cb:
         progress_cb(0, prog.total)
@@ -286,7 +389,16 @@ def move_items(src_paths: List[str], dst_dir: str,
     # r146: 分母は «中身も含めた件数»。同じドライブの中の移動は一瞬で
     # 終わる（名前の付け替えなので中身は動かない）ので、その項目の分を
     # まとめて進める。別ドライブへの移動や «統合» は 1 件ずつ刻む。
-    counts = [count_entries([p]) for p in src_paths]
+    counted = [0]
+
+    def _count_cb(n, _z):
+        if progress_cb:
+            progress_cb(counted[0] + n, 0)
+    counts = []
+    for p in src_paths:
+        c = count_entries([p], _count_cb)
+        counts.append(c)
+        counted[0] += c
     prog = _Progress(progress_cb, sum(counts) or 1)
     if progress_cb:
         progress_cb(0, prog.total)

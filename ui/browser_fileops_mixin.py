@@ -452,10 +452,19 @@ class FileOpsMixin:
             dlg.setLabelText("%s  %s" % (state["label"], mark))
 
         def on_progress(i, n):
-            if n > 0 and dlg.maximum() != n:
-                dlg.setMaximum(n)
+            if n <= 0:
+                # r158: まだ件数を数えている途中（progress_cb(数えた件数, 0)）。
+                # 以前はここで何も出ず «止まって見える» だけだった
+                if dlg.maximum() != 0:
+                    dlg.setRange(0, 0)
+                state["label"] = tr("%s  （対象を数えています: %d 件）",
+                                    "%s  (counting: %d)") % (title, i)
+                _paint_label()
+                return
+            if dlg.maximum() != n:
+                dlg.setRange(0, n)
             dlg.setValue(i)
-            state["label"] = ("%s  (%d / %d)" % (title, i, n)) if n > 0 else title
+            state["label"] = "%s  (%d / %d)" % (title, i, n)
             _paint_label()
 
         # 項目数が少なく1件が重い（巨大ファイル）時も、0.4秒経ったら必ず出す
