@@ -49,7 +49,8 @@ class ConflictDialog(QDialog):
     RENAME = "rename"
     SKIP = "skip"
 
-    def __init__(self, src: str, dst: str, remaining: int = 0, parent=None):
+    def __init__(self, src: str, dst: str, remaining: int = 0, parent=None,
+                 copy: bool = False):
         super().__init__(parent)
         self._choice = None
         self._src = src
@@ -64,8 +65,11 @@ class ConflictDialog(QDialog):
         root.setSpacing(10)
 
         name = os.path.basename(dst.rstrip("\\/")) or dst
-        head = QLabel(tr("移動先に «%s» が既にあります。どうしますか？",
-                         "«%s» already exists in the destination. What do you want to do?")
+        head = QLabel((tr("コピー先に «%s» が既にあります。どうしますか？",
+                          "«%s» already exists in the destination. What do you want to do?")
+                       if copy else
+                       tr("移動先に «%s» が既にあります。どうしますか？",
+                          "«%s» already exists in the destination. What do you want to do?"))
                       % name)
         head.setWordWrap(True)
         root.addWidget(head)
@@ -73,7 +77,8 @@ class ConflictDialog(QDialog):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(4)
-        grid.addWidget(QLabel(tr("移動するもの:", "Moving:")), 0, 0)
+        grid.addWidget(QLabel(tr("コピーするもの:", "Copying:") if copy
+                              else tr("移動するもの:", "Moving:")), 0, 0)
         grid.addWidget(QLabel(_info(src) or src), 0, 1)
         grid.addWidget(QLabel(tr("既にあるもの:", "Existing:")), 1, 0)
         grid.addWidget(QLabel(_info(dst) or dst), 1, 1)
@@ -106,7 +111,8 @@ class ConflictDialog(QDialog):
         skip.setAutoDefault(False)
         skip.clicked.connect(lambda: self._pick(self.SKIP))
         btns.addWidget(skip)
-        ren = QPushButton(tr("名前を変えて移動", "Keep both"))
+        ren = QPushButton(tr("名前を変えてコピー", "Keep both") if copy
+                          else tr("名前を変えて移動", "Keep both"))
         ren.setAutoDefault(False)
         ren.clicked.connect(lambda: self._pick(self.RENAME))
         btns.addWidget(ren)

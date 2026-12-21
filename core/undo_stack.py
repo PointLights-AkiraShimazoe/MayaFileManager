@@ -261,6 +261,71 @@ class DeleteOp(_Op):
             pass
 
 
+class ReplaceOp(_Op):
+    """«上書き» を伴うコピー／移動（r158）。
+
+    main … 本体の CopyOp / MoveOp。backups … 置き換える前に作業ごみ箱へ退避した
+    既存の DeleteOp の並び。Undo は «本体を戻す → 退避した既存を元へ戻す»、
+    Redo は «既存をもう一度退避 → 本体をやり直す»。"""
+
+    def __init__(self, main: _Op, backups):
+        self.main = main
+        self.backups = [b for b in (backups or []) if b is not None]
+        n = sum(len(getattr(b, "pairs", [])) for b in self.backups)
+        self.label = "%s（上書き %d 件）" % (getattr(main, "label", ""), n)
+
+    def undo(self):
+        self.main.undo()
+        errs = []
+        for b in reversed(self.backups):
+            try:
+                b.undo()
+            except Exception as e:
+                errs.append(str(e))
+        if errs:
+            raise UndoError("\n".join(errs))
+
+    def redo(self):
+        for b in self.backups:
+            b.redo()
+        self.main.redo()
+
+    def dispose(self):
+        for b in self.backups:
+            try:
+                b.dispose()
+            except Exception as _e:
+                _swallow(_e, "core/undo_stack.py ReplaceOp.dispose")
+        try:
+            self.main.dispose()
+        except Exception as _e:
+            _swallow(_e, "core/undo_stack.py ReplaceOp.dispose(main)")
+
+
+class ReplaceBackup:
+    """«上書き» で消える既存を作業ごみ箱へ退避する係（r158。copy_items / move_items の
+    replace_cb に渡す）。ワーカースレッドから呼ばれる（ファイル操作だけ）。"""
+
+    def __init__(self):
+        self.ops = []          # DeleteOp（退避できた分）
+        self.direct = []       # 作業ごみ箱へ移せず OS のごみ箱へ送った分（Undo 不可）
+        self.failed = []
+
+    def __call__(self, path: str) -> bool:
+        op, failed, direct = delete_to_work_trash([path])
+        if op is not None:
+            self.ops.append(op)
+        self.direct.extend(direct)
+        self.failed.extend(failed)
+        return not os.path.lexists(path)
+
+    def wrap(self, main: _Op) -> _Op:
+        """退避があれば ReplaceOp で包む（無ければ本体そのまま）。"""
+        if main is None:
+            return None
+        return ReplaceOp(main, self.ops) if self.ops else main
+
+
 # ---------------------------------------------------------------------------
 # 削除の実行（作業ごみ箱へ移動）
 # ---------------------------------------------------------------------------

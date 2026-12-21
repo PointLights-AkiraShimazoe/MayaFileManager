@@ -100,33 +100,74 @@ def _copy_tree_progress(src: str, dest: str, tick):
 
 def copy_items(src_paths: List[str], dst_dir: str,
                progress_cb: Optional[Callable[[int, int], None]] = None,
-               results: Optional[List[str]] = None) -> List[str]:
+               results: Optional[List[str]] = None,
+               conflict_cb: Optional[Callable[[str, str], str]] = None,
+               pairs: Optional[list] = None,
+               replace_cb: Optional[Callable[[str], bool]] = None) -> List[str]:
     """
     Copy files/directories to dst_dir.
     Returns list of destination paths.
     progress_cb(i, total) は各項目の完了後に呼ばれる（例外を投げれば中断＝
     キャンセル。その時点までの完了分は results に残る。r62）。
     results: 呼び出し側が渡すと部分完了分をそこへ積む（キャンセル時の Undo 用）。
-    """
+
+    r158（ユーザー報告 2026-12-21「D&D でコピー先に同名ファイルがあって、上書きを
+    選んだのに、別名でコピーされました」）: 以前は衝突を **常に連番リネーム** にしており、
+    ダイアログで選んだ «上書き» «スキップ» を無視していた。move_items と同じく
+    conflict_cb(src, dest) で決める（None なら従来どおり連番）。
+      * 自分自身の上へのコピー（同じフォルダへのコピー）は «上書き» でも連番
+        （自分を消してから自分を写すことはできない）
+      * フォルダ同士の «上書き» は統合（同名ファイルだけ置き換え。Explorer と同じ）
+    pairs を渡すと «実際に作った» (元, 先) を積む（Undo の CopyOp 用。統合では
+    ファイル・新しく作ったフォルダ単位なので、Undo で既存のフォルダを消さない）。
+    replace_cb(path) は «置き換える既存» を消す前に呼ぶ（作業ごみ箱へ退避して Undo で
+    戻せるようにするため）。True を返せば退避済み。"""
     dst = Path(dst_dir)
     if not dst.exists():
         raise FileOperationError(f"Destination does not exist: {dst_dir}")
 
     results = results if results is not None else []
+    pairs = pairs if pairs is not None else []
     # r146: 分母は «中身も含めた件数»（フォルダ 1 つでも中身の数だけ刻む）
-    prog = _Progress(progress_cb, count_entries(src_paths))
+    counts = [count_entries([p]) for p in src_paths]
+    prog = _Progress(progress_cb, sum(counts) or 1)
     if progress_cb:
         progress_cb(0, prog.total)
-    for src_str in src_paths:
+    for i, src_str in enumerate(src_paths):
         src = Path(src_str)
-        dest = _unique_dest(dst / src.name)
+        naive = dst / src.name
+        mine = counts[i] if i < len(counts) else 1
         try:
+            if naive.exists() or naive.is_symlink():
+                if _same_path(src, naive):
+                    how = CONFLICT_RENAME           # 自分自身の上へは写せない
+                else:
+                    how = conflict_cb(str(src), str(naive)) if conflict_cb else CONFLICT_RENAME
+                if how == CONFLICT_SKIP:
+                    prog.tick(mine)
+                    continue
+                if how == CONFLICT_OVERWRITE:
+                    if src.is_dir() and not src.is_symlink() and naive.is_dir() \
+                            and not naive.is_symlink():
+                        before = prog.i
+                        _merge_copy(src, naive, pairs, prog.tick, replace_cb)
+                        results.append(str(naive))
+                        if prog.i - before < mine:
+                            prog.tick(mine - (prog.i - before))
+                        continue
+                    _replace_existing(naive, replace_cb)
+                    dest = naive
+                else:
+                    dest = _unique_dest(naive)
+            else:
+                dest = naive
             if src.is_dir() and not src.is_symlink():
                 _copy_tree_progress(str(src), str(dest), prog.tick)
             else:
                 shutil.copy2(str(src), str(dest))
                 prog.tick()
             results.append(str(dest))
+            pairs.append((str(src), str(dest)))
         except OperationCancelled:
             raise                      # キャンセルは «失敗» ではない
         except Exception as e:
@@ -135,13 +176,68 @@ def copy_items(src_paths: List[str], dst_dir: str,
     return results
 
 
+def _same_path(a: Path, b: Path) -> bool:
+    """同じ実体か（大文字小文字・区切りの違いを含めて）。"""
+    try:
+        if os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b))):
+            return True
+        return os.path.samefile(str(a), str(b))
+    except OSError:
+        return False
+
+
+def _replace_existing(target: Path, replace_cb=None):
+    """«上書き» で置き換える既存を取り除く（r158）。
+
+    replace_cb があれば先に渡す（作業ごみ箱へ退避 → Undo で戻せる）。退避できなければ
+    従来どおり消す（読み取り専用は外す）。"""
+    if replace_cb is not None:
+        try:
+            replace_cb(str(target))
+        except OperationCancelled:
+            raise
+        except Exception as _e:
+            _swallow(_e, "core/file_operations.py _replace_existing(replace_cb)")
+        if not (target.exists() or target.is_symlink()):
+            return
+    _clear_readonly(str(target))
+    if target.is_dir() and not target.is_symlink():
+        _rmtree_force(str(target))
+    else:
+        target.unlink()
+
+
+def _merge_copy(src: Path, dst: Path, pairs: list, tick=None, replace_cb=None):
+    """フォルダ同士の «上書き» コピー ＝ 統合（r158。_merge_move のコピー版）。
+    src の中身を dst へ写し、同名は置き換える。作ったものは pairs に (元, 先)。"""
+    if tick:
+        tick()
+    for entry in sorted(src.iterdir(), key=lambda e: e.name):
+        target = dst / entry.name
+        if entry.is_dir() and not entry.is_symlink():
+            if target.is_dir() and not target.is_symlink():
+                _merge_copy(entry, target, pairs, tick, replace_cb)
+                continue
+            if target.exists() or target.is_symlink():
+                _replace_existing(target, replace_cb)
+            _copy_tree_progress(str(entry), str(target), tick or (lambda *a: None))
+            pairs.append((str(entry), str(target)))
+        else:
+            if target.exists() or target.is_symlink():
+                _replace_existing(target, replace_cb)
+            shutil.copy2(str(entry), str(target))
+            pairs.append((str(entry), str(target)))
+            if tick:
+                tick()
+
+
 # 名前が衝突した時の解決方法（conflict_cb の戻り値。r87）
 CONFLICT_RENAME = "rename"        # 連番を付けて別名で置く（従来の既定）
 CONFLICT_OVERWRITE = "overwrite"  # 既存を置き換える（フォルダ同士は中身を統合）
 CONFLICT_SKIP = "skip"            # その項目は何もしない
 
 
-def _merge_move(src: Path, dst: Path, pairs: list, tick=None):
+def _merge_move(src: Path, dst: Path, pairs: list, tick=None, replace_cb=None):
     """フォルダ同士の «上書き» ＝ Explorer と同じ «統合»（r87）。
     src の中身を dst へ移し、ファイル名が衝突したら置き換える。
     移動できたものは pairs に (元, 先) で積む（Undo 用）。"""
@@ -151,14 +247,13 @@ def _merge_move(src: Path, dst: Path, pairs: list, tick=None):
     for entry in list(src.iterdir()):
         target = dst / entry.name
         if entry.is_dir() and not entry.is_symlink():
-            _merge_move(entry, target, pairs, tick)
+            if (target.exists() or target.is_symlink()) and not (
+                    target.is_dir() and not target.is_symlink()):
+                _replace_existing(target, replace_cb)      # 同名のファイル → フォルダで置き換え
+            _merge_move(entry, target, pairs, tick, replace_cb)
         else:
             if target.exists() or target.is_symlink():
-                _clear_readonly(str(target))
-                try:
-                    target.unlink()
-                except IsADirectoryError:
-                    _rmtree_force(str(target))
+                _replace_existing(target, replace_cb)
             shutil.move(str(entry), str(target))
             pairs.append((str(entry), str(target)))
             if tick:
@@ -173,7 +268,8 @@ def move_items(src_paths: List[str], dst_dir: str,
                progress_cb: Optional[Callable[[int, int], None]] = None,
                results: Optional[List[str]] = None,
                conflict_cb: Optional[Callable[[str, str], str]] = None,
-               pairs: Optional[list] = None) -> List[str]:
+               pairs: Optional[list] = None,
+               replace_cb: Optional[Callable[[str], bool]] = None) -> List[str]:
     """Move files/directories to dst_dir. Returns destination paths.
     progress_cb / results は copy_items と同じ。
 
@@ -200,24 +296,26 @@ def move_items(src_paths: List[str], dst_dir: str,
         mine = counts[i] if i < len(counts) else 1
         try:
             if naive.exists() or naive.is_symlink():
+                if _same_path(src, naive):
+                    # r158: 自分自身と同じ場所への移動は何もしない（«上書き» で
+                    # 自分を消してしまわない）
+                    prog.tick(mine)
+                    continue
                 how = conflict_cb(str(src), str(naive)) if conflict_cb else CONFLICT_RENAME
                 if how == CONFLICT_SKIP:
                     prog.tick(mine)
                     continue
                 if how == CONFLICT_OVERWRITE:
-                    if src.is_dir() and naive.is_dir():
+                    if src.is_dir() and not src.is_symlink() and naive.is_dir() \
+                            and not naive.is_symlink():
                         # フォルダ同士は統合（1 件ずつ刻める）
                         before = prog.i
-                        _merge_move(src, naive, pairs, prog.tick)
+                        _merge_move(src, naive, pairs, prog.tick, replace_cb)
                         results.append(str(naive))
                         if prog.i - before < mine:
                             prog.tick(mine - (prog.i - before))
                         continue
-                    _clear_readonly(str(naive))
-                    if naive.is_dir() and not naive.is_symlink():
-                        _rmtree_force(str(naive))
-                    else:
-                        naive.unlink()
+                    _replace_existing(naive, replace_cb)
                     dest = naive
                 else:
                     dest = _unique_dest(naive)

@@ -49,6 +49,17 @@ from ui.browser_rename_mixin import RenameMixin
 from ui.browser_context_menu_mixin import ContextMenuMixin
 
 
+
+# r157: 日本語の環境で «\\» の代わりに入り込む文字（円記号・全角の円・全角の \\）
+_YEN_SEPS = ("\u00a5", "\uffe5", "\uff3c")
+
+
+def _yen_to_sep(text: str) -> str:
+    """円記号などを «\\» に読み替える（Windows のパスとして）。"""
+    for ch in _YEN_SEPS:
+        text = text.replace(ch, "\\")
+    return text
+
 class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
     """
     Full-featured file browser widget.
@@ -771,6 +782,18 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             except Exception as _e:
                 _swallow(_e, "ui/browser_panel.py _navigate_typed(cache)")
         self._typed_nav = os.path.normpath(text) if kind is None else None
+        # r157（ユーザー報告 2026-12-21「win パスだと出来ない。/ に置き換えたら開けた」）:
+        # 日本語の文書やチャットから写したパスは、区切りが «\\» ではなく円記号
+        # （¥ U+00A5・全角 ￥ U+FFE5）や全角の ＼（U+FF3C）になっていることがある
+        # （日本語のフォントでは見分けが付かない）。そのままでは区切りにならず
+        # «見つかりません» になる。まず入れたとおりに探し、見つからなかった時だけ
+        # それらを区切りに読み替えてもう一度探す（名前に本当に ¥ を含むフォルダは
+        # そのまま行ける）。
+        self._typed_alt = None
+        if kind is None and os.name == "nt":
+            alt = _yen_to_sep(text)
+            if alt != text:
+                self._typed_alt = os.path.normpath(alt)
         self._navigate(text)
 
     def _restore_addr_bar(self):
@@ -787,7 +810,19 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         self._pending_nav = None
         typed = getattr(self, "_typed_nav", None) == path
         self._typed_nav = None
+        alt = getattr(self, "_typed_alt", None)
+        self._typed_alt = None
+        shown = (getattr(self, "_typed_orig", None) or path) if typed else path
+        self._typed_orig = None
+        if not reachable and typed and alt and alt != path:
+            # r157: 円記号を区切りに読み替えてもう一度（見つからなければ通常の後始末。
+            # その時のメッセージは «入れたとおり» のパスで出す）
+            self._typed_nav = alt
+            self._typed_orig = path
+            self._navigate(alt, add_to_history)
+            return
         if not reachable:
+            path = shown
             # r147: 以前はメッセージ（日本語固定）を出すだけで、アドレス欄に
             # 間違ったパスが残り、カラムは元の場所のまま «表示と欄が食い違う»
             # 状態になっていた。欄を今の場所へ戻し、欄を赤く点滅させて

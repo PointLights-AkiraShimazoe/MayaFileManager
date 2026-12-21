@@ -756,8 +756,7 @@ class FileOpsMixin:
                 self._advanced_copy_to(list(paths), os.path.normpath(dest_dir))
             return
         move = (action == "move")
-        from core.file_operations import (move_items, copy_items,
-                                          CONFLICT_RENAME, CONFLICT_SKIP)
+        from core.file_operations import move_items, copy_items
         from core.undo_stack import MoveOp, CopyOp
 
         dest_dir = os.path.normpath(dest_dir)
@@ -801,57 +800,39 @@ class FileOpsMixin:
             return
 
         # 衝突の解決。ダイアログはワーカーから呼べないので «先に» まとめて聞く。
-        from ui.conflict_dialog import ConflictDialog
-        decisions = {}
-        sticky = None
-        pending = [p for p in srcs
-                   if os.path.lexists(os.path.join(dest_dir, os.path.basename(p)))]
-        for i, p in enumerate(pending):
-            if sticky is not None:
-                decisions[os.path.normcase(p)] = sticky
-                continue
-            dlg = ConflictDialog(p, os.path.join(dest_dir, os.path.basename(p)),
-                                 remaining=len(pending) - i - 1, parent=self.window())
-            # モーダルのまま（r119 の «止めない» 原則の例外）:
-            # 1 件ずつの «上書きするか» を決めないとコピー処理が進まない。
-            ok = dlg.exec_() if hasattr(dlg, "exec_") else dlg.exec()
-            if not ok or dlg.choice() is None:
-                self.status_message.emit(tr("移動を中止しました", "Move cancelled"))
-                return
-            decisions[os.path.normcase(p)] = dlg.choice()
-            if dlg.apply_to_all():
-                sticky = dlg.choice()
-
-        def conflict_cb(src, dest):
-            return decisions.get(os.path.normcase(src), CONFLICT_RENAME)
-
-        # 全部スキップなら何もしない
-        if pending and all(v == CONFLICT_SKIP for v in decisions.values()) \
-           and len(pending) == len(srcs):
-            self.status_message.emit(tr("移動する項目がありません", "Nothing to move"))
+        asked = self._ask_conflicts(srcs, dest_dir, copy=not move)
+        if asked is None:
+            self.status_message.emit(tr("移動を中止しました", "Move cancelled") if move
+                                     else tr("コピーを中止しました", "Copy cancelled"))
+            return
+        conflict_cb, nothing_to_do = asked
+        if nothing_to_do:
+            self.status_message.emit(tr("移動する項目がありません", "Nothing to move") if move
+                                     else tr("コピーする項目がありません", "Nothing to copy"))
             return
 
         pairs: List[tuple] = []
         results: List[str] = []
         label = tr("移動", "Move") if move else tr("コピー", "Copy")
+        from core.undo_stack import ReplaceBackup
+        backup = ReplaceBackup()     # r158: «上書き» で消える既存は退避（Undo で戻す）
 
         def work(cb):
             if move:
                 move_items(srcs, dest_dir, progress_cb=cb, results=results,
-                           conflict_cb=conflict_cb, pairs=pairs)
+                           conflict_cb=conflict_cb, pairs=pairs, replace_cb=backup)
             else:
-                copy_items(srcs, dest_dir, progress_cb=cb, results=results)
+                copy_items(srcs, dest_dir, progress_cb=cb, results=results,
+                           conflict_cb=conflict_cb, pairs=pairs, replace_cb=backup)
             return results
 
         def done(res, cancelled, err):
             _fol("drop-done: %s n=%d results=%r cancelled=%s err=%r"
                  % ("move" if move else "copy", len(srcs), list(results)[:20],
                     cancelled, err))
-            if move and pairs:
-                self._undo_stack().push(MoveOp(pairs))
-            elif not move and results:
-                self._undo_stack().push(
-                    CopyOp([(s, d) for s, d in zip(srcs, results)]))
+            if pairs or backup.ops:
+                main = MoveOp(pairs) if move else CopyOp(pairs)
+                self._undo_stack().push(backup.wrap(main))
             if err:
                 QMessageBox.critical(self, label, err)
             elif cancelled:
@@ -1002,13 +983,70 @@ class FileOpsMixin:
         self._transfer_with_progress(paths, target, move,
                                      "移動" if move else "貼り付け")
 
+    def _ask_conflicts(self, srcs: List[str], dest_dir: str, copy: bool):
+        """«行き先に同じ名前がある» 項目ごとに、上書き／名前を変えて／スキップを聞く（r87、
+        r158 で D&D と貼り付けの共通にした）。
+
+        戻り値: None＝中止。(conflict_cb, 全部スキップか)。
+        自分自身の上へのコピー（同じフォルダへの貼り付け・Ctrl+ドラッグ）は聞かない
+        （連番で写すしかない。«上書き» を選ばせると自分を消すことになる）。
+        ダイアログはワーカーから出せないので、実行前にまとめて聞いて決定表にする。"""
+        from ui.conflict_dialog import ConflictDialog
+        from core.file_operations import CONFLICT_RENAME, CONFLICT_SKIP
+
+        def _same(a, b):
+            return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+        decisions = {}
+        sticky = None
+        pending = []
+        for p in srcs:
+            d = os.path.join(dest_dir, os.path.basename(p.rstrip("/\\")))
+            if os.path.lexists(d) and not _same(p, d):
+                pending.append((p, d))
+        for i, (p, d) in enumerate(pending):
+            if sticky is not None:
+                decisions[os.path.normcase(p)] = sticky
+                continue
+            dlg = ConflictDialog(p, d, remaining=len(pending) - i - 1,
+                                 parent=self.window(), copy=copy)
+            # モーダルのまま（r119 の «止めない» 原則の例外）:
+            # 1 件ずつの «上書きするか» を決めないとコピー処理が進まない。
+            ok = dlg.exec_() if hasattr(dlg, "exec_") else dlg.exec()
+            if not ok or dlg.choice() is None:
+                return None
+            decisions[os.path.normcase(p)] = dlg.choice()
+            if dlg.apply_to_all():
+                sticky = dlg.choice()
+
+        def conflict_cb(src, dest):
+            return decisions.get(os.path.normcase(src), CONFLICT_RENAME)
+
+        nothing = bool(pending) and len(pending) == len(srcs) and \
+            all(v == CONFLICT_SKIP for v in decisions.values())
+        return conflict_cb, nothing
+
     def _transfer_with_progress(self, paths: List[str], target: str, move: bool, verb: str):
         """コピー/移動をワーカー＋進捗ダイアログで実行し、Undo 記録を積む（r62）。
-        キャンセル時も完了した分は Undo 可能な記録として残す。"""
-        from core.undo_stack import MoveOp, CopyOp
+        キャンセル時も完了した分は Undo 可能な記録として残す。
+
+        r158: 同じ名前がある時は D&D と同じく «上書き／名前を変えて／スキップ» を聞き、
+        選んだとおりにする（以前は貼り付けだけ黙って連番を付けていた）。"""
+        from core.undo_stack import MoveOp, CopyOp, ReplaceBackup
         if not self._busy_guard(list(paths) + [target], verb):
             return
+        asked = self._ask_conflicts(list(paths), target, copy=not move)
+        if asked is None:
+            self.status_message.emit(tr("中止しました", "Cancelled"))
+            return
+        conflict_cb, nothing_to_do = asked
+        if nothing_to_do:
+            self.status_message.emit(tr("対象がありません（すべてスキップ）",
+                                        "Nothing to do (all skipped)"))
+            return
         results: List[str] = []
+        pairs: List[tuple] = []
+        backup = ReplaceBackup()
         fn = move_items if move else copy_items
         # r98: «Manager で開いているフォルダ» は監視ハンドルのせいで Windows では
         # 移動できない。フォルダが対象に含まれる移動の前に手放しておく。
@@ -1018,13 +1056,14 @@ class FileOpsMixin:
             self._release_fs_handles_for(paths, level=1)
 
         def work(cb):
-            fn(paths, target, progress_cb=cb, results=results)
+            fn(paths, target, progress_cb=cb, results=results,
+               conflict_cb=conflict_cb, pairs=pairs, replace_cb=backup)
             return results
 
         def done(res, cancelled, err):
-            pairs = list(zip(paths, results))
-            if pairs:
-                self._undo_stack().push(MoveOp(pairs) if move else CopyOp(pairs))
+            if pairs or backup.ops:
+                main = MoveOp(pairs) if move else CopyOp(pairs)
+                self._undo_stack().push(backup.wrap(main))
             if err:
                 QMessageBox.critical(self, verb, err)
             elif cancelled:
