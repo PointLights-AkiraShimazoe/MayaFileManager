@@ -75,6 +75,11 @@ def s1():
     # 3) «ここに解凍» → 書庫と同名のフォルダに中身が出る
     assert acm.extract_archive(b, ZIP, True)
     out = os.path.join(sub, "Asset_v3.0")
+    for _i in range(50):            # 別スレッドで解凍する（r161）
+        if os.path.isfile(os.path.join(out, "Asset_v3.0", "readme.txt")):
+            break
+        _settle(100)
+    _settle(200)
     assert os.path.isfile(os.path.join(out, "Asset_v3.0", "readme.txt")), os.listdir(out)
     print("extract here -> sibling folder named after the archive: OK")
 

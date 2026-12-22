@@ -243,67 +243,164 @@ def extract_archive(parent, archive: str, here: bool, status=None) -> bool:
         pick_extract_dest(parent, os.path.dirname(archive) or "",
                           lambda d: _extract_all(parent, archive, d, status))
         return True
-    return _extract_all(parent, archive, dest, status)
+    return _extract_all(parent, archive, dest, status, own_folder=True)
 
 
-def extract_with_conflicts(parent, archive, names, dest):
-    """書庫から dest へ解凍する。同じ名前のファイルがあれば «上書き／名前を変えて／
+def extract_with_conflicts(parent, archive, names, dest, own_folder=False):
+    """書庫から dest へ解凍する。同じ名前の項目があれば «上書き／名前を変えて／
     スキップ» を聞き、選んだとおりにする（r159、ユーザー指示 2026-12-22）。
+    聞くのも名前を変えるのも «一番上の項目» だけ（r161。中のファイルの名前は変えない）。
+    own_folder=True は «ここに解凍»（dest が書庫名のフォルダ＝dest 自体が一番上）。
     以前は聞かずに上書きしていた。上書きした既存は作業ごみ箱へ退避し、解凍全体を
     Ctrl+Z で取り消せる（置き換えた既存も戻る）。
 
     手順: 解凍先と同じドライブの一時フォルダへ全部出す → ぶつかるファイルを聞く →
     統合して置く。戻り値: 置いたファイルの一覧。中止なら None。失敗は例外。"""
-    import shutil, uuid
-    import ui.conflict_dialog as _cd
-    from core import file_operations as fo
-    from core.undo_stack import CopyOp, ReplaceBackup, get_undo_stack
-    dest = os.path.normpath(dest)
-    base_dir = os.path.dirname(dest) if os.path.isdir(os.path.dirname(dest)) else dest
-    stage = os.path.join(base_dir, ".mfm_extract_%s" % uuid.uuid4().hex[:10])
-    os.makedirs(stage)
+    job = _ExtractJob(archive, names, dest, own_folder)
     try:
-        ab.extract_members(archive, names, stage)
-        existed = os.path.isdir(dest)
-        pairs = []
-        backup = ReplaceBackup()
-        if not existed:
-            # 新しいフォルダへの解凍は、ぶつかる物が無い。フォルダごと置く
-            os.makedirs(os.path.dirname(dest) or dest, exist_ok=True)
-            shutil.move(stage, dest)
-            pairs.append((stage, dest))
-            made = [os.path.join(c, f) for c, _d, fs in os.walk(dest) for f in fs]
-        else:
-            decisions = _cd.ask_conflicts(parent, fo.stage_conflicts(stage, dest),
-                                          verb="extract")
-            if decisions is None:
-                return None
-            made = fo.place_tree(
-                stage, dest,
-                conflict_cb=lambda s_, t: decisions.get(os.path.normcase(s_),
-                                                        fo.CONFLICT_RENAME),
-                pairs=pairs, replace_cb=backup)
-        if pairs or backup.ops:
-            get_undo_stack().push(backup.wrap(CopyOp(pairs)))
-        return made
+        job.prepare()
+        return job.place() if job.ask(parent) else None
     finally:
-        if os.path.isdir(stage):
-            shutil.rmtree(stage, ignore_errors=True)
+        job.cleanup()
 
 
-def _extract_all(parent, archive, dest, status) -> bool:
-    try:
-        made = extract_with_conflicts(parent, archive, None, dest)
-    except Exception as e:
+class _ExtractJob:
+    """解凍の 3 段（r161）: prepare（一時フォルダへ出す）→ ask（聞く）→ place（置く）。
+    prepare と place は時間がかかるので別スレッドで、ask は UI スレッドで呼ぶ。"""
+
+    def __init__(self, archive, names, dest, own_folder):
+        self.archive, self.names, self.own = archive, names, own_folder
+        self.dest = os.path.normpath(dest)
+        self.stage = ""
+        self.decisions = {}
+
+    def prepare(self):
+        import uuid
+        up = os.path.dirname(self.dest)
+        self.stage = os.path.join(up if os.path.isdir(up) else self.dest,
+                                  ".mfm_extract_%s" % uuid.uuid4().hex[:10])
+        os.makedirs(self.stage)
+        ab.extract_members(self.archive, self.names, self.stage)
+
+    def ask(self, parent) -> bool:
+        """同じ名前があれば聞く。中止・何もしないなら False。"""
+        import ui.conflict_dialog as _cd
+        from core import file_operations as fo
+        stage, dest = self.stage, self.dest
+        if not os.path.isdir(dest):
+            return True
+        if self.own:
+            # dest 自体が «一番上のフォルダ»。空なら聞くまでもない
+            asks = [(stage, dest)] if os.listdir(dest) else []
+        else:
+            asks = [(os.path.join(stage, n), os.path.join(dest, n))
+                    for n in sorted(os.listdir(stage))]
+        got = _cd.ask_conflicts(parent, asks, verb="extract")
+        if got is None:
+            return False
+        self.decisions = got
+        return not (self.own and got.get(os.path.normcase(stage)) == fo.CONFLICT_SKIP)
+
+    def place(self):
+        import shutil
+        from pathlib import Path
+        from core import file_operations as fo
+        from core.undo_stack import CopyOp, ReplaceBackup, get_undo_stack
+        stage, dest = self.stage, self.dest
+        pairs, backup = [], ReplaceBackup()
+
+        def _whole(to):
+            shutil.move(stage, to)
+            pairs.append((stage, to))
+            return [os.path.join(c, f) for c, _d, fs in os.walk(to) for f in fs]
+        try:
+            if not os.path.isdir(dest):
+                # 新しいフォルダへの解凍は、ぶつかる物が無い。フォルダごと置く
+                os.makedirs(os.path.dirname(dest) or dest, exist_ok=True)
+                return _whole(dest)
+            if not self.own:
+                return fo.place_top(stage, dest, self.decisions, pairs, backup)
+            if self.decisions.get(os.path.normcase(stage)) == fo.CONFLICT_RENAME:
+                return _whole(str(fo._unique_dest(Path(dest))))
+            return fo.place_tree(stage, dest, conflict_cb=lambda *_a: fo.CONFLICT_OVERWRITE,
+                                 pairs=pairs, replace_cb=backup)
+        finally:
+            if pairs or backup.ops:
+                self.op = backup.wrap(CopyOp(pairs))
+                get_undo_stack().push(self.op)
+
+    def cleanup(self):
+        import shutil
+        if self.stage and os.path.isdir(self.stage):
+            shutil.rmtree(self.stage, ignore_errors=True)
+
+
+def _op_host(w):
+    """進捗の窓つきで別スレッド実行できる親（BrowserPanel）。"""
+    while w is not None:
+        if hasattr(w, "_run_file_op"):
+            return w
+        w = w.parent() if hasattr(w, "parent") else None
+    return None
+
+
+def _extract_all(parent, archive, dest, status, own_folder=False, names=None) -> bool:
+    """解凍して結果を知らせる。BrowserPanel の下なら別スレッド＋進捗の窓で行う（r161。
+    以前は画面を動かしている処理の中で解凍していて、終わるまで固まっていた）。"""
+    say = status or (lambda _m: None)
+
+    def _fail(e):
         QMessageBox.warning(parent, tr("書庫", "Archive"),
                             tr("解凍できませんでした: %s", "Cannot extract: %s") % (e,))
-        return False
-    if made is None:
-        if status is not None:
-            status(tr("解凍を中止しました", "Extraction cancelled"))
-        return False
-    if status is not None:
-        status(tr("解凍しました: %d ファイル → %s", "Extracted %d files to %s") % (len(made), dest))
+
+    def _finish(made):
+        if made is None:
+            say(tr("解凍を中止しました", "Extraction cancelled"))
+        else:
+            say(tr("解凍しました: %d ファイル → %s", "Extracted %d files to %s") % (len(made), dest))
+        return made is not None
+
+    host = _op_host(parent)
+    if host is None:
+        try:
+            return _finish(extract_with_conflicts(parent, archive, names, dest, own_folder))
+        except Exception as e:
+            _fail(e)
+            return False
+
+    job = _ExtractJob(archive, names, dest, own_folder)
+    title = tr("解凍中", "Extracting") + ": " + os.path.basename(archive)
+
+    def work1(cb):
+        job.prepare()
+        cb(0, 0)                # ここでキャンセルを受ける
+
+    def done1(_res, cancelled, err):
+        if cancelled or err or not job.ask(parent.window()):
+            _clean()
+            if err:
+                _fail(err)
+            else:
+                _finish(None)
+            return
+        host._run_file_op(title, work2, done2, busy_paths=[job.dest])
+
+    def work2(_cb):
+        try:
+            return job.place()
+        finally:
+            job.cleanup()
+
+    def done2(res, _cancelled, err):
+        if err:
+            _fail(err)
+        else:
+            _finish(res)
+
+    def _clean():
+        import threading
+        threading.Thread(target=job.cleanup, daemon=True).start()
+    host._run_file_op(title, work1, done1, busy_paths=[job.dest])
     return True
 
 
@@ -522,21 +619,10 @@ class ArchiveColumn(QWidget):
     def _extract_here(self, names):
         base = os.path.splitext(os.path.basename(self._archive))[0]
         dest = os.path.join(os.path.dirname(self._archive), base)
-        self._extract_to(names, dest)
+        self._extract_to(names, dest, own_folder=True)
 
-    def _extract_to(self, names, dest):
-        try:
-            made = extract_with_conflicts(self.window(), self._archive, names, dest)
-        except Exception as e:
-            QMessageBox.warning(self, tr("書庫", "Archive"),
-                                tr("解凍できませんでした: %s", "Cannot extract: %s") % (e,))
-            return
-        if made is None:
-            self.status_message.emit(tr("解凍を中止しました", "Extraction cancelled"))
-            return
-        self.status_message.emit(
-            tr("解凍しました: %d ファイル → %s", "Extracted %d files to %s")
-            % (len(made), dest))
+    def _extract_to(self, names, dest, own_folder=False):
+        _extract_all(self, self._archive, dest, self.status_message.emit, own_folder, names)
 
     def _context_menu(self, pos):
         names = self.selected_inner()

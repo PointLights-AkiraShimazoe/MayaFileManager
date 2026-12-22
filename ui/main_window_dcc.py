@@ -2727,7 +2727,7 @@ class MainWindowDccMixin:
             return None
 
     def _ask_readonly_then(self, path: str, proceed, note: str = "", allow_co: bool = True,
-                           status="?", declined=None):
+                           status="?", declined=None, cover=None):
         """上書き先が読み取り専用の時に Manager で聞く（r150）。書き込めるように
         なったら proceed() を呼ぶ。断った時はファイルに触らない。
 
@@ -2742,9 +2742,13 @@ class MainWindowDccMixin:
         if status == "?":
             fcmd = _sg.p4_fstat_cmd(prov, path) if allow_co else None
             if fcmd:
-                self._run_bg(lambda: _sg.run_fstat(fcmd, path),
-                             lambda st: self._ask_readonly_then(path, proceed, note, allow_co, st,
-                                                                declined=declined))
+                ov = _p4_busy(self, cover, tr("Perforce を確認中", "Checking Perforce"))
+
+                def _got(st):
+                    ov.stop()
+                    self._ask_readonly_then(path, proceed, note, allow_co, st,
+                                            declined=declined, cover=cover)
+                self._run_bg(lambda: _sg.run_fstat(fcmd, path), _got)
                 return
             status = None
         cmd_full = _sg.p4_edit_cmd(prov, path)
@@ -2765,8 +2769,10 @@ class MainWindowDccMixin:
         def _chosen(ans):
             if ans == t["co"] and cmd:
                 self.statusBar().showMessage(t["co_running"] % name)
+                ov = _p4_busy(self, cover, tr("チェックアウト中", "Checking out"))
 
                 def _after(res):
+                    ov.stop()
                     ok, out = res
                     if ok:
                         self.statusBar().showMessage(t["co_done"] % name)
@@ -2774,7 +2780,8 @@ class MainWindowDccMixin:
                     else:
                         self._ask_readonly_then(path, proceed,
                                                 note=t["co_fail"] + "\n" + (out[:600] or "-"),
-                                                allow_co=False, status=status, declined=declined)
+                                                allow_co=False, status=status, declined=declined,
+                                                cover=cover)
                 self._run_bg(lambda: _sg.run_p4_edit(cmd, path), _after)
             elif ans in (t["rw"], t["unro"]):
                 ok, err = _sg.make_writable(path)
@@ -3155,6 +3162,22 @@ class _UiCall(QObject):
         finally:
             if self in self._keep:
                 self._keep.remove(self)
+
+
+class _NoBusy:
+    def stop(self):
+        pass
+
+
+def _p4_busy(win, cover, text):
+    """Perforce の返事を待つ間の表示（r161）。cover（保存を始めた窓）があれば覆い、
+    無ければメインウィンドウに札だけ出す（下の操作はそのまま使える）。"""
+    from core.compat import QWidget
+    target = cover or win
+    if not isinstance(target, QWidget):
+        return _NoBusy()
+    from ui.busy_overlay import BusyOverlay
+    return BusyOverlay(target, text, block=cover is not None)
 
 
 def ask_choice(parent, text: str, info: str, buttons, on_choice, disabled=()):

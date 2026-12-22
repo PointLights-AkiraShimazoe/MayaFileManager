@@ -418,20 +418,6 @@ def _merge_move(src: Path, dst: Path, pairs: list, tick=None, replace_cb=None):
         pass
 
 
-def stage_conflicts(stage_root: str, dest_dir: str):
-    """stage_root の中身を dest_dir へ置く時に «同じ名前のファイル» がぶつかる
-    (置く物, 既にある物) の並び（r159、解凍用）。フォルダ同士は統合するので数えない。"""
-    out = []
-    for cur, _dirs, files in os.walk(stage_root):
-        rel = os.path.relpath(cur, stage_root)
-        tdir = dest_dir if rel == "." else os.path.join(dest_dir, rel)
-        for f in files:
-            t = os.path.join(tdir, f)
-            if os.path.lexists(t):
-                out.append((os.path.join(cur, f), t))
-    return out
-
-
 def place_tree(stage_root: str, dest_dir: str,
                conflict_cb: Optional[Callable[[str, str], str]] = None,
                pairs: Optional[list] = None,
@@ -486,6 +472,47 @@ def place_tree(stage_root: str, dest_dir: str,
             made.append(t)
 
     walk(stage_root, dest_dir)
+    return made
+
+
+def place_top(stage_root: str, dest_dir: str, decisions: dict,
+              pairs: list, replace_cb=None) -> List[str]:
+    """一時フォルダに出した物を «一番上の項目ごと» の決定で dest_dir へ置く（r161、解凍用）。
+
+    ユーザー指示 2026-12-22「別名解凍は、トップフォルダの名前が変わって解凍されてほしい。
+    誰も、同名フォルダの中のファイルが実はリネームされて増えるとは思わない」:
+      名前を変えて … 一番上のフォルダ（ファイル）の名前だけを変える。中の名前は変えない
+      上書き       … フォルダは統合し、同じ名前のファイルを置き換える（D&D と同じ）
+      スキップ     … その項目は置かない
+    decisions: {os.path.normcase(一時フォルダ側のパス): 決定}。無ければ «名前を変えて»。"""
+    made = []
+
+    def _files(t):
+        if os.path.isdir(t) and not os.path.islink(t):
+            return [os.path.join(c, f) for c, _d, fs in os.walk(t) for f in fs]
+        return [t]
+
+    for name in sorted(os.listdir(stage_root)):
+        s_ = os.path.join(stage_root, name)
+        t = os.path.join(dest_dir, name)
+        replaced = False
+        if os.path.lexists(t):
+            how = decisions.get(os.path.normcase(s_), CONFLICT_RENAME)
+            if how == CONFLICT_SKIP:
+                continue
+            if how == CONFLICT_OVERWRITE:
+                if os.path.isdir(s_) and os.path.isdir(t):
+                    made += place_tree(s_, t, conflict_cb=lambda *_a: CONFLICT_OVERWRITE,
+                                       pairs=pairs, replace_cb=replace_cb)
+                    continue
+                _replace_existing(Path(t), replace_cb)
+                replaced = True
+            else:
+                t = str(_unique_dest(Path(t)))
+        with _restore_on_fail(t, replaced, replace_cb, src=s_):
+            shutil.move(s_, t)
+        pairs.append((s_, t))
+        made += _files(t)
     return made
 
 

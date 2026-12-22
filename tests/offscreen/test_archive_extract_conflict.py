@@ -73,8 +73,8 @@ def main():
     # 上書き
     d = fresh("ow"); ASKED.clear(); Dlg.ok = True; Dlg.choice_value = CONFLICT_OVERWRITE
     made = extract_with_conflicts(None, arc, None, d)
-    check(sorted(n for n, _v in ASKED) == ["a.txt", "x.txt"] and all(v == "extract" for _n, v in ASKED),
-          "同じ名前のファイルだけ聞く（解凍の文言） %r" % ASKED)
+    check(sorted(n for n, _v in ASKED) == ["a.txt", "sub"] and all(v == "extract" for _n, v in ASKED),
+          "一番上の項目ごとに 1 回だけ聞く（解凍の文言） %r" % ASKED)
     check(r(os.path.join(d, "a.txt")) == "NEW" and r(os.path.join(d, "sub", "x.txt")) == "NEWX",
           "上書き: 新しい中身")
     check(r(os.path.join(d, "sub", "b.txt")) == "B" and r(os.path.join(d, "sub", "keep.txt")) == "K",
@@ -94,14 +94,41 @@ def main():
     # スキップ
     d = fresh("sk"); Dlg.choice_value = CONFLICT_SKIP
     extract_with_conflicts(None, arc, None, d)
-    check(r(os.path.join(d, "a.txt")) == "OLD" and r(os.path.join(d, "sub", "b.txt")) == "B",
-          "スキップ: 既存はそのまま、無い物だけ解凍")
+    check(r(os.path.join(d, "a.txt")) == "OLD" and sorted(os.listdir(os.path.join(d, "sub"))) == ["keep.txt", "x.txt"],
+          "スキップ: 既存はそのまま")
     # 名前を変えて
     d = fresh("rn"); Dlg.choice_value = CONFLICT_RENAME
     extract_with_conflicts(None, arc, None, d)
     names = sorted(os.listdir(d))
     check(r(os.path.join(d, "a.txt")) == "OLD" and len([n for n in names if n.startswith("a")]) == 2,
           "名前を変えて: 両方残る %r" % names)
+    subs = [n for n in names if n.startswith("sub") and n != "sub"]
+    check(len(subs) == 1 and sorted(os.listdir(os.path.join(d, subs[0]))) == ["b.txt", "x.txt"],
+          "名前を変えて: フォルダの名前が変わり、中のファイル名は変わらない %r" % subs)
+    check(sorted(os.listdir(os.path.join(d, "sub"))) == ["keep.txt", "x.txt"]
+          and r(os.path.join(d, "sub", "x.txt")) == "OLDX",
+          "名前を変えて: 元のフォルダには何も増えない")
+    st.undo()
+    check(sorted(os.listdir(d)) == ["a.txt", "sub"], "名前を変えて: Ctrl+Z で解凍前")
+    # «ここに解凍»（書庫名のフォルダ）: フォルダ名を 1 回だけ聞き、別名はフォルダごと
+    d = fresh("pack"); ASKED.clear()
+    extract_with_conflicts(None, arc, None, d, own_folder=True)
+    packs = sorted(n for n in os.listdir(root) if n.startswith("pack") and not n.endswith(".zip"))
+    check([n for n, _v in ASKED] == ["pack"] and len(packs) == 2, "ここに解凍: フォルダごと別名 %r %r" % (ASKED, packs))
+    new = os.path.join(root, [n for n in packs if n != "pack"][0])
+    check(sorted(os.listdir(new)) == ["a.txt", "sub"] and r(os.path.join(new, "a.txt")) == "NEW"
+          and r(os.path.join(d, "a.txt")) == "OLD" and not os.path.exists(os.path.join(d, "sub", "b.txt")),
+          "ここに解凍: 中の名前は変わらず、元のフォルダもそのまま")
+    st.undo()
+    check(not os.path.exists(new), "ここに解凍: Ctrl+Z で消える")
+    Dlg.choice_value = CONFLICT_OVERWRITE
+    extract_with_conflicts(None, arc, None, d, own_folder=True)
+    check(r(os.path.join(d, "a.txt")) == "NEW" and r(os.path.join(d, "sub", "keep.txt")) == "K", "ここに解凍: 上書きは統合")
+    st.undo()
+    check(r(os.path.join(d, "a.txt")) == "OLD", "ここに解凍: 上書きも Ctrl+Z で戻る")
+    Dlg.choice_value = CONFLICT_SKIP; n0 = len(st._undo)
+    check(extract_with_conflicts(None, arc, None, d, own_folder=True) is None and len(st._undo) == n0
+          and r(os.path.join(d, "a.txt")) == "OLD", "ここに解凍: スキップは何もしない")
     # 中止
     d = fresh("cx"); Dlg.ok = False
     n0 = len(st._undo)

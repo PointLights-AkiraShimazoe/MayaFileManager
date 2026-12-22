@@ -67,6 +67,7 @@ class ReferenceEditor(QDialog):
         self._run_open = run_open
         self._ops: List[dict] = []
         self._discard_ok = False
+        self._busy = None            # 保存中の表示（r161。ある間は閉じない）
         self.setMinimumSize(420, 300)
         self.resize(860, 520)
         self._build_ui()
@@ -401,7 +402,8 @@ class ReferenceEditor(QDialog):
                 host._ask_readonly_then(
                     self._path, self._write_file,
                     note=tr("リファレンスの変更を書き込むため、このファイルを上書きします。",
-                            "This file is overwritten to write the reference changes."))
+                            "This file is overwritten to write the reference changes."),
+                    cover=self)
                 return
         self._write_file()
 
@@ -415,13 +417,53 @@ class ReferenceEditor(QDialog):
         return None
 
     def _write_file(self):
-        try:
-            ma_refs.apply_to_file(self._path, self._ops)
-        except Exception as e:
+        """書き込みは別スレッドで行い、その間は «保存中 34%» を重ねて操作を止める（r161、
+        ユーザー報告 2026-12-22: 大きなシーンの保存中、固まって «応答なし» になっていた）。"""
+        if self._busy is not None:
+            return
+        host = self._save_host()
+        if host is None or not hasattr(host, "_run_bg"):
+            try:
+                ma_refs.apply_to_file(self._path, self._ops)
+                self._written("")
+            except Exception as e:
+                self._written(str(e) or type(e).__name__)
+            return
+        from core import file_locks
+        from ui.busy_overlay import BusyOverlay
+        path, ops = self._path, [dict(o) for o in self._ops]
+        name = tr("保存中", "Saving")
+        token = file_locks.acquire([path], name)
+        ov = self._busy = BusyOverlay(self, name, block=True)
+        self.setWindowTitle("%s  —  %s" % (name, Path(path).name))
+
+        def work():
+            try:
+                ma_refs.apply_to_file(path, ops, progress=lambda p: ov.set_state(pct=p))
+                return ""
+            except Exception as e:
+                return str(e) or type(e).__name__
+
+        def done(err):
+            file_locks.release(token)
+            self._busy = None
+            ov.stop()
+            self._written(err)
+        host._run_bg(work, done)
+
+    def _written(self, err: str):
+        if err:
+            self.setWindowTitle(tr("リファレンスエディタ", "Reference Editor") + "  —  " + Path(self._path).name)
             QMessageBox.critical(self, tr("上書き保存", "Save to file"),
-                                 tr("書き込めませんでした: %s", "Could not write: %s") % e)
+                                 tr("保存できませんでした。元のファイルはそのままです。\n%s",
+                                    "Could not save. The original file is unchanged.\n%s") % err)
             return
         self._load()
+        host = self._save_host()
+        try:
+            host.statusBar().showMessage(tr("保存しました: %s", "Saved: %s") % Path(self._path).name)
+        except AttributeError:
+            pass
 
     def _open(self, close: bool):
         if not callable(self._run_open) or not self._path:
@@ -449,7 +491,14 @@ class ReferenceEditor(QDialog):
         self._discard_ok = True
         self.close()
 
+    def reject(self):
+        if self._busy is None:       # Esc でも保存中は閉じない
+            super().reject()
+
     def closeEvent(self, ev):
+        if self._busy is not None:   # 保存が終わるまで閉じない
+            ev.ignore()
+            return
         if not self._discard_ok and any(ma_refs.changed(o) for o in self._ops):
             if QMessageBox.question(self, tr("閉じる", "Close"),
                                     tr("ファイルに書いていない変更があります。破棄して閉じますか？",

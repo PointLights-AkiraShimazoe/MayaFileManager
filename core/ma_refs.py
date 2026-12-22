@@ -188,30 +188,94 @@ def _drop_reference_node(text, node):
     return "".join(out)
 
 
-def apply_to_file(path: str, ops) -> str:
-    """変更をファイルへ書く。元のファイルは «<名前>.mfm_bak» に残す。戻り値はバックアップのパス。"""
+# 文の切れ目（次の行がこのどれかで始まる所）。ここでなら本文を分けて処理しても、
+# 1 つの文・1 つの createNode の塊がまたがらない
+_CUT_HEADS = ("createNode ", "connectAttr ", "select ", "file ", "relationship ")
+_CHUNK = 4 * 1024 * 1024
+
+
+def _last_cut(buf: str) -> int:
+    best = -1
+    for h in _CUT_HEADS:
+        for nl in (";\n", ";\r\n"):
+            i = buf.rfind(nl + h)
+            if i >= 0:
+                best = max(best, i + len(nl))
+    return best
+
+
+def _transform(src, dst, ops, progress=None, total=0, chunk=_CHUNK):
+    """src を少しずつ読んで変更を当て、dst へ書く。大きなシーンを一度に処理すると、
+    別スレッドでも正規表現の間は画面が止まる（GIL を放さない）ため、文の切れ目で分ける。"""
+    buf = ""
+    size = chunk
+    while True:
+        part = src.read(size)
+        if progress and total:
+            progress(min(99, int(src.buffer.tell() * 100 / total)))
+        if not part:
+            break
+        buf += part
+        cut = _last_cut(buf)
+        if cut <= 0:
+            size = min(size * 2, 64 * 1024 * 1024)     # 切れ目の無い大きな塊
+            continue
+        size = chunk
+        dst.write(apply_to_text(buf[:cut], ops))
+        buf = buf[cut:]
+    dst.write(apply_to_text(buf, ops))
+
+
+def apply_to_file(path: str, ops, progress=None) -> str:
+    """変更をファイルへ書く。元のファイルは «<名前>.mfm_bak» に残す。戻り値はバックアップのパス。
+
+    r161: 隣の一時ファイルへ全部書き終えてから入れ替える。途中で失敗しても元のファイルは
+    そのまま残る。progress(パーセント) は書いている途中に呼ぶ（別スレッドで使う）。"""
     import shutil
-    with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
-        content = f.read()
-    new = apply_to_text(content, ops)
-    bak = path + ".mfm_bak"
-    # 控えは毎回作り直す。前の控えが読み取り専用（元が Perforce の読み取り専用だと
-    # copy2 が属性ごと写す）だと上書きできずに失敗するので、外してから写し、写した
-    # 控えも書き込み可能にしておく（2026-12-22）
     import stat as _st
-    for q in (bak,):
-        if os.path.exists(q):
+    real = os.path.realpath(path)
+    tmp = real + ".mfm_new"
+    bak = path + ".mfm_bak"
+
+    def _writable(p):
+        try:
+            os.chmod(p, _st.S_IWRITE | _st.S_IREAD)
+        except OSError:
+            pass
+    try:
+        with open(real, "r", encoding="utf-8", errors="surrogateescape", newline="") as f, \
+                open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as g:
+            _transform(f, g, ops, progress, os.path.getsize(real))
+        # 前の控えが読み取り専用でも置き換えられるように（2026-12-22）
+        if os.path.exists(bak):
+            _writable(bak)
+        try:
+            os.replace(real, bak)
+        except OSError:
+            # 他のアプリが開いていて動かせない → 控えは写し、中身だけ書き換える
+            shutil.copy2(real, bak)
+            _writable(bak)
             try:
-                os.chmod(q, _st.S_IWRITE | _st.S_IREAD)
+                shutil.copyfile(tmp, real)
+            except OSError:
+                try:
+                    shutil.copyfile(bak, real)
+                except OSError:
+                    pass
+                raise
+        else:
+            try:
+                os.replace(tmp, real)
+            except OSError:
+                os.replace(bak, real)       # 元へ戻す
+                raise
+            _writable(bak)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
             except OSError:
                 pass
-    shutil.copy2(path, bak)
-    try:
-        os.chmod(bak, _st.S_IWRITE | _st.S_IREAD)
-    except OSError:
-        pass
-    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-        f.write(new)
     return bak
 
 
