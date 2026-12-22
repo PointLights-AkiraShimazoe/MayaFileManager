@@ -15,6 +15,11 @@ from core.undo_stack import CopyOp, MoveOp, ReplaceBackup
 
 b = make_panel()
 root = tmpdir()
+import ui.browser_fileops_mixin as _fm
+DIALOGS = []
+# エラーのダイアログ（モーダル）で止まらないように、出た文面を記録する
+_fm.QMessageBox.warning = staticmethod(lambda *a, **k: (DIALOGS.append(a[2:3]), print("dialog:", a[2:3])))
+_fm.QMessageBox.critical = staticmethod(lambda *a, **k: (DIALOGS.append(a[2:3]), print("dialog:", a[2:3])))
 
 
 def w(path, text="x"):
@@ -24,8 +29,11 @@ def w(path, text="x"):
 
 
 def r(path):
-    with open(path, encoding="utf-8") as f:
-        return f.read()
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None     # 上書きの途中（既存を退避した直後）は一瞬無い
 
 
 def fresh(name):
@@ -181,7 +189,7 @@ class _FakeDlg:
     choice_value = CONFLICT_OVERWRITE
     calls = []
 
-    def __init__(self, src, dst, remaining=0, parent=None, copy=False):
+    def __init__(self, src, dst, remaining=0, parent=None, copy=False, verb=None):
         _FakeDlg.calls.append((src, dst, copy))
 
     def exec_(self):

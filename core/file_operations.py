@@ -295,14 +295,13 @@ def _replace_existing(target: Path, replace_cb=None):
     replace_cb があれば先に渡す（作業ごみ箱へ退避 → Undo で戻せる）。退避できなければ
     従来どおり消す（読み取り専用は外す）。"""
     if replace_cb is not None:
-        try:
-            replace_cb(str(target))
-        except OperationCancelled:
-            raise
-        except Exception as _e:
-            _swallow(_e, "core/file_operations.py _replace_existing(replace_cb)")
+        # r159: 退避に失敗したら «上書きしない»（例外をそのまま上げる）。以前は失敗を
+        # 握りつぶして消してから上書きしていた＝Undo で戻せない。
+        replace_cb(str(target))
         if not (target.exists() or target.is_symlink()):
             return
+        raise FileOperationError("上書きする前の «%s» を退避できませんでした（上書きしていません）"
+                                 % target.name)
     _clear_readonly(str(target))
     if target.is_dir() and not target.is_symlink():
         _rmtree_force(str(target))
@@ -365,6 +364,72 @@ def _merge_move(src: Path, dst: Path, pairs: list, tick=None, replace_cb=None):
         src.rmdir()          # 中身を出し切っていれば消える
     except OSError:
         pass
+
+
+def stage_conflicts(stage_root: str, dest_dir: str):
+    """stage_root の中身を dest_dir へ置く時に «同じ名前のファイル» がぶつかる
+    (置く物, 既にある物) の並び（r159、解凍用）。フォルダ同士は統合するので数えない。"""
+    out = []
+    for cur, _dirs, files in os.walk(stage_root):
+        rel = os.path.relpath(cur, stage_root)
+        tdir = dest_dir if rel == "." else os.path.join(dest_dir, rel)
+        for f in files:
+            t = os.path.join(tdir, f)
+            if os.path.lexists(t):
+                out.append((os.path.join(cur, f), t))
+    return out
+
+
+def place_tree(stage_root: str, dest_dir: str,
+               conflict_cb: Optional[Callable[[str, str], str]] = None,
+               pairs: Optional[list] = None,
+               replace_cb: Optional[Callable[[str], bool]] = None) -> List[str]:
+    """一時フォルダに出した物を dest_dir へ «統合» で置く（r159、解凍の同名対策）。
+
+    フォルダは統合、同じ名前のファイルは conflict_cb(置く物, 既にある物) の決定
+    （上書き／名前を変えて／スキップ。None なら連番）に従う。上書きで置き換える既存は
+    replace_cb で退避してから（Undo で戻せるように）。
+    pairs には «新しく作った» (元, 先) を積む（新しいフォルダはフォルダ単位、既存の
+    フォルダの中はファイル単位。Undo で既存のフォルダを消さないため）。"""
+    pairs = pairs if pairs is not None else []
+    made = []
+    os.makedirs(dest_dir, exist_ok=True)
+
+    def walk(sdir, tdir):
+        for name in sorted(os.listdir(sdir)):
+            s_ = os.path.join(sdir, name)
+            t = os.path.join(tdir, name)
+            if os.path.isdir(s_) and not os.path.islink(s_):
+                if os.path.isdir(t) and not os.path.islink(t):
+                    walk(s_, t)                      # 既存のフォルダ → 中へ統合
+                    continue
+                if os.path.lexists(t):
+                    how = conflict_cb(s_, t) if conflict_cb else CONFLICT_RENAME
+                    if how == CONFLICT_SKIP:
+                        continue
+                    if how == CONFLICT_OVERWRITE:
+                        _replace_existing(Path(t), replace_cb)
+                    else:
+                        t = str(_unique_dest(Path(t)))
+                shutil.move(s_, t)
+                pairs.append((s_, t))
+                for cur, _d, files in os.walk(t):
+                    made.extend(os.path.join(cur, f) for f in files)
+                continue
+            if os.path.lexists(t):
+                how = conflict_cb(s_, t) if conflict_cb else CONFLICT_RENAME
+                if how == CONFLICT_SKIP:
+                    continue
+                if how == CONFLICT_OVERWRITE:
+                    _replace_existing(Path(t), replace_cb)
+                else:
+                    t = str(_unique_dest(Path(t)))
+            shutil.move(s_, t)
+            pairs.append((s_, t))
+            made.append(t)
+
+    walk(stage_root, dest_dir)
+    return made
 
 
 def move_items(src_paths: List[str], dst_dir: str,

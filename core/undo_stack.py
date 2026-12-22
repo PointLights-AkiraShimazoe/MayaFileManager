@@ -131,6 +131,55 @@ class _Op:
         pass
 
 
+# r159（ユーザー報告 2026-12-22「上書きの Undo でファイルが消えた」）:
+# 書いた直後のファイルは、ウイルス対策・検索インデックス・Perforce 等が数百ミリ秒〜
+# 数秒つかむことがある（WinError 32 «別のプロセスが使用中» / 5 «アクセス拒否»）。
+# 1 回で諦めると Undo が途中で止まり、«片方だけ戻った» 状態になっていた。
+# 一時的な «使用中» は待って取り直す。
+_BUSY_WINERRORS = (5, 32, 33)
+
+
+def _is_busy(e: BaseException) -> bool:
+    return isinstance(e, PermissionError) or getattr(e, "winerror", None) in _BUSY_WINERRORS
+
+
+def _retry(fn, *a, wait: float = 6.0):
+    import time
+    delay, t0 = 0.05, time.monotonic()
+    while True:
+        try:
+            return fn(*a)
+        except OSError as e:
+            if not _is_busy(e) or time.monotonic() - t0 > wait:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.5)
+
+
+def _log(msg: str):
+    """Undo / Redo の一手ずつを fileops のログへ（後から «何が起きたか» を追える）。"""
+    try:
+        from core.log_dir import user_log_dir
+        import time
+        with open(os.path.join(user_log_dir(), "mfm_fileops.log"), "a", encoding="utf-8") as f:
+            f.write("[%s pid=%d] undo: %s\n" % (time.strftime("%m-%d %H:%M:%S"), os.getpid(), msg))
+    except Exception as _e:
+        _swallow(_e, "core/undo_stack.py _log")
+
+
+def _move(src: str, dst: str):
+    if not os.path.isdir(src):
+        _clear_readonly(src)     # フォルダに当てると POSIX では中に入れなくなる
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    try:
+        _retry(os.rename, src, dst)
+    except OSError as e:
+        if getattr(e, "winerror", None) == 17 or getattr(e, "errno", None) == 18:
+            shutil.move(src, dst)          # 別ボリューム
+        else:
+            raise
+
+
 def _safe_rename(src: str, dst: str):
     if not os.path.lexists(src):
         if os.path.lexists(dst):
@@ -138,8 +187,7 @@ def _safe_rename(src: str, dst: str):
         raise UndoError("元のファイルが見つかりません: %s" % src)
     if os.path.lexists(dst):
         raise UndoError("移動先に同名の項目が既にあります: %s" % dst)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.move(src, dst)
+    _move(src, dst)
 
 
 class RenameOp(_Op):
@@ -184,22 +232,39 @@ class MoveOp(_Op):
 
 
 class CopyOp(_Op):
-    """pairs: [(コピー元, コピー先), ...]。Undo はコピー先を削除（恒久。コピー元が
-    残っているため）。Redo は同じ先へ再コピー。"""
+    """pairs: [(コピー元, コピー先), ...]。
+
+    r159: Undo は «コピー先を消す» ではなく «作業ごみ箱へ退避» にした。以前は恒久削除で、
+    一部が使用中で消せないと途中で止まり、上書きの取り消しと組み合わさると «元にも
+    戻らず、コピーも消えた» 状態があり得た。Redo は退避したものを戻す（無ければ再コピー）。"""
 
     def __init__(self, pairs):
         self.pairs = list(pairs)
         self.label = "コピー: %d 件" % len(self.pairs)
+        self._stash = {}          # コピー先 → 作業ごみ箱内のパス
+        self._trash_dirs = set()
+
+    def _stash_path(self, dst: str) -> Optional[str]:
+        root = trash_root_for(dst)
+        if not root:
+            return None
+        d = os.path.join(root, uuid.uuid4().hex[:12])
+        os.makedirs(d, exist_ok=True)
+        self._trash_dirs.add(d)
+        return os.path.join(d, os.path.basename(dst.rstrip("/\\")))
 
     def undo(self):
         errs = []
-        for _src, dst in self.pairs:
+        for _src, dst in reversed(self.pairs):
+            if not os.path.lexists(dst):
+                continue                      # 既に戻してある（再実行）
             try:
-                if os.path.isdir(dst) and not os.path.islink(dst):
-                    shutil.rmtree(dst, onerror=lambda f, p, e: (_clear_readonly(p), f(p)))
-                elif os.path.lexists(dst):
-                    _clear_readonly(dst)
-                    os.unlink(dst)
+                tp = self._stash_path(dst)
+                if tp is None:
+                    raise UndoError("退避先（作業ごみ箱）を用意できません")
+                _move(dst, tp)
+                self._stash[dst] = tp
+                _log("copy-undo: %s -> %s" % (dst, tp))
             except Exception as e:
                 errs.append("%s: %s" % (dst, e))
         if errs:
@@ -209,16 +274,36 @@ class CopyOp(_Op):
         errs = []
         for src, dst in self.pairs:
             try:
+                tp = self._stash.get(dst)
+                if tp and os.path.lexists(tp):
+                    if os.path.lexists(dst):
+                        raise UndoError("既に存在します: %s" % dst)
+                    _move(tp, dst)
+                    self._stash.pop(dst, None)
+                    _log("copy-redo(stash): %s -> %s" % (tp, dst))
+                    continue
                 if os.path.lexists(dst):
-                    raise UndoError("既に存在します: %s" % dst)
+                    continue                  # 既にやり直してある（再実行）
                 if os.path.isdir(src):
                     shutil.copytree(src, dst)
                 else:
                     shutil.copy2(src, dst)
+                _log("copy-redo(copy): %s -> %s" % (src, dst))
             except Exception as e:
                 errs.append(str(e))
         if errs:
             raise UndoError("\n".join(errs))
+
+    def dispose(self):
+        for d in list(self._trash_dirs):
+            try:
+                if os.path.isdir(d):
+                    if os.listdir(d):
+                        recycle([d])
+                    else:
+                        os.rmdir(d)
+            except OSError:
+                pass
 
 
 class DeleteOp(_Op):
@@ -234,6 +319,7 @@ class DeleteOp(_Op):
         for orig, trashed in self.pairs:
             try:
                 _safe_rename(trashed, orig)
+                _log("delete-undo: %s -> %s" % (trashed, orig))
             except Exception as e:
                 errs.append(str(e))
         if errs:
@@ -275,6 +361,9 @@ class ReplaceOp(_Op):
         self.label = "%s（上書き %d 件）" % (getattr(main, "label", ""), n)
 
     def undo(self):
+        # 先に本体を戻す（上書きした物をどける）。失敗したら退避した既存には触らない
+        # （この操作は Undo の山に残り、もう一度 Ctrl+Z できる）。
+        _log("replace-undo: %s" % self.label)
         self.main.undo()
         errs = []
         for b in reversed(self.backups):
@@ -286,6 +375,7 @@ class ReplaceOp(_Op):
             raise UndoError("\n".join(errs))
 
     def redo(self):
+        _log("replace-redo: %s" % self.label)
         for b in self.backups:
             b.redo()
         self.main.redo()
@@ -302,6 +392,12 @@ class ReplaceOp(_Op):
             _swallow(_e, "core/undo_stack.py ReplaceOp.dispose(main)")
 
 
+class ReplaceBackupError(Exception):
+    def __init__(self, path, why):
+        super().__init__("上書きする前の «%s» を退避できなかったため、上書きしていません（%s）"
+                         % (os.path.basename(str(path).rstrip("/\\")), why))
+
+
 class ReplaceBackup:
     """«上書き» で消える既存を作業ごみ箱へ退避する係（r158。copy_items / move_items の
     replace_cb に渡す）。ワーカースレッドから呼ばれる（ファイル操作だけ）。"""
@@ -312,12 +408,26 @@ class ReplaceBackup:
         self.failed = []
 
     def __call__(self, path: str) -> bool:
-        op, failed, direct = delete_to_work_trash([path])
-        if op is not None:
-            self.ops.append(op)
-        self.direct.extend(direct)
-        self.failed.extend(failed)
-        return not os.path.lexists(path)
+        """置き換える既存を作業ごみ箱へ退避する。**退避できなければ上書きしない**
+        （r159: 以前は退避できないと OS のごみ箱へ送って上書きを続けていたため、
+        Undo で元に戻せず «消えた» ように見えた）。"""
+        root = trash_root_for(path)
+        if not root:
+            raise ReplaceBackupError(path, "退避先（作業ごみ箱）を用意できません")
+        d = os.path.join(root, uuid.uuid4().hex[:12])
+        tp = os.path.join(d, os.path.basename(path.rstrip("/\\")))
+        try:
+            os.makedirs(d, exist_ok=True)
+            _move(path, tp)
+        except OSError as e:
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+            raise ReplaceBackupError(path, str(e))
+        self.ops.append(DeleteOp([(path, tp)], d))
+        _log("replace-backup: %s -> %s" % (path, tp))
+        return True
 
     def wrap(self, main: _Op) -> _Op:
         """退避があれば ReplaceOp で包む（無ければ本体そのまま）。"""
@@ -398,7 +508,7 @@ def delete_to_work_trash(paths: List[str], progress_cb=None, pairs: Optional[lis
                     dst = os.path.join(trash_dir, "%s (%d)" % (os.path.basename(p.rstrip("/\\")), n))
                 try:
                     _clear_readonly(p)
-                    os.rename(p, dst)          # 同一ボリューム: 高速・アトミック
+                    _retry(os.rename, p, dst)  # 同一ボリューム: 高速・アトミック（使用中は待つ）
                     pairs.append((p, dst))
                     moved = True
                 except OSError:

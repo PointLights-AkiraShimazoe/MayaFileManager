@@ -1000,33 +1000,16 @@ class FileOpsMixin:
         自分自身の上へのコピー（同じフォルダへの貼り付け・Ctrl+ドラッグ）は聞かない
         （連番で写すしかない。«上書き» を選ばせると自分を消すことになる）。
         ダイアログはワーカーから出せないので、実行前にまとめて聞いて決定表にする。"""
-        from ui.conflict_dialog import ConflictDialog
+        import ui.conflict_dialog as _cd
         from core.file_operations import CONFLICT_RENAME, CONFLICT_SKIP
 
-        def _same(a, b):
-            return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
-
-        decisions = {}
-        sticky = None
-        pending = []
-        for p in srcs:
-            d = os.path.join(dest_dir, os.path.basename(p.rstrip("/\\")))
-            if os.path.lexists(d) and not _same(p, d):
-                pending.append((p, d))
-        for i, (p, d) in enumerate(pending):
-            if sticky is not None:
-                decisions[os.path.normcase(p)] = sticky
-                continue
-            dlg = ConflictDialog(p, d, remaining=len(pending) - i - 1,
-                                 parent=self.window(), copy=copy)
-            # モーダルのまま（r119 の «止めない» 原則の例外）:
-            # 1 件ずつの «上書きするか» を決めないとコピー処理が進まない。
-            ok = dlg.exec_() if hasattr(dlg, "exec_") else dlg.exec()
-            if not ok or dlg.choice() is None:
-                return None
-            decisions[os.path.normcase(p)] = dlg.choice()
-            if dlg.apply_to_all():
-                sticky = dlg.choice()
+        pairs = [(p, os.path.join(dest_dir, os.path.basename(p.rstrip("/\\"))))
+                 for p in srcs]
+        decisions = _cd.ask_conflicts(self.window(), pairs,
+                                      verb="copy" if copy else "move")
+        if decisions is None:
+            return None
+        pending = list(decisions)
 
         def conflict_cb(src, dest):
             return decisions.get(os.path.normcase(src), CONFLICT_RENAME)

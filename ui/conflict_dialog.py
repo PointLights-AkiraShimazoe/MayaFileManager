@@ -50,8 +50,16 @@ class ConflictDialog(QDialog):
     SKIP = "skip"
 
     def __init__(self, src: str, dst: str, remaining: int = 0, parent=None,
-                 copy: bool = False):
+                 copy: bool = False, verb: str = None):
         super().__init__(parent)
+        # verb: "move" / "copy" / "extract"（r159: 解凍でも同じダイアログを使う）
+        verb = verb or ("copy" if copy else "move")
+        _V = {"move": (tr("移動先", "destination"), tr("移動するもの:", "Moving:"),
+                       tr("名前を変えて移動", "Keep both")),
+              "copy": (tr("コピー先", "destination"), tr("コピーするもの:", "Copying:"),
+                       tr("名前を変えてコピー", "Keep both")),
+              "extract": (tr("解凍先", "destination"), tr("解凍するもの:", "Extracting:"),
+                          tr("名前を変えて解凍", "Keep both"))}[verb]
         self._choice = None
         self._src = src
         self._dst = dst
@@ -65,11 +73,9 @@ class ConflictDialog(QDialog):
         root.setSpacing(10)
 
         name = os.path.basename(dst.rstrip("\\/")) or dst
-        head = QLabel((tr("コピー先に «%s» が既にあります。どうしますか？",
-                          "«%s» already exists in the destination. What do you want to do?")
-                       if copy else
-                       tr("移動先に «%s» が既にあります。どうしますか？",
-                          "«%s» already exists in the destination. What do you want to do?"))
+        head = QLabel(tr("%sに «%%s» が既にあります。どうしますか？",
+                         "«%%s» already exists in the %s. What do you want to do?")
+                      % _V[0]
                       % name)
         head.setWordWrap(True)
         root.addWidget(head)
@@ -77,8 +83,7 @@ class ConflictDialog(QDialog):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(4)
-        grid.addWidget(QLabel(tr("コピーするもの:", "Copying:") if copy
-                              else tr("移動するもの:", "Moving:")), 0, 0)
+        grid.addWidget(QLabel(_V[1]), 0, 0)
         grid.addWidget(QLabel(_info(src) or src), 0, 1)
         grid.addWidget(QLabel(tr("既にあるもの:", "Existing:")), 1, 0)
         grid.addWidget(QLabel(_info(dst) or dst), 1, 1)
@@ -111,8 +116,7 @@ class ConflictDialog(QDialog):
         skip.setAutoDefault(False)
         skip.clicked.connect(lambda: self._pick(self.SKIP))
         btns.addWidget(skip)
-        ren = QPushButton(tr("名前を変えてコピー", "Keep both") if copy
-                          else tr("名前を変えて移動", "Keep both"))
+        ren = QPushButton(_V[2])
         ren.setAutoDefault(False)
         ren.clicked.connect(lambda: self._pick(self.RENAME))
         btns.addWidget(ren)
@@ -131,3 +135,32 @@ class ConflictDialog(QDialog):
 
     def apply_to_all(self) -> bool:
         return bool(self._all.isChecked())
+
+
+def ask_conflicts(parent, pairs, verb="copy"):
+    """(元, 先) の並びのうち «先が既にある» ものを 1 件ずつ聞く（r87 → r159 で共通化。
+    D&D・貼り付け・解凍が使う）。
+
+    戻り値: None＝中止。{os.path.normcase(元): 決定} の表。
+    自分自身の上（元と先が同じ）は聞かない（呼び出し側が連番にする）。
+    ダイアログはワーカーから出せないので、実行前にまとめて聞いて決定表にする。"""
+    def _same(a, b):
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    pending = [(s, d) for s, d in pairs if os.path.lexists(d) and not _same(s, d)]
+    decisions = {}
+    sticky = None
+    for i, (s, d) in enumerate(pending):
+        if sticky is not None:
+            decisions[os.path.normcase(s)] = sticky
+            continue
+        dlg = ConflictDialog(s, d, remaining=len(pending) - i - 1, parent=parent,
+                             copy=(verb == "copy"), verb=verb)
+        # モーダルのまま（r119 の «止めない» 原則の例外）:
+        # 1 件ずつの «上書きするか» を決めないと処理が進まない。
+        ok = dlg.exec_() if hasattr(dlg, "exec_") else dlg.exec()
+        if not ok or dlg.choice() is None:
+            return None
+        decisions[os.path.normcase(s)] = dlg.choice()
+        if dlg.apply_to_all():
+            sticky = dlg.choice()
+    return decisions
