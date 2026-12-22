@@ -6,6 +6,7 @@
 の 2 回書く。«file -r» 側の -dr 1 は «後でまとめて読み込む» 印で、**読み込んで
 いるリファレンスにも付く**（ロード状態ではない）。アンロードの印は宣言側の -dr。
 """
+import os
 import re
 from typing import Dict, List
 
@@ -194,7 +195,21 @@ def apply_to_file(path: str, ops) -> str:
         content = f.read()
     new = apply_to_text(content, ops)
     bak = path + ".mfm_bak"
+    # 控えは毎回作り直す。前の控えが読み取り専用（元が Perforce の読み取り専用だと
+    # copy2 が属性ごと写す）だと上書きできずに失敗するので、外してから写し、写した
+    # 控えも書き込み可能にしておく（2026-12-22）
+    import stat as _st
+    for q in (bak,):
+        if os.path.exists(q):
+            try:
+                os.chmod(q, _st.S_IWRITE | _st.S_IREAD)
+            except OSError:
+                pass
     shutil.copy2(path, bak)
+    try:
+        os.chmod(bak, _st.S_IWRITE | _st.S_IREAD)
+    except OSError:
+        pass
     with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write(new)
     return bak

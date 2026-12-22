@@ -389,6 +389,32 @@ class ReferenceEditor(QDialog):
             QMessageBox.Yes | QMessageBox.Cancel)
         if ret != QMessageBox.Yes:
             return
+        # 2026-12-22（ユーザー指示「Reference エディタからの保存でチェックアウトに対応して
+        # いない。保存という機能として他すべてが統一仕様である必要がある」）:
+        # 上書き先が読み取り専用（Perforce で未チェックアウト等）なら、«シーンを保存»・
+        # シーンクリーンアップと同じ窓で聞く（p4 fstat で状態を見て、チェックアウトして保存
+        # ／書き込み可能にして保存／保存しない）。処置は MainWindow._ask_readonly_then。
+        from core import save_target_guard as _sg
+        if _sg.needs_fix(self._path):
+            host = self._save_host()
+            if host is not None:
+                host._ask_readonly_then(
+                    self._path, self._write_file,
+                    note=tr("リファレンスの変更を書き込むため、このファイルを上書きします。",
+                            "This file is overwritten to write the reference changes."))
+                return
+        self._write_file()
+
+    def _save_host(self):
+        """«読み取り専用の時に聞く» 窓を出せる親（MainWindow）。"""
+        w = self.parent()
+        while w is not None:
+            if hasattr(w, "_ask_readonly_then"):
+                return w
+            w = w.parent()
+        return None
+
+    def _write_file(self):
         try:
             ma_refs.apply_to_file(self._path, self._ops)
         except Exception as e:
