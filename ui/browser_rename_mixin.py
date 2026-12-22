@@ -92,6 +92,29 @@ class RenameMixin:
                 self._rename_dialog([path])
         attempt(tries)
 
+    def _rename_checked(self, src: str, dst: str):
+        """名前変更（インライン・ダイアログ共通）。Perforce で未チェックアウトなら
+        保存と同じ確認をしてから行う（r163）。"""
+        from ui.overwrite_guard import ensure_changeable, refresh_status
+
+        def _go(granted):
+            from core.undo_stack import RenameOp
+            ok, err = self._rename_path(src, dst)
+            if not ok:
+                QMessageBox.critical(self, tr("名前変更", "Rename"),
+                                     self._rename_error_text(src, err))
+                return
+            try:
+                self._undo_stack().push(RenameOp(src, dst))
+                # r98: 選択・パス欄追従・ステータス表示は共通の後処理へ
+                self._on_fs_file_renamed(os.path.dirname(src), os.path.basename(src),
+                                         os.path.basename(dst), record=False)
+            except Exception as e:
+                _mfm_log("rename post error: %r" % (e,))
+            refresh_status(granted)
+        ensure_changeable(self, [src], "rename", _go,
+                          lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
+
     def _rename_path(self, src: str, dst: str):
         """リネーム本体（r98）。Windows の «アクセスが拒否されました» は
         監視ハンドル／OneDrive 同期が原因のことが多いので、手放し＋再試行＋
@@ -277,17 +300,7 @@ class RenameMixin:
             # r146: 走っているコピー／移動／削除の対象は触らせない
             if not self._busy_guard([path, new_path], tr("名前変更", "Rename")):
                 return
-            from core.undo_stack import RenameOp
-            ok, err = self._rename_path(path, new_path)
-            if not ok:
-                QMessageBox.critical(self, tr("名前変更", "Rename"),
-                                     self._rename_error_text(path, err))
-                return
-            try:
-                self._undo_stack().push(RenameOp(path, new_path))
-                self._on_fs_file_renamed(os.path.dirname(path), name, new_name, record=False)
-            except Exception as e:
-                _mfm_log("rename post error: %r" % (e,))
+            self._rename_checked(path, new_path)
 
         ed.returnPressed.connect(lambda: finish(True))
         # 外から «確定してから移る» を呼べるように（_navigate_now 等）
@@ -488,16 +501,4 @@ class RenameMixin:
             if not self._busy_guard([str(old), str(new_path)],
                                     tr("名前変更", "Rename")):
                 return
-            from core.undo_stack import RenameOp
-            ok, err = self._rename_path(str(old), str(new_path))
-            if not ok:
-                QMessageBox.critical(self, tr("名前変更", "Rename"),
-                                     self._rename_error_text(str(old), err))
-                return
-            try:
-                self._undo_stack().push(RenameOp(str(old), str(new_path)))
-                # r98: 選択・パス欄追従・ステータス表示は共通の後処理へ
-                self._on_fs_file_renamed(str(old.parent), old.name, new_name,
-                                         record=False)
-            except Exception as e:
-                _mfm_log("rename post error: %r" % (e,))
+            self._rename_checked(str(old), str(new_path))

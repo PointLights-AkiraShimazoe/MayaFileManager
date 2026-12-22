@@ -86,6 +86,12 @@ def test_panel_guards():
     assert not calls, "同じフォルダへの移動が実行された"
     # 正常系は実行される（衝突なし）
     b._on_files_dropped([os.path.join(A, "keep.ma")], B, True)
+    import time as _t                      # 確認を別スレッドで挟む（r163）
+    _t0 = _t.monotonic()
+    while not calls and _t.monotonic() - _t0 < 15:
+        app.processEvents()
+        _t.sleep(0.01)
+    print("移動が始まるまで %.2f 秒" % (_t.monotonic() - _t0))
     assert calls, "通常の移動が実行されない"
     print("self/same-folder drops are ignored, normal drop runs: OK")
 

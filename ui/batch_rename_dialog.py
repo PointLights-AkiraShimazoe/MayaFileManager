@@ -514,7 +514,12 @@ class BatchRenameDialog(QDialog):
         )
         if ret != QMessageBox.Yes:
             return
+        # r163: Perforce で未チェックアウトなら、保存と同じ確認をしてから
+        from ui.overwrite_guard import ensure_changeable
+        ensure_changeable(self, [o for o, _n in ok_paths], "rename",
+                          lambda _g: self._do_rename(ok_paths), lambda: None, block=True)
 
+    def _do_rename(self, ok_paths):
         # r146: プレビューで出した «変換後» をそのまま使う。
         # ここで batch_rename を呼び直すと、サブフォルダ対応の時に
         # «親を先に変えて子のパスが迷子になる» ことが起きる。

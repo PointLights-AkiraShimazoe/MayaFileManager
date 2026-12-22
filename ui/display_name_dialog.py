@@ -182,7 +182,14 @@ class DisplayNameDialog(QDialog):
     def column_title(self) -> str:
         return self._title_edit.text().strip()
 
+    def _file(self):
+        return os.path.join(self._dir, display_names.FILE_NAME)
+
     def _save(self):
+        from ui.overwrite_guard import guard_save      # r163: チェックアウトの確認
+        guard_save(self, self._file(), self._save_now)
+
+    def _save_now(self):
         ok = display_names.save(self._dir, self.collect(),
                                 enabled=self._enabled_cb.isChecked(),
                                 title=self.column_title())
@@ -211,6 +218,10 @@ class DisplayNameDialog(QDialog):
             QMessageBox.Yes | QMessageBox.Cancel)
         if ret != QMessageBox.Yes:
             return
+        from ui.overwrite_guard import guard_save
+        guard_save(self, self._file(), self._delete_now)
+
+    def _delete_now(self):
         display_names.remove(self._dir)
         self.changed.emit(self._dir)
         self.accept()

@@ -1647,16 +1647,25 @@ class CappedColumnView(QColumnView):
         隠し属性のせいで保存が毎回失敗していた）。
         フッタは作り直さず、保存できなければ戻した理由を必ず伝える。"""
         from core import display_names
+        from ui.overwrite_guard import guard_save      # r163: チェックアウトの確認
+        guard_save(self, os.path.join(folder_path, display_names.FILE_NAME),
+                   lambda: self._set_display_names_enabled(folder_path, on),
+                   lambda: self._revert_dn_switch(folder_path, on))
+
+    def _revert_dn_switch(self, folder_path, on):
+        for v in self._live_columns():
+            if self._path_for_index(v.rootIndex()) == folder_path:
+                sw = getattr(v, "_mfm_dn_switch", None)
+                if sw is not None:
+                    sw.blockSignals(True)
+                    sw.setChecked(not bool(on))
+                    sw.blockSignals(False)
+                break
+
+    def _set_display_names_enabled(self, folder_path, on):
+        from core import display_names
         if not display_names.set_enabled(folder_path, bool(on)):
-            sw = None
-            for v in self._live_columns():
-                if self._path_for_index(v.rootIndex()) == folder_path:
-                    sw = getattr(v, "_mfm_dn_switch", None)
-                    break
-            if sw is not None:
-                sw.blockSignals(True)
-                sw.setChecked(not bool(on))
-                sw.blockSignals(False)
+            self._revert_dn_switch(folder_path, on)
             from core.compat import QMessageBox
             QMessageBox.warning(
                 self.window(), tr("表示名", "Display Names"),

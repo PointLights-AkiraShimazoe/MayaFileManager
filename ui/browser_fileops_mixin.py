@@ -559,6 +559,14 @@ class FileOpsMixin:
         # r62: 削除は «同一ボリュームの作業ごみ箱» へ移動して Undo 可能にする
         # （作業ごみ箱へ移せないものは OS のごみ箱へ直接＝Undo 不可）。
         # ワーカー＋進捗ダイアログ。キャンセル時も完了分は Undo 記録に残す。
+        # r163: Perforce で未チェックアウトなら、保存と同じ確認をしてから
+        from ui.overwrite_guard import ensure_changeable
+        ensure_changeable(self, paths, "delete",
+                          lambda _g: self._delete_execute(paths),
+                          lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
+
+    def _delete_execute(self, paths: List[str]):
+        """_delete_confirm の実行部分（確認が全部済んだ後）。"""
         from core.undo_stack import delete_to_work_trash, make_delete_op
         pairs = []
         done_direct = []
@@ -823,8 +831,19 @@ class FileOpsMixin:
         from ui.overwrite_guard import ensure_writable
         ensure_writable(
             self, conflict_cb.overwrites,
-            lambda granted: self._drop_execute(srcs, dest_dir, move, conflict_cb, granted),
+            lambda granted: self._then_move_guard(
+                srcs, move,
+                lambda: self._drop_execute(srcs, dest_dir, move, conflict_cb, granted)),
             lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
+
+    def _then_move_guard(self, srcs, move, go):
+        """移動なら、移動元が Perforce で未チェックアウトの時に聞いてから go()（r163）。"""
+        if not move:
+            go()
+            return
+        from ui.overwrite_guard import ensure_changeable
+        ensure_changeable(self, srcs, "move", lambda _g: go(),
+                          lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
 
     def _drop_execute(self, srcs, dest_dir, move, conflict_cb, granted):
         """_on_files_dropped の実行部分（確認が全部済んだ後）。"""
@@ -1057,7 +1076,9 @@ class FileOpsMixin:
         from ui.overwrite_guard import ensure_writable
         ensure_writable(
             self, conflict_cb.overwrites,
-            lambda granted: self._transfer_execute(paths, target, move, verb, conflict_cb, granted),
+            lambda granted: self._then_move_guard(
+                paths, move,
+                lambda: self._transfer_execute(paths, target, move, verb, conflict_cb, granted)),
             lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
 
     def _transfer_execute(self, paths, target, move, verb, conflict_cb, granted):
@@ -1307,6 +1328,15 @@ class FileOpsMixin:
                 if ret != QMessageBox.Yes:
                     _refresh_state()
                     return
+            if on:
+                _set(tg, on)
+                return
+            # r163: 外す時、Perforce で未チェックアウトなら保存と同じ確認をしてから
+            from ui.overwrite_guard import ensure_changeable
+            ensure_changeable(dlg, [p for p in tg if os.path.isfile(p)], "attr", lambda _g: _set(tg, on),
+                              _refresh_state, block=True)
+
+        def _set(tg, on):
             done, fails = 0, []
             for p in tg:
                 ok, err = set_read_only(p, bool(on))

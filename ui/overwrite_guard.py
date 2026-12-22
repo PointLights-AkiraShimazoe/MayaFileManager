@@ -1,10 +1,15 @@
 # -*- coding: utf-8 -*-
-"""D&D・貼り付け・解凍の «上書き» でも、保存と同じチェックアウトの確認をする（r162）。
+"""ファイルを変える操作は全部、保存と同じチェックアウトの確認を通す（r162、r163 で全操作へ）。
 
 ユーザー指示（2026-12-22）「保存という機能として他すべてが統一仕様である必要があります」。
 上書きされるファイルが読み取り専用（Perforce で未チェックアウト等）なら、始める前に
 まとめて 1 回だけ聞く:
     チェックアウトして上書き ／ 書き込み可能にして上書き ／ 中止
+
+r163（ユーザー指示 2026-12-22）「ファイルの状態を変えようとしている操作で Perforce に関連
+する場合は、すべて同様の操作をしてください」: 名前変更・一括リネーム・移動・削除・
+読み取り専用の解除も ensure_changeable() で同じ確認を通す。**ファイルを変える操作を
+足す時は、必ずここ（または MainWindow._ask_readonly_then）を通すこと。**
 状態の判定・選択肢・文言は «シーンを保存» と同じ core/save_target_guard.py を使う。
 調べる・チェックアウトするのは別スレッド（UI を止めない）。"""
 import os
@@ -15,7 +20,19 @@ from core.diag import swallow as _swallow
 from core.i18n import tr
 
 
-def _texts():
+def _texts(verb="replace"):
+    v = {"rename": tr("名前変更", "rename"), "move": tr("移動", "move"),
+         "delete": tr("削除", "delete")}.get(verb)
+    if v:
+        return {"co": tr("チェックアウトして%s", "Check out and %s") % v,
+                "rw": tr("書き込み可能にして%s", "Make writable and %s") % v,
+                "unro": tr("読み取り専用を解除して%s", "Clear read-only and %s") % v,
+                "no": tr("中止", "Cancel")}
+    if verb == "attr":
+        return {"co": tr("チェックアウト", "Check out"),
+                "rw": tr("書き込み可能にする", "Make writable"),
+                "unro": tr("読み取り専用を解除", "Clear read-only"),
+                "no": tr("中止", "Cancel")}
     return {
         "co": tr("チェックアウトして上書き", "Check out and replace"),
         "rw": tr("書き込み可能にして上書き", "Make writable and replace"),
@@ -61,6 +78,90 @@ def _each(fn, items, ov, text):
         return list(ex.map(one, items))
 
 
+def _states(prov, files, ov):
+    """各ファイルの Perforce の状態（parse_fstat と同じ形）。多い時はフォルダ単位で聞く。"""
+    from core import save_target_guard as sg
+    text = tr("Perforce を確認中", "Checking Perforce")
+
+    def one(p):
+        return sg.run_fstat(sg.p4_fstat_cmd(prov, p), p)
+    if len(files) <= 40 or not hasattr(prov, "fetch_status"):
+        return _each(one, files, ov, text)
+    dirs = sorted({os.path.dirname(p) for p in files})
+    _each(lambda d: prov.fetch_status("", d), dirs, ov, text)
+
+    def info(p):
+        i = prov.file_info(p)
+        if i is None:                       # 表記が違う等で引けない分だけ 1 件ずつ
+            return one(p)
+        return {"tracked": i["state"] != "untracked", "others": i["others"],
+                "locked": bool(i["locked"]), "have": None, "head": None,
+                "head_deleted": i["state"] == "deleted" and not i["action"]}
+    return _each(info, files, ov, text)
+
+
+def _read_only_under(paths):
+    """paths（フォルダならその下も）の読み取り専用ファイル。別スレッドで呼ぶ。"""
+    from core import save_target_guard as sg
+    from core.file_operations import _is_reparse_dir
+    out = []
+    for p in paths:
+        if os.path.isdir(p):
+            if _is_reparse_dir(p):
+                continue            # リンク自体の操作。リンク先のファイルは変わらない
+            for cur, dirs, files in os.walk(p):
+                dirs[:] = [d for d in dirs if not _is_reparse_dir(os.path.join(cur, d))]
+                out.extend(f for f in (os.path.join(cur, n) for n in files) if sg.needs_fix(f))
+        elif sg.needs_fix(p):
+            out.append(p)
+    return out
+
+
+def _surely_outside(prov, paths) -> bool:
+    """Perforce と関係ないと «すぐに» 分かるか（UI スレッドで呼ぶ。I/O なし＝覚えている
+    答えだけを見る）。分からない時は False（別スレッドで調べる）。"""
+    if prov is None or not getattr(prov, "p4", None) or not getattr(prov, "available", False):
+        return True
+    from core.integrations.base import norm
+    known = getattr(prov, "_client_for_dir", None) or {}
+    for p in paths:
+        # フォルダは «その下» にワークスペースがあり得るので、必ず調べる側に回す…のは
+        # 重いので、親フォルダの答えとルート一覧で決める
+        if known.get(norm(os.path.dirname(p)), None) != "":
+            return False
+    key = [norm(p) for p in paths]
+    for root_key, _n, _r in getattr(prov, "_clients", None) or []:
+        if any(root_key.startswith(k) for k in key):
+            return False
+    return True
+
+
+def ensure_changeable(panel, paths, verb, proceed, cancelled, block=False):
+    """名前変更・移動・削除・読み取り専用の解除の前に呼ぶ（r163）。paths の中に Perforce
+    管理下で未チェックアウトのファイルがあれば聞く。無関係なファイルでは聞かない
+    （読み取り専用でも名前変更などは元々できるため）。"""
+    paths = [p for p in paths if p]
+    prov = _provider()
+    if not paths or _surely_outside(prov, paths):
+        proceed([])
+        return
+    _guard(panel, verb, paths, lambda: _read_only_under(paths), proceed, cancelled,
+           only_tracked=True, block=block)
+
+
+def guard_save(widget, path, proceed, declined=None):
+    """1 つのファイルへの保存（読み取り専用なら «シーンを保存» と同じ窓で聞く。r163）。"""
+    from core import save_target_guard as sg
+    if sg.needs_fix(path):
+        w = widget
+        while w is not None:
+            if hasattr(w, "_ask_readonly_then"):
+                w._ask_readonly_then(path, proceed, declined=declined)
+                return
+            w = w.parent() if hasattr(w, "parent") else None
+    proceed()
+
+
 def summary(files, states, has_p4):
     """聞く文（主文, 補足）と、チェックアウトできるファイルの一覧。"""
     from core import save_target_guard as sg
@@ -70,7 +171,7 @@ def summary(files, states, has_p4):
     if len(files) == 1:
         main, extra = sg.status_lines(states[0], has_p4, T)
         return os.path.basename(files[0]) + "\n" + main, extra, able
-    main = tr("上書き先の %d ファイルが読み取り専用です。", "%d files to replace are read-only.") % len(files)
+    main = tr("%d 個のファイルが読み取り専用です。", "%d files are read-only.") % len(files)
     others = [(p, st) for p, st in zip(files, states) if sg.disabled_keys(st)]
     rest = len(files) - len(able) - len(others)
     lines = []
@@ -95,31 +196,42 @@ def ensure_writable(panel, pairs, proceed, cancelled):
     if not pairs:
         proceed([])
         return
+    from core.file_operations import overwrite_targets
+    _guard(panel, "replace", [d for _s, d in pairs], lambda: overwrite_targets(pairs),
+           proceed, cancelled)
+
+
+def _guard(panel, verb, places, collect, proceed, cancelled, only_tracked=False, block=False):
     from core import file_locks
     from core import save_target_guard as sg
-    from core.file_operations import overwrite_targets
     from ui import main_window_dcc as mwd
     from ui.busy_overlay import BusyOverlay
     win = panel.window()
-    title = tr("上書きの確認", "Replace check")
-    token = file_locks.acquire([d for _s, d in pairs], title)
-    t = _texts()
+    title = tr("チェックアウトの確認", "Checkout check")
+    token = file_locks.acquire(list(places), title)
+    t = _texts(verb)
     prov = _provider()
 
     def _busy(text):
-        return BusyOverlay(win, text, block=False, delay_ms=300)
+        return BusyOverlay(win, text, block=block, delay_ms=300)
 
     def _finish(ok, granted=()):
         file_locks.release(token)
         proceed(list(granted)) if ok else cancelled()
 
     def _look(ov):
-        files = [p for p in overwrite_targets(pairs) if sg.needs_fix(p)]
+        files = [p for p in collect() if sg.needs_fix(p)]
+        if only_tracked:
+            files = [p for p in files if prov.client_for(os.path.dirname(p))]
         if not files:
             return [], [], False
         has_p4 = bool(sg.p4_edit_cmd(prov, files[0]))
-        states = _each(lambda p: sg.run_fstat(sg.p4_fstat_cmd(prov, p), p), files, ov,
-                       tr("Perforce を確認中", "Checking Perforce")) if has_p4 else [None] * len(files)
+        if only_tracked and not has_p4:
+            return [], [], False
+        states = _states(prov, files, ov) if has_p4 else [None] * len(files)
+        if only_tracked:
+            both = [(p, st) for p, st in zip(files, states) if st is None or st.get("tracked")]
+            files, states = [p for p, _s in both], [s for _p, s in both]
         return files, states, has_p4
 
     def _looked(res):
@@ -178,7 +290,7 @@ def ensure_writable(panel, pairs, proceed, cancelled):
                     return
         _finish(True, files)
 
-    ov = _busy(tr("上書き先を確認中", "Checking the destination"))
+    ov = _busy(tr("確認中", "Checking"))
     _run_bg(panel, lambda: _look(ov), _looked)
 
 

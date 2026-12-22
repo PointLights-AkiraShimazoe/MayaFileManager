@@ -63,6 +63,7 @@ ACTIONS = [
         "label": ("選択したガイドをこのファイルに書き出し（上書き）", "Export Selected Guide to This File (overwrite)"),
         "exts": (".sgt",),
         "single": True,
+        "writes": True,          # 選んだファイルを書き換える（r163: チェックアウトの確認を通す）
         "confirm": ("%s を、選んでいるガイドで上書きします。よろしいですか？",
                     "Overwrite %s with the selected guide?"),
         "probe": "callable(getattr(__import__('mgear.shifter.io', fromlist=['io']), 'export_guide_template', None))",
