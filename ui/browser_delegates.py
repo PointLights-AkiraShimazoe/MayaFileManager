@@ -21,6 +21,79 @@ from core.thumbnail_generator import ThumbnailManager
 from ui.browser_util import _safe_file_path, _mfm_log
 
 
+_PAINT_ERR_SEEN = set()
+
+
+def _safe_paint(fn):
+    """デリゲートの paint を «絶対に例外を外へ出さない» 形にする（r159）。
+
+    ユーザー報告（2026-12-22）: 描画の途中で «予期しないエラー» のダイアログが出た。
+    PySide（shiboken）が Qt から渡された QPainter を、同じメモリ番地に前にあった
+    別の物（QStyleOptionViewItem）の Python 側の入れ物と取り違えて渡してくることが
+    ある（Qt の描画は毎回スタック上の一時オブジェクトを使うため番地が使い回される）。
+    その 1 マスを描こうとして TypeError になり、例外のダイアログが出ていた。
+    描画の 1 回の失敗で操作を止めるダイアログを出すのは不適切なので、
+      * painter が QPainter でなければ、その 1 マスは描かずに次の描画を予約する
+      * それ以外の例外もログに 1 回だけ残して握る
+    （描画はすぐに次のフレームで描き直されるので、見た目への影響は 1 フレームだけ）。"""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, painter, option, index):
+        if not isinstance(painter, QPainter):
+            key = ("type", type(self).__name__, type(painter).__name__)
+            if key not in _PAINT_ERR_SEEN:
+                _PAINT_ERR_SEEN.add(key)
+                _mfm_log("paint: %s に QPainter ではない %s が渡された（描画を 1 回飛ばす）"
+                         % key[1:])
+            _repaint_later(self)
+            return None
+        try:
+            return fn(self, painter, option, index)
+        except Exception as e:
+            key = ("exc", type(self).__name__, type(e).__name__, str(e)[:120])
+            if key not in _PAINT_ERR_SEEN:
+                _PAINT_ERR_SEEN.add(key)
+                import traceback
+                _mfm_log("paint error (%s): %s" % (type(self).__name__,
+                                                   traceback.format_exc()))
+            _repaint_later(self)
+            return None
+    return wrapper
+
+
+def _repaint_later(delegate):
+    """描けなかったマスを次のイベントで描き直してもらう（1 回だけ・まとめて）。"""
+    if getattr(delegate, "_mfm_repaint_pending", False):
+        return
+    # 描き直しても毎回失敗する場合に «描き直しの予約» が回り続けないよう、
+    # 2 秒に 5 回までにする（失敗しても UI は止めない）
+    import time as _t
+    now = _t.monotonic()
+    hist = [x for x in getattr(delegate, "_mfm_repaint_hist", []) if now - x < 2.0]
+    if len(hist) >= 5:
+        delegate._mfm_repaint_hist = hist
+        return
+    hist.append(now)
+    delegate._mfm_repaint_hist = hist
+    try:
+        from core.compat import QTimer
+        delegate._mfm_repaint_pending = True
+
+        def _go():
+            delegate._mfm_repaint_pending = False
+            try:
+                v = delegate.parent()
+                vp = v.viewport() if v is not None and hasattr(v, "viewport") else None
+                if vp is not None:
+                    vp.update()
+            except Exception as _e:
+                _swallow(_e, "ui/browser_delegates.py _repaint_later")
+        QTimer.singleShot(0, _go)
+    except Exception as _e:
+        _swallow(_e, "ui/browser_delegates.py _repaint_later(schedule)")
+
+
 def _paint_expanded_mark(painter, option, index, is_expanded_fn):
     """右隣のカラムに中身を出しているフォルダ（＝展開中）を、選択とは別の
     控えめな色で示す。同じカラムでファイルを選ぶと選択ハイライトがファイルへ
@@ -137,6 +210,7 @@ class ThumbnailDelegate(QStyledItemDelegate):
             return pm
         return pm.scaled(side, side, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
+    @_safe_paint
     def paint(self, painter: QPainter, option, index: QModelIndex):
         self.initStyleOption(option, index)
         from core.theme_engine import qss_vars
@@ -450,6 +524,7 @@ class StatusBadgeDelegate(QStyledItemDelegate):
         except Exception as _e:
             _swallow(_e, "ui/browser_delegates.py StatusBadgeDelegate.initStyleOption")
 
+    @_safe_paint
     def paint(self, painter, option, index):
         # r81: 通常描画の前に「展開中フォルダ」の淡い下地を敷く（選択中は描かない）
         # r120: **initStyleOption をここで呼ばない。** 直後の
