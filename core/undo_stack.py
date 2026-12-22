@@ -604,6 +604,13 @@ def make_delete_op(pairs):
 # スタック
 # ---------------------------------------------------------------------------
 
+def _p4_follow(op, what):
+    """Perforce に記録した操作なら、記録も戻す／やり直す（r164。別スレッド）。"""
+    if getattr(op, "p4", None) is not None:
+        from core.p4_record import follow
+        follow(op, what)
+
+
 class UndoStack:
     def __init__(self, limit: int = MAX_ENTRIES):
         self._undo: List[_Op] = []
@@ -650,6 +657,7 @@ class UndoStack:
             return ""
         op = self._undo[-1]
         op.undo()
+        _p4_follow(op, "undo")
         self._undo.pop()
         self._redo.append(op)
         self._notify()
@@ -660,6 +668,7 @@ class UndoStack:
             return ""
         op = self._redo[-1]
         op.redo()
+        _p4_follow(op, "redo")
         self._redo.pop()
         self._undo.append(op)
         self._notify()

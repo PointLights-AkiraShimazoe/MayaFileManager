@@ -562,10 +562,10 @@ class FileOpsMixin:
         # r163: Perforce で未チェックアウトなら、保存と同じ確認をしてから
         from ui.overwrite_guard import ensure_changeable
         ensure_changeable(self, paths, "delete",
-                          lambda _g: self._delete_execute(paths),
+                          lambda g: self._delete_execute(paths, g),
                           lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
 
-    def _delete_execute(self, paths: List[str]):
+    def _delete_execute(self, paths: List[str], granted=()):
         """_delete_confirm の実行部分（確認が全部済んだ後）。"""
         from core.undo_stack import delete_to_work_trash, make_delete_op
         pairs = []
@@ -596,6 +596,9 @@ class FileOpsMixin:
                 op = make_delete_op(pairs)
                 if op is not None:
                     self._undo_stack().push(op)
+                from ui.overwrite_guard import record_p4
+                record_p4(granted, [(o, None) for o, _t in pairs]
+                          + [(p, None) for p in done_direct], op)      # r164
                 if err:
                     QMessageBox.critical(self, tr("削除", "Delete"), err)
                 elif failed:
@@ -833,24 +836,24 @@ class FileOpsMixin:
             self, conflict_cb.overwrites,
             lambda granted: self._then_move_guard(
                 srcs, move,
-                lambda: self._drop_execute(srcs, dest_dir, move, conflict_cb, granted)),
+                lambda g: self._drop_execute(srcs, dest_dir, move, conflict_cb, granted, g)),
             lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
 
     def _then_move_guard(self, srcs, move, go):
-        """移動なら、移動元が Perforce で未チェックアウトの時に聞いてから go()（r163）。"""
+        """移動なら、移動元が Perforce で未チェックアウトの時に聞いてから go(許可)（r163）。"""
         if not move:
-            go()
+            go(())
             return
         from ui.overwrite_guard import ensure_changeable
-        ensure_changeable(self, srcs, "move", lambda _g: go(),
+        ensure_changeable(self, srcs, "move", go,
                           lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
 
-    def _drop_execute(self, srcs, dest_dir, move, conflict_cb, granted):
+    def _drop_execute(self, srcs, dest_dir, move, conflict_cb, granted, moved=()):
         """_on_files_dropped の実行部分（確認が全部済んだ後）。"""
         from ui.browser_util import fileops_log as _fol
         from core.file_operations import move_items, copy_items
         from core.undo_stack import MoveOp, CopyOp
-        from ui.overwrite_guard import after_replace, refresh_status
+        from ui.overwrite_guard import after_replace, record_p4, refresh_status
         pairs: List[tuple] = []
         results: List[str] = []
         label = tr("移動", "Move") if move else tr("コピー", "Copy")
@@ -872,7 +875,9 @@ class FileOpsMixin:
                     cancelled, err))
             if pairs or backup.ops:
                 main = MoveOp(pairs) if move else CopyOp(pairs)
-                self._undo_stack().push(backup.wrap(main))
+                op = backup.wrap(main)
+                self._undo_stack().push(op)
+                record_p4(moved, pairs, op)      # r164
             if err:
                 QMessageBox.critical(self, label, err)
             elif cancelled:
@@ -1078,13 +1083,13 @@ class FileOpsMixin:
             self, conflict_cb.overwrites,
             lambda granted: self._then_move_guard(
                 paths, move,
-                lambda: self._transfer_execute(paths, target, move, verb, conflict_cb, granted)),
+                lambda g: self._transfer_execute(paths, target, move, verb, conflict_cb, granted, g)),
             lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
 
-    def _transfer_execute(self, paths, target, move, verb, conflict_cb, granted):
+    def _transfer_execute(self, paths, target, move, verb, conflict_cb, granted, moved=()):
         """_transfer_with_progress の実行部分（確認が全部済んだ後）。"""
         from core.undo_stack import MoveOp, CopyOp, ReplaceBackup
-        from ui.overwrite_guard import after_replace, refresh_status
+        from ui.overwrite_guard import after_replace, record_p4, refresh_status
         results: List[str] = []
         pairs: List[tuple] = []
         backup = ReplaceBackup()
@@ -1107,7 +1112,9 @@ class FileOpsMixin:
         def done(res, cancelled, err):
             if pairs or backup.ops:
                 main = MoveOp(pairs) if move else CopyOp(pairs)
-                self._undo_stack().push(backup.wrap(main))
+                op = backup.wrap(main)
+                self._undo_stack().push(op)
+                record_p4(moved, pairs, op)      # r164
             if err:
                 QMessageBox.critical(self, verb, err)
             elif cancelled:

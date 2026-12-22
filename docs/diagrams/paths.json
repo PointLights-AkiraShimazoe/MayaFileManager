@@ -60,6 +60,7 @@
     "core/maya_version.py",
     "core/merge_browse.py",
     "core/native_stack.py",
+    "core/p4_record.py",
     "core/path_guard.py",
     "core/preset_colors.py",
     "core/redirection_guard.py",

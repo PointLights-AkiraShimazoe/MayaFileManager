@@ -117,6 +117,25 @@ def _read_only_under(paths):
     return out
 
 
+class Granted(list):
+    """proceed に渡す «許可したファイル»。p4 … Perforce への記録（r164。無ければ None）。"""
+    p4 = None
+
+
+def record_p4(granted, pairs, op=None):
+    """手元の変更が済んだ後に呼ぶ（r164）。pairs = [(元, 先。削除なら None)]。
+    op … Undo の記録（渡すと Ctrl+Z / Ctrl+Y で Perforce の記録も一緒に動く）。"""
+    rec = getattr(granted, "p4", None)
+    if rec is None or not pairs:
+        return
+    if op is not None:
+        op.p4 = rec
+    rec.submit("apply", list(pairs))
+
+
+_OUTSIDE = set()         # リンク先まで調べて «Perforce の外» と分かったフォルダ
+
+
 def _surely_outside(prov, paths) -> bool:
     """Perforce と関係ないと «すぐに» 分かるか（UI スレッドで呼ぶ。I/O なし＝覚えている
     答えだけを見る）。分からない時は False（別スレッドで調べる）。"""
@@ -127,13 +146,24 @@ def _surely_outside(prov, paths) -> bool:
     for p in paths:
         # フォルダは «その下» にワークスペースがあり得るので、必ず調べる側に回す…のは
         # 重いので、親フォルダの答えとルート一覧で決める
-        if known.get(norm(os.path.dirname(p)), None) != "":
+        k = norm(os.path.dirname(p))
+        if known.get(k, None) != "" or k not in _OUTSIDE:
             return False
     key = [norm(p) for p in paths]
     for root_key, _n, _r in getattr(prov, "_clients", None) or []:
         if any(root_key.startswith(k) for k in key):
             return False
     return True
+
+
+def _ws(prov, d):
+    """フォルダのワークスペース（リンク越しでも。別スレッドで呼ぶ）。"""
+    from core.integrations.base import norm
+    from core.p4_record import client_for
+    n = client_for(prov, d)
+    if not n:
+        _OUTSIDE.add(norm(d))
+    return n
 
 
 def ensure_changeable(panel, paths, verb, proceed, cancelled, block=False):
@@ -215,14 +245,43 @@ def _guard(panel, verb, places, collect, proceed, cancelled, only_tracked=False,
     def _busy(text):
         return BusyOverlay(win, text, block=block, delay_ms=300)
 
-    def _finish(ok, granted=()):
+    record = only_tracked and verb in ("rename", "move", "delete")
+
+    def _capture():
+        """Perforce に記録するための «操作の前の状態»（r164。別スレッド）。"""
+        try:
+            for d in {os.path.dirname(p) for p in places}:
+                _ws(prov, d)
+            from core.p4_record import capture
+            return capture(prov, places)
+        except Exception as _e:
+            _swallow(_e, "ui/overwrite_guard.py _capture")
+            return None
+
+    def _end(granted, rec):
+        g = Granted(granted)
+        g.p4 = rec
         file_locks.release(token)
-        proceed(list(granted)) if ok else cancelled()
+        proceed(g)
+
+    def _finish(ok, granted=()):
+        if not ok:
+            file_locks.release(token)
+            cancelled()
+        elif not record:
+            _end(granted, None)
+        else:
+            ov3 = _busy(tr("Perforce を確認中", "Checking Perforce"))
+
+            def _captured(res):
+                ov3.stop()
+                _end(granted, res[0])
+            _run_bg(panel, _capture, _captured)
 
     def _look(ov):
         files = [p for p in collect() if sg.needs_fix(p)]
         if only_tracked:
-            files = [p for p in files if prov.client_for(os.path.dirname(p))]
+            files = [p for p in files if _ws(prov, os.path.dirname(p))]
         if not files:
             return [], [], False
         has_p4 = bool(sg.p4_edit_cmd(prov, files[0]))

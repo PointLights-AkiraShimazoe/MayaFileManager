@@ -517,9 +517,9 @@ class BatchRenameDialog(QDialog):
         # r163: Perforce で未チェックアウトなら、保存と同じ確認をしてから
         from ui.overwrite_guard import ensure_changeable
         ensure_changeable(self, [o for o, _n in ok_paths], "rename",
-                          lambda _g: self._do_rename(ok_paths), lambda: None, block=True)
+                          lambda g: self._do_rename(ok_paths, g), lambda: None, block=True)
 
-    def _do_rename(self, ok_paths):
+    def _do_rename(self, ok_paths, granted=()):
         # r146: プレビューで出した «変換後» をそのまま使う。
         # ここで batch_rename を呼び直すと、サブフォルダ対応の時に
         # «親を先に変えて子のパスが迷子になる» ことが起きる。
@@ -541,5 +541,7 @@ class BatchRenameDialog(QDialog):
                                    "Failed to rename %d file(s):\n%s") % (len(failed), msg))
 
         done = [(o, n) for o, n, e in results if not e]
+        from ui.overwrite_guard import record_p4
+        record_p4(granted, done)      # r164
         self.renamed.emit(done)
         self.accept()

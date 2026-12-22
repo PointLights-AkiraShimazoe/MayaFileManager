@@ -95,7 +95,7 @@ class RenameMixin:
     def _rename_checked(self, src: str, dst: str):
         """名前変更（インライン・ダイアログ共通）。Perforce で未チェックアウトなら
         保存と同じ確認をしてから行う（r163）。"""
-        from ui.overwrite_guard import ensure_changeable, refresh_status
+        from ui.overwrite_guard import ensure_changeable, record_p4, refresh_status
 
         def _go(granted):
             from core.undo_stack import RenameOp
@@ -105,7 +105,9 @@ class RenameMixin:
                                      self._rename_error_text(src, err))
                 return
             try:
-                self._undo_stack().push(RenameOp(src, dst))
+                op = RenameOp(src, dst)
+                self._undo_stack().push(op)
+                record_p4(granted, [(src, dst)], op)      # r164
                 # r98: 選択・パス欄追従・ステータス表示は共通の後処理へ
                 self._on_fs_file_renamed(os.path.dirname(src), os.path.basename(src),
                                          os.path.basename(dst), record=False)

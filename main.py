@@ -498,6 +498,7 @@ _REQUIRED_MODULES = [
     "core.settings_manager",
     "core.theme_engine",
     "core.display_names",
+    "core.p4_record",
     "core.thumbnail_generator",
     "core.file_operations",
     "core.undo_stack",
