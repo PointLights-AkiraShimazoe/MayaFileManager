@@ -133,6 +133,9 @@ def scenario(name, via, move, folder, readonly):
 def main():
     import ui.conflict_dialog as cd
     cd.ConflictDialog = _Dlg
+    # 読み取り専用の上書きは確認が出る（r162）→ «書き込み可能にして上書き»
+    import ui.main_window_dcc as mwd
+    mwd.ask_choice = lambda _p, _t, _i, btns, cb, disabled=(): cb(btns[-2])
     i = 0
     for via in ("drop", "paste"):
         for move in (False, True):

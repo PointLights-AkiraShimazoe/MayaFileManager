@@ -819,7 +819,19 @@ class FileOpsMixin:
             self.status_message.emit(tr("移動する項目がありません", "Nothing to move") if move
                                      else tr("コピーする項目がありません", "Nothing to copy"))
             return
+        # r162: 上書き先が読み取り専用なら、保存と同じくチェックアウト等を聞いてから
+        from ui.overwrite_guard import ensure_writable
+        ensure_writable(
+            self, conflict_cb.overwrites,
+            lambda granted: self._drop_execute(srcs, dest_dir, move, conflict_cb, granted),
+            lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
 
+    def _drop_execute(self, srcs, dest_dir, move, conflict_cb, granted):
+        """_on_files_dropped の実行部分（確認が全部済んだ後）。"""
+        from ui.browser_util import fileops_log as _fol
+        from core.file_operations import move_items, copy_items
+        from core.undo_stack import MoveOp, CopyOp
+        from ui.overwrite_guard import after_replace, refresh_status
         pairs: List[tuple] = []
         results: List[str] = []
         label = tr("移動", "Move") if move else tr("コピー", "Copy")
@@ -827,12 +839,12 @@ class FileOpsMixin:
         backup = ReplaceBackup()     # r158: «上書き» で消える既存は退避（Undo で戻す）
 
         def work(cb):
-            if move:
-                move_items(srcs, dest_dir, progress_cb=cb, results=results,
-                           conflict_cb=conflict_cb, pairs=pairs, replace_cb=backup)
-            else:
-                copy_items(srcs, dest_dir, progress_cb=cb, results=results,
-                           conflict_cb=conflict_cb, pairs=pairs, replace_cb=backup)
+            try:
+                (move_items if move else copy_items)(
+                    srcs, dest_dir, progress_cb=cb, results=results,
+                    conflict_cb=conflict_cb, pairs=pairs, replace_cb=backup)
+            finally:
+                after_replace(granted)
             return results
 
         def done(res, cancelled, err):
@@ -853,6 +865,7 @@ class FileOpsMixin:
                     tr("%s: %d 件 → %s（Ctrl+Z で元に戻せます）",
                        "%s: %d item(s) → %s (Ctrl+Z to undo)")
                     % (label, len(results), dest_dir))
+            refresh_status(granted)
             self._refresh_flat_view()
 
         # 移動元・移動先の «結果のパス» も走っている間は触らせない
@@ -1001,7 +1014,8 @@ class FileOpsMixin:
         （連番で写すしかない。«上書き» を選ばせると自分を消すことになる）。
         ダイアログはワーカーから出せないので、実行前にまとめて聞いて決定表にする。"""
         import ui.conflict_dialog as _cd
-        from core.file_operations import CONFLICT_RENAME, CONFLICT_SKIP
+        from core.file_operations import (CONFLICT_OVERWRITE, CONFLICT_RENAME,
+                                          CONFLICT_SKIP)
 
         pairs = [(p, os.path.join(dest_dir, os.path.basename(p.rstrip("/\\"))))
                  for p in srcs]
@@ -1016,6 +1030,10 @@ class FileOpsMixin:
 
         nothing = bool(pending) and len(pending) == len(srcs) and \
             all(v == CONFLICT_SKIP for v in decisions.values())
+        # r162: «上書き» を選んだ組（始める前に読み取り専用を確かめる）
+        conflict_cb.overwrites = [
+            (s, d) for s, d in pairs
+            if decisions.get(os.path.normcase(s)) == CONFLICT_OVERWRITE]
         return conflict_cb, nothing
 
     def _transfer_with_progress(self, paths: List[str], target: str, move: bool, verb: str):
@@ -1036,6 +1054,16 @@ class FileOpsMixin:
             self.status_message.emit(tr("対象がありません（すべてスキップ）",
                                         "Nothing to do (all skipped)"))
             return
+        from ui.overwrite_guard import ensure_writable
+        ensure_writable(
+            self, conflict_cb.overwrites,
+            lambda granted: self._transfer_execute(paths, target, move, verb, conflict_cb, granted),
+            lambda: self.status_message.emit(tr("中止しました", "Cancelled")))
+
+    def _transfer_execute(self, paths, target, move, verb, conflict_cb, granted):
+        """_transfer_with_progress の実行部分（確認が全部済んだ後）。"""
+        from core.undo_stack import MoveOp, CopyOp, ReplaceBackup
+        from ui.overwrite_guard import after_replace, refresh_status
         results: List[str] = []
         pairs: List[tuple] = []
         backup = ReplaceBackup()
@@ -1048,8 +1076,11 @@ class FileOpsMixin:
             self._release_fs_handles_for(paths, level=1)
 
         def work(cb):
-            fn(paths, target, progress_cb=cb, results=results,
-               conflict_cb=conflict_cb, pairs=pairs, replace_cb=backup)
+            try:
+                fn(paths, target, progress_cb=cb, results=results,
+                   conflict_cb=conflict_cb, pairs=pairs, replace_cb=backup)
+            finally:
+                after_replace(granted)
             return results
 
         def done(res, cancelled, err):
@@ -1066,6 +1097,7 @@ class FileOpsMixin:
                 self.status_message.emit(
                     tr("%s完了: %d 件", "%s finished: %d item(s)")
                     % (verb, len(results)))
+            refresh_status(granted)
             self._check_current_gone_async()          # r98/r107
         self._run_file_op(verb, work, done, total=len(paths),
                           busy_paths=list(paths) + [target])

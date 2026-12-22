@@ -23,7 +23,7 @@ _SPIN = "◐◓◑◒"
 
 
 class BusyOverlay(QWidget):
-    def __init__(self, target, text: str, block: bool = True):
+    def __init__(self, target, text: str, block: bool = True, delay_ms: int = 0):
         super().__init__(target)
         from core.theme_engine import qss_vars
         v = qss_vars()
@@ -59,9 +59,19 @@ class BusyOverlay(QWidget):
         self._timer.start()
         self._tick()
         self._place()
+        if delay_ms > 0:             # 一瞬で終わる確認では出さない（ちらつき防止）
+            self.hide()
+            self._delay = QTimer(self)
+            self._delay.setSingleShot(True)
+            self._delay.timeout.connect(self._appear)
+            self._delay.start(delay_ms)
+        else:
+            self._appear()
+
+    def _appear(self):
         self.show()
         self.raise_()
-        if block:
+        if self._block:
             self.setFocus()
 
     def set_state(self, text=None, pct=None):
@@ -73,6 +83,8 @@ class BusyOverlay(QWidget):
     def stop(self):
         try:
             self._timer.stop()
+            if getattr(self, "_delay", None) is not None:
+                self._delay.stop()
             p = self.parentWidget()
             if p is not None:
                 p.removeEventFilter(self)

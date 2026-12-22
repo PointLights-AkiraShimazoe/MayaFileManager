@@ -329,6 +329,38 @@ def _restore_on_fail(target, replaced: bool, replace_cb, src=None):
         raise
 
 
+def overwrite_targets(pairs) -> List[str]:
+    """(元, 先) の «上書き» で中身が置き換わる既存ファイルの一覧（r162。読み取り専用の
+    確認用）。フォルダ同士は統合なので、同じ名前のファイルだけ。別スレッドで呼ぶ。"""
+    out = []
+
+    def _all(d):
+        for cur, _dirs, files in os.walk(d):
+            out.extend(os.path.join(cur, f) for f in files)
+
+    def _walk(s_, t, chain):
+        if not os.path.lexists(t):
+            return
+        if not os.path.isdir(t):
+            out.append(t)
+        elif not os.path.isdir(s_):
+            _all(t)                     # ファイルでフォルダを置き換える
+        else:
+            chain = chain + (_real(s_),)
+            try:
+                names = os.listdir(s_)
+            except OSError:
+                return
+            for n in names:
+                c = os.path.join(s_, n)
+                if os.path.isdir(c) and _loops_back(c, chain):
+                    continue
+                _walk(c, os.path.join(t, n), chain)
+    for s_, t in pairs:
+        _walk(str(s_), str(t), ())
+    return out
+
+
 def _why(e: BaseException) -> str:
     """失敗の理由を一言で（詳細はログ）。"""
     code = getattr(e, "winerror", None)

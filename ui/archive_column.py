@@ -301,6 +301,21 @@ class _ExtractJob:
         self.decisions = got
         return not (self.own and got.get(os.path.normcase(stage)) == fo.CONFLICT_SKIP)
 
+    def overwrites(self):
+        """«上書き» で置く (置く物, 既にある物)（r162。読み取り専用の確認用）。"""
+        from core import file_operations as fo
+        if not os.path.isdir(self.dest):
+            return []
+        if self.own:
+            how = self.decisions.get(os.path.normcase(self.stage), fo.CONFLICT_OVERWRITE)
+            return [(self.stage, self.dest)] if how == fo.CONFLICT_OVERWRITE else []
+        out = []
+        for n in os.listdir(self.stage):
+            s_ = os.path.join(self.stage, n)
+            if self.decisions.get(os.path.normcase(s_)) == fo.CONFLICT_OVERWRITE:
+                out.append((s_, os.path.join(self.dest, n)))
+        return out
+
     def place(self):
         import shutil
         from pathlib import Path
@@ -368,6 +383,8 @@ def _extract_all(parent, archive, dest, status, own_folder=False, names=None) ->
             _fail(e)
             return False
 
+    from ui.overwrite_guard import after_replace, ensure_writable, refresh_status
+    ok_files = []
     job = _ExtractJob(archive, names, dest, own_folder)
     title = tr("解凍中", "Extracting") + ": " + os.path.basename(archive)
 
@@ -383,15 +400,25 @@ def _extract_all(parent, archive, dest, status, own_folder=False, names=None) ->
             else:
                 _finish(None)
             return
-        host._run_file_op(title, work2, done2, busy_paths=[job.dest])
+
+        def _no():
+            _clean()
+            _finish(None)
+
+        def _go(granted):
+            ok_files.extend(granted)
+            host._run_file_op(title, work2, done2, busy_paths=[job.dest])
+        ensure_writable(host, job.overwrites(), _go, _no)
 
     def work2(_cb):
         try:
             return job.place()
         finally:
+            after_replace(ok_files)
             job.cleanup()
 
     def done2(res, _cancelled, err):
+        refresh_status(ok_files)
         if err:
             _fail(err)
         else:

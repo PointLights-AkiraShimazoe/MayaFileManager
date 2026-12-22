@@ -491,6 +491,7 @@ _REQUIRED_MODULES = [
     "ui.maya_bridge_dialog",
     "ui.maya_launch_dialog",
     "ui.busy_overlay",
+    "ui.overwrite_guard",
     "ui.settings_dialog",
     "ui.save_dialog",
     # 下回り
