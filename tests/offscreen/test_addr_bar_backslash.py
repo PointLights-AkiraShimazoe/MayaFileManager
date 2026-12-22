@@ -130,4 +130,4 @@ if os.name != "nt":
     print("skip: Windows 専用")
     finish(True)
 else:
-    run(s1, delay=900)
+    run(s1, delay=900, timeout=120000)

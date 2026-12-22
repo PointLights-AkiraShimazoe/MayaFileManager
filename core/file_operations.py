@@ -8,7 +8,9 @@ FBX import/export wrappers exist for both standalone (FBX SDK via fbx module)
 and inside-Maya (maya.cmds.file) contexts.
 """
 from core.diag import swallow as _swallow  # r112
+from core.i18n import tr
 
+import contextlib
 import os
 import re
 import shutil
@@ -240,6 +242,7 @@ def copy_items(src_paths: List[str], dst_dir: str,
         src = Path(src_str)
         naive = dst / src.name
         mine = counts[i] if i < len(counts) else 1
+        replaced = False
         try:
             if naive.exists() or naive.is_symlink():
                 if _same_path(src, naive):
@@ -259,22 +262,27 @@ def copy_items(src_paths: List[str], dst_dir: str,
                             prog.tick(mine - (prog.i - before))
                         continue
                     _replace_existing(naive, replace_cb)
+                    replaced = True
                     dest = naive
                 else:
                     dest = _unique_dest(naive)
             else:
                 dest = naive
-            if src.is_dir() and not src.is_symlink():
-                _copy_tree_progress(str(src), str(dest), prog.tick)
-            else:
-                shutil.copy2(str(src), str(dest))
-                prog.tick()
+            with _restore_on_fail(dest, replaced, replace_cb):
+                if src.is_dir() and not src.is_symlink():
+                    _copy_tree_progress(str(src), str(dest), prog.tick)
+                else:
+                    shutil.copy2(str(src), str(dest))
+            # 記録を先に積む（tick はキャンセルで例外を投げる。後に積むと «上書きしたのに
+            # 取り消せない» 物ができる。r160）
             results.append(str(dest))
             pairs.append((str(src), str(dest)))
+            if not (src.is_dir() and not src.is_symlink()):
+                prog.tick()
         except OperationCancelled:
             raise                      # キャンセルは «失敗» ではない
         except Exception as e:
-            raise FileOperationError(f"Cannot copy {src}: {e}") from e
+            raise _op_error("copy", src, e) from e
 
     return results
 
@@ -292,21 +300,59 @@ def _same_path(a: Path, b: Path) -> bool:
 def _replace_existing(target: Path, replace_cb=None):
     """«上書き» で置き換える既存を取り除く（r158）。
 
-    replace_cb があれば先に渡す（作業ごみ箱へ退避 → Undo で戻せる）。退避できなければ
-    従来どおり消す（読み取り専用は外す）。"""
+    replace_cb があれば先に渡す（退避 → Undo で戻せる）。使用中で移せないファイルは
+    写しだけ取ってその場に残る＝続くコピーが中身を上書きする（r160）。"""
     if replace_cb is not None:
-        # r159: 退避に失敗したら «上書きしない»（例外をそのまま上げる）。以前は失敗を
-        # 握りつぶして消してから上書きしていた＝Undo で戻せない。
         replace_cb(str(target))
-        if not (target.exists() or target.is_symlink()):
-            return
-        raise FileOperationError("上書きする前の «%s» を退避できませんでした（上書きしていません）"
-                                 % target.name)
+        return
     _clear_readonly(str(target))
     if target.is_dir() and not target.is_symlink():
         _rmtree_force(str(target))
     else:
         target.unlink()
+
+
+@contextlib.contextmanager
+def _restore_on_fail(target, replaced: bool, replace_cb, src=None):
+    """上書きの途中で失敗・中止したら、退避した既存をその場で戻す（r160。«消えた» を
+    絶対に残さない）。src を渡した時（移動）は、元が残っている時だけ書きかけを捨てる。"""
+    try:
+        yield
+    except BaseException:
+        fn = getattr(replace_cb, "restore", None)
+        if replaced and fn is not None:
+            intact = src is None or (os.path.isfile(str(src)) and not os.path.isdir(str(target)))
+            try:
+                fn(str(target), src_intact=intact)
+            except Exception as _e:
+                _swallow(_e, "core/file_operations.py _restore_on_fail")
+        raise
+
+
+def _why(e: BaseException) -> str:
+    """失敗の理由を一言で（詳細はログ）。"""
+    code = getattr(e, "winerror", None)
+    no = getattr(e, "errno", None)
+    if code in (32, 33):
+        return tr("他のアプリが使用中です", "In use by another app")
+    if code == 5 or no in (1, 13):
+        return tr("アクセスできません", "Access denied")
+    if code in (39, 112) or no == 28:
+        return tr("空き容量が足りません", "Not enough disk space")
+    if code in (2, 3) or no == 2:
+        return tr("見つかりません", "Not found")
+    return getattr(e, "strerror", None) or str(e)
+
+
+def _op_error(kind: str, src, e: BaseException) -> "FileOperationError":
+    head = (tr("コピーできませんでした: %s", "Could not copy: %s") if kind == "copy"
+            else tr("移動できませんでした: %s", "Could not move: %s")) % Path(src).name
+    try:
+        from core.undo_stack import _log
+        _log("%s FAILED: %s: %r" % (kind, src, e))
+    except Exception as _e:
+        _swallow(_e, "core/file_operations.py _op_error")
+    return FileOperationError("%s\n%s" % (head, _why(e)))
 
 
 def _merge_copy(src: Path, dst: Path, pairs: list, tick=None, replace_cb=None):
@@ -320,14 +366,18 @@ def _merge_copy(src: Path, dst: Path, pairs: list, tick=None, replace_cb=None):
             if target.is_dir() and not target.is_symlink():
                 _merge_copy(entry, target, pairs, tick, replace_cb)
                 continue
-            if target.exists() or target.is_symlink():
+            replaced = target.exists() or target.is_symlink()
+            if replaced:
                 _replace_existing(target, replace_cb)
-            _copy_tree_progress(str(entry), str(target), tick or (lambda *a: None))
+            with _restore_on_fail(target, replaced, replace_cb):
+                _copy_tree_progress(str(entry), str(target), tick or (lambda *a: None))
             pairs.append((str(entry), str(target)))
         else:
-            if target.exists() or target.is_symlink():
+            replaced = target.exists() or target.is_symlink()
+            if replaced:
                 _replace_existing(target, replace_cb)
-            shutil.copy2(str(entry), str(target))
+            with _restore_on_fail(target, replaced, replace_cb):
+                shutil.copy2(str(entry), str(target))
             pairs.append((str(entry), str(target)))
             if tick:
                 tick()
@@ -354,9 +404,11 @@ def _merge_move(src: Path, dst: Path, pairs: list, tick=None, replace_cb=None):
                 _replace_existing(target, replace_cb)      # 同名のファイル → フォルダで置き換え
             _merge_move(entry, target, pairs, tick, replace_cb)
         else:
-            if target.exists() or target.is_symlink():
+            replaced = target.exists() or target.is_symlink()
+            if replaced:
                 _replace_existing(target, replace_cb)
-            shutil.move(str(entry), str(target))
+            with _restore_on_fail(target, replaced, replace_cb, src=entry):
+                shutil.move(str(entry), str(target))
             pairs.append((str(entry), str(target)))
             if tick:
                 tick()
@@ -399,6 +451,7 @@ def place_tree(stage_root: str, dest_dir: str,
         for name in sorted(os.listdir(sdir)):
             s_ = os.path.join(sdir, name)
             t = os.path.join(tdir, name)
+            replaced = False
             if os.path.isdir(s_) and not os.path.islink(s_):
                 if os.path.isdir(t) and not os.path.islink(t):
                     walk(s_, t)                      # 既存のフォルダ → 中へ統合
@@ -409,9 +462,11 @@ def place_tree(stage_root: str, dest_dir: str,
                         continue
                     if how == CONFLICT_OVERWRITE:
                         _replace_existing(Path(t), replace_cb)
+                        replaced = True
                     else:
                         t = str(_unique_dest(Path(t)))
-                shutil.move(s_, t)
+                with _restore_on_fail(t, replaced, replace_cb, src=s_):
+                    shutil.move(s_, t)
                 pairs.append((s_, t))
                 for cur, _d, files in os.walk(t):
                     made.extend(os.path.join(cur, f) for f in files)
@@ -422,9 +477,11 @@ def place_tree(stage_root: str, dest_dir: str,
                     continue
                 if how == CONFLICT_OVERWRITE:
                     _replace_existing(Path(t), replace_cb)
+                    replaced = True
                 else:
                     t = str(_unique_dest(Path(t)))
-            shutil.move(s_, t)
+            with _restore_on_fail(t, replaced, replace_cb, src=s_):
+                shutil.move(s_, t)
             pairs.append((s_, t))
             made.append(t)
 
@@ -471,6 +528,7 @@ def move_items(src_paths: List[str], dst_dir: str,
         src = Path(src_str)
         naive = dst / src.name
         mine = counts[i] if i < len(counts) else 1
+        replaced = False
         try:
             if naive.exists() or naive.is_symlink():
                 if _same_path(src, naive):
@@ -493,19 +551,21 @@ def move_items(src_paths: List[str], dst_dir: str,
                             prog.tick(mine - (prog.i - before))
                         continue
                     _replace_existing(naive, replace_cb)
+                    replaced = True
                     dest = naive
                 else:
                     dest = _unique_dest(naive)
             else:
                 dest = naive
-            shutil.move(str(src), str(dest))
+            with _restore_on_fail(dest, replaced, replace_cb, src=src):
+                shutil.move(str(src), str(dest))
             results.append(str(dest))
             pairs.append((str(src), str(dest)))
             prog.tick(mine)
         except OperationCancelled:
             raise                      # キャンセルは «失敗» ではない
         except Exception as e:
-            raise FileOperationError(f"Cannot move {src}: {e}") from e
+            raise _op_error("move", src, e) from e
 
     return results
 

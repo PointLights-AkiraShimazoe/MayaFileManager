@@ -167,15 +167,33 @@ def _log(msg: str):
         _swallow(_e, "core/undo_stack.py _log")
 
 
-def _move(src: str, dst: str):
+def _rmtree(path: str):
+    def _on(f, p, _e):
+        _clear_readonly(p)
+        f(p)
+    shutil.rmtree(path, onerror=_on)
+
+
+def _move_across(src: str, dst: str):
+    """別ボリュームへの移動: 全部写し終えてから元を消す（読み取り専用も消せる）。"""
+    if os.path.isdir(src) and not os.path.islink(src):
+        shutil.copytree(src, dst)
+        _rmtree(src)
+    else:
+        shutil.copy2(src, dst, follow_symlinks=False)
+        _clear_readonly(src)
+        _retry(os.unlink, src)
+
+
+def _move(src: str, dst: str, wait: float = 6.0):
     if not os.path.isdir(src):
         _clear_readonly(src)     # フォルダに当てると POSIX では中に入れなくなる
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     try:
-        _retry(os.rename, src, dst)
+        _retry(os.rename, src, dst, wait=wait)
     except OSError as e:
         if getattr(e, "winerror", None) == 17 or getattr(e, "errno", None) == 18:
-            shutil.move(src, dst)          # 別ボリューム
+            _move_across(src, dst)         # 別ボリューム
         else:
             raise
 
@@ -244,12 +262,8 @@ class CopyOp(_Op):
         self._stash = {}          # コピー先 → 作業ごみ箱内のパス
         self._trash_dirs = set()
 
-    def _stash_path(self, dst: str) -> Optional[str]:
-        root = trash_root_for(dst)
-        if not root:
-            return None
-        d = os.path.join(root, uuid.uuid4().hex[:12])
-        os.makedirs(d, exist_ok=True)
+    def _stash_path(self, dst: str) -> str:
+        d = make_stash_dir(dst)
         self._trash_dirs.add(d)
         return os.path.join(d, os.path.basename(dst.rstrip("/\\")))
 
@@ -260,8 +274,6 @@ class CopyOp(_Op):
                 continue                      # 既に戻してある（再実行）
             try:
                 tp = self._stash_path(dst)
-                if tp is None:
-                    raise UndoError("退避先（作業ごみ箱）を用意できません")
                 _move(dst, tp)
                 self._stash[dst] = tp
                 _log("copy-undo: %s -> %s" % (dst, tp))
@@ -392,42 +404,61 @@ class ReplaceOp(_Op):
             _swallow(_e, "core/undo_stack.py ReplaceOp.dispose(main)")
 
 
-class ReplaceBackupError(Exception):
-    def __init__(self, path, why):
-        super().__init__("上書きする前の «%s» を退避できなかったため、上書きしていません（%s）"
-                         % (os.path.basename(str(path).rstrip("/\\")), why))
-
-
 class ReplaceBackup:
-    """«上書き» で消える既存を作業ごみ箱へ退避する係（r158。copy_items / move_items の
-    replace_cb に渡す）。ワーカースレッドから呼ばれる（ファイル操作だけ）。"""
+    """«上書き» で消える既存を退避する係（r158。copy_items / move_items の replace_cb）。
+    ワーカースレッドから呼ばれる（ファイル操作だけ）。
+
+    r160（ユーザー指示 2026-12-22「ただのコピペでこのエラーが起きては駄目」）:
+      1. 同じドライブの作業ごみ箱へ移す
+      2. 移せなければ（使用中・権限）写しを取り、元はその場に残す
+         → 呼び出し側が中身だけ上書きする
+    退避先は make_stash_dir が必ずどこかに用意する。"""
 
     def __init__(self):
         self.ops = []          # DeleteOp（退避できた分）
-        self.direct = []       # 作業ごみ箱へ移せず OS のごみ箱へ送った分（Undo 不可）
-        self.failed = []
 
     def __call__(self, path: str) -> bool:
-        """置き換える既存を作業ごみ箱へ退避する。**退避できなければ上書きしない**
-        （r159: 以前は退避できないと OS のごみ箱へ送って上書きを続けていたため、
-        Undo で元に戻せず «消えた» ように見えた）。"""
-        root = trash_root_for(path)
-        if not root:
-            raise ReplaceBackupError(path, "退避先（作業ごみ箱）を用意できません")
-        d = os.path.join(root, uuid.uuid4().hex[:12])
+        d = make_stash_dir(path)
         tp = os.path.join(d, os.path.basename(path.rstrip("/\\")))
         try:
-            os.makedirs(d, exist_ok=True)
-            _move(path, tp)
+            _move(path, tp, wait=1.5)
+            how = "move"
         except OSError as e:
-            try:
-                os.rmdir(d)
-            except OSError:
-                pass
-            raise ReplaceBackupError(path, str(e))
+            if os.path.isdir(path) or not os.path.lexists(path):
+                raise
+            _log("replace-backup: 移せないので写しを取る (%s): %s" % (e, path))
+            shutil.copy2(path, tp)
+            how = "copy"
         self.ops.append(DeleteOp([(path, tp)], d))
-        _log("replace-backup: %s -> %s" % (path, tp))
+        _log("replace-backup(%s): %s -> %s" % (how, path, tp))
         return True
+
+    def restore(self, path: str, src_intact: bool = True):
+        """退避した後の書き込みが失敗・中止した時に、すぐ元の状態へ戻す（r160）。
+        src_intact … 書きかけを捨ててよいか（元がまだ残っているか）。"""
+        for op in reversed(self.ops):
+            orig, tp = op.pairs[0]
+            if orig != path or not os.path.lexists(tp):
+                continue
+            if os.path.lexists(path):
+                if not src_intact:
+                    return
+                if os.path.isdir(path) and not os.path.islink(path):
+                    _rmtree(path)
+                else:
+                    _clear_readonly(path)
+                    try:
+                        _retry(os.unlink, path, wait=1.5)
+                    except OSError:
+                        shutil.copyfile(tp, path)      # 消せない（使用中）→ 中身を書き戻す
+                        self.ops.remove(op)
+                        op.dispose()
+                        return
+            _move(tp, path)
+            self.ops.remove(op)
+            op.dispose()
+            _log("replace-restore: %s" % path)
+            return
 
     def wrap(self, main: _Op) -> _Op:
         """退避があれば ReplaceOp で包む（無ければ本体そのまま）。"""
@@ -453,8 +484,18 @@ def trash_root_for(path: str) -> Optional[str]:
     ルートが書けない環境向け）。"""
     import tempfile
     src_dir = os.path.dirname(os.path.abspath(path)) or os.path.abspath(path)
-    cands = [os.path.join(_volume_root(path), TRASH_DIRNAME),
-             os.path.join(tempfile.gettempdir(), TRASH_DIRNAME)]
+    # r160: リンク（ジャンクション）越しのパスは、表記のドライブと実体のドライブが違う
+    # （C: のフォルダが D: を指す等）。表記だけで探すと同じボリュームの退避先が見つからず、
+    # 上書きの取り消し・削除の取り消しができなかった。実体のドライブも候補にする。
+    vols = [_volume_root(path)]
+    try:
+        real_vol = _volume_root(os.path.realpath(src_dir))
+        if os.path.normcase(real_vol) != os.path.normcase(vols[0]):
+            vols.insert(0, real_vol)
+    except OSError as _e:
+        _swallow(_e, "core/undo_stack.py trash_root_for(realpath)")
+    cands = [os.path.join(v, TRASH_DIRNAME) for v in vols]
+    cands.append(os.path.join(tempfile.gettempdir(), TRASH_DIRNAME))
     for root in cands:
         try:
             os.makedirs(root, exist_ok=True)
@@ -471,6 +512,30 @@ def trash_root_for(path: str) -> Optional[str]:
                 _swallow(_e, "core/undo_stack.py:294 trash_root_for")
         return root
     return None
+
+
+def make_stash_dir(path: str) -> str:
+    """path を退避するための新しいフォルダ（r160）。同じボリュームの作業ごみ箱 →
+    無ければ（NAS などルートに書けない場所）ユーザーフォルダ → 一時フォルダ。
+    別ボリュームでも _move が写してから消すので退避できる。"""
+    import tempfile
+    from core.log_dir import user_log_dir
+
+    def _roots():
+        yield trash_root_for(path)
+        yield os.path.join(os.path.dirname(user_log_dir()), "undo_stash")
+        yield os.path.join(tempfile.gettempdir(), TRASH_DIRNAME)
+    last = None
+    for root in _roots():
+        if not root:
+            continue
+        d = os.path.join(root, uuid.uuid4().hex[:12])
+        try:
+            os.makedirs(d)
+            return d
+        except OSError as e:
+            last = e
+    raise last or OSError("no stash dir")
 
 
 def delete_to_work_trash(paths: List[str], progress_cb=None, pairs: Optional[list] = None,
