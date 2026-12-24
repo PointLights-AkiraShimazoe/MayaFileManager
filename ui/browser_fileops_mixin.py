@@ -390,12 +390,14 @@ class FileOpsMixin:
         return False
 
     def _run_file_op(self, title: str, work, on_done=None, total: int = 0,
-                     busy_paths=None):
+                     busy_paths=None, cancel_midfile=True):
         """work(progress_cb) をワーカーで実行。progress_cb(i, n) はワーカーから
         呼ばれ、キャンセル済みなら _OpCancelled を投げて中断させる。
         on_done(result, cancelled: bool, error: str) は UI スレッドで呼ばれる。
         busy_paths … その操作が触る場所（移動元・移動先）。走っている間だけ
-        予約し、同じ場所への別の操作を断る（r146）。"""
+        予約し、同じ場所への別の操作を断る（r146）。
+        cancel_midfile … 大きいファイルの途中でもキャンセルしてよいか（r165。元に戻す・
+        やり直すは途中で止めると «片方だけ戻った» 状態になるので不可）。"""
         from core.compat import QProgressDialog
         from core import file_locks
         lock_token = file_locks.acquire(busy_paths or [], title)
@@ -425,9 +427,17 @@ class FileOpsMixin:
             if state["cancel"]:
                 raise self._OpCancelled()
 
+        def on_copy(name, done_b, total_b):
+            """1 ファイルの中の進み具合（ワーカー側。r165）。"""
+            notifier.copying.emit(name, done_b, total_b)
+            if state["cancel"] and cancel_midfile:
+                raise self._OpCancelled()
+
         def run():
+            from core.copy_progress import watch
             try:
-                res = work(cb)
+                with watch(on_copy):
+                    res = work(cb)
                 notifier.finished.emit(res, "")
             except self._OpCancelled:
                 notifier.finished.emit(None, "__cancel__")
@@ -449,7 +459,7 @@ class FileOpsMixin:
 
         def _paint_label():
             mark = SPIN[state["spin"] % len(SPIN)]
-            dlg.setLabelText("%s  %s" % (state["label"], mark))
+            dlg.setLabelText("%s%s  %s" % (state["label"], state.get("file", ""), mark))
 
         def on_progress(i, n):
             if n <= 0:
@@ -461,10 +471,28 @@ class FileOpsMixin:
                                     "%s  (counting: %d)") % (title, i)
                 _paint_label()
                 return
-            if dlg.maximum() != n:
-                dlg.setRange(0, n)
-            dlg.setValue(i)
+            state["at"], state["file"] = (i, n), ""
+            k = state.get("fine", 1)
+            if dlg.maximum() != n * k:
+                dlg.setRange(0, n * k)
+            dlg.setValue(i * k)
             state["label"] = "%s  (%d / %d)" % (title, i, n)
+            _paint_label()
+
+        def on_copying(name, done_b, total_b):
+            """大きいファイルの «412 MB / 992 MB»（r165、ユーザー OK 2026-12-24）。
+            バーは «終わった件数 ＋ 今のファイルの割合»。"""
+            if state["done"] or total_b <= 0:
+                return
+            from core.copy_progress import size_text
+            k = state["fine"] = 1000
+            i, n = state.get("at", (0, 1))
+            if dlg.maximum() != n * k:
+                dlg.setRange(0, n * k)
+            dlg.setValue(min(n * k, i * k) if done_b >= total_b and i >= n
+                         else min(n * k - 1, i * k + int(done_b * k // total_b)))
+            short = name if len(name) <= 44 else name[:24] + "…" + name[-19:]
+            state["file"] = "\n%s\n%s" % (short, size_text(done_b, total_b))
             _paint_label()
 
         # 項目数が少なく1件が重い（巨大ファイル）時も、0.4秒経ったら必ず出す
@@ -540,6 +568,7 @@ class FileOpsMixin:
                 # フォルダの変化が永久に届かない＝反映されない）
                 self._rearm_fs_watch([self._current_path])
         notifier.progress.connect(on_progress)
+        notifier.copying.connect(on_copying)
         notifier.finished.connect(done)
         threading.Thread(target=run, daemon=True, name="mfm-file-op").start()
 
@@ -657,7 +686,8 @@ class FileOpsMixin:
                                    "Could not undo:\n%s") % err)
             else:
                 self.status_message.emit(tr("元に戻しました: ", "Undone: ") + label)
-        self._run_file_op("元に戻す: " + label, lambda cb: st.undo(), done)
+        self._run_file_op("元に戻す: " + label, lambda cb: st.undo(), done,
+                          cancel_midfile=False)
 
     def _redo_op(self):
         st = self._undo_stack()
@@ -673,7 +703,8 @@ class FileOpsMixin:
                                    "Could not redo:\n%s") % err)
             else:
                 self.status_message.emit(tr("やり直しました: ", "Redone: ") + label)
-        self._run_file_op("やり直す: " + label, lambda cb: st.redo(), done)
+        self._run_file_op("やり直す: " + label, lambda cb: st.redo(), done,
+                          cancel_midfile=False)
 
     def _ask_drop_action(self, gpos, n: int):
         """ドロップ時に «どうするか» を選ばせる（r146、持ち越し課題）。

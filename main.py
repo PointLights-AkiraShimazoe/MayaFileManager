@@ -499,6 +499,7 @@ _REQUIRED_MODULES = [
     "core.theme_engine",
     "core.display_names",
     "core.p4_record",
+    "core.copy_progress",
     "core.thumbnail_generator",
     "core.file_operations",
     "core.undo_stack",

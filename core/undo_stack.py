@@ -24,6 +24,8 @@ import shutil
 import uuid
 from typing import List, Optional
 
+from core.copy_progress import copy_file  # r165
+
 TRASH_DIRNAME = ".mfm_trash"
 MAX_ENTRIES = 50
 
@@ -177,10 +179,10 @@ def _rmtree(path: str):
 def _move_across(src: str, dst: str):
     """別ボリュームへの移動: 全部写し終えてから元を消す（読み取り専用も消せる）。"""
     if os.path.isdir(src) and not os.path.islink(src):
-        shutil.copytree(src, dst)
+        shutil.copytree(src, dst, copy_function=copy_file)
         _rmtree(src)
     else:
-        shutil.copy2(src, dst, follow_symlinks=False)
+        copy_file(src, dst, follow_symlinks=False)
         _clear_readonly(src)
         _retry(os.unlink, src)
 
@@ -297,9 +299,9 @@ class CopyOp(_Op):
                 if os.path.lexists(dst):
                     continue                  # 既にやり直してある（再実行）
                 if os.path.isdir(src):
-                    shutil.copytree(src, dst)
+                    shutil.copytree(src, dst, copy_function=copy_file)
                 else:
-                    shutil.copy2(src, dst)
+                    copy_file(src, dst)
                 _log("copy-redo(copy): %s -> %s" % (src, dst))
             except Exception as e:
                 errs.append(str(e))
@@ -427,7 +429,7 @@ class ReplaceBackup:
             if os.path.isdir(path) or not os.path.lexists(path):
                 raise
             _log("replace-backup: 移せないので写しを取る (%s): %s" % (e, path))
-            shutil.copy2(path, tp)
+            copy_file(path, tp)
             how = "copy"
         self.ops.append(DeleteOp([(path, tp)], d))
         _log("replace-backup(%s): %s -> %s" % (how, path, tp))

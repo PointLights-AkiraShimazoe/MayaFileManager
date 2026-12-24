@@ -410,6 +410,7 @@ def _badge_kind(provider_key: str, state: str, is_dir: bool):
 class _FileOpNotifier(QObject):
     """ワーカースレッド → UI スレッドへの進捗/完了通知（r62、_run_file_op 用）。"""
     progress = Signal(int, int)
+    copying = Signal(str, object, object)     # 名前, 写した量, 全体（r165。2GB 超があるので object）
     finished = Signal(object, str)
 
 

@@ -9,6 +9,7 @@ and inside-Maya (maya.cmds.file) contexts.
 """
 from core.diag import swallow as _swallow  # r112
 from core.i18n import tr
+from core.copy_progress import copy_file, watch as _watch_bytes  # r165
 
 import contextlib
 import os
@@ -177,12 +178,23 @@ def _copy_tree_progress(src: str, dest: str, tick, _chain=None):
                 continue
             _copy_tree_progress(s, d, tick, chain)
         else:
-            shutil.copy2(s, d)
+            copy_file(s, d)
             tick()
     try:
         shutil.copystat(src, dest)
     except OSError:
         pass
+
+
+def _move_path(src: str, dest: str):
+    """shutil.move（別ドライブへの写しは «何 MB» を知らせる。r165）。写している途中の
+    キャンセルでは元が丸ごと残っているので、書きかけの写し先だけを片付ける。"""
+    try:
+        shutil.move(src, dest, copy_function=copy_file)
+    except OperationCancelled:
+        if os.path.isdir(src) and os.path.isdir(dest) and not os.path.islink(dest):
+            _rmtree_force(dest)
+        raise
 
 
 def copy_items(src_paths: List[str], dst_dir: str,
@@ -272,7 +284,7 @@ def copy_items(src_paths: List[str], dst_dir: str,
                 if src.is_dir() and not src.is_symlink():
                     _copy_tree_progress(str(src), str(dest), prog.tick)
                 else:
-                    shutil.copy2(str(src), str(dest))
+                    copy_file(str(src), str(dest))
             # 記録を先に積む（tick はキャンセルで例外を投げる。後に積むと «上書きしたのに
             # 取り消せない» 物ができる。r160）
             results.append(str(dest))
@@ -323,7 +335,8 @@ def _restore_on_fail(target, replaced: bool, replace_cb, src=None):
         if replaced and fn is not None:
             intact = src is None or (os.path.isfile(str(src)) and not os.path.isdir(str(target)))
             try:
-                fn(str(target), src_intact=intact)
+                with _watch_bytes(None):       # 戻す間はキャンセルで止めない（r165）
+                    fn(str(target), src_intact=intact)
             except Exception as _e:
                 _swallow(_e, "core/file_operations.py _restore_on_fail")
         raise
@@ -409,7 +422,7 @@ def _merge_copy(src: Path, dst: Path, pairs: list, tick=None, replace_cb=None):
             if replaced:
                 _replace_existing(target, replace_cb)
             with _restore_on_fail(target, replaced, replace_cb):
-                shutil.copy2(str(entry), str(target))
+                copy_file(str(entry), str(target))
             pairs.append((str(entry), str(target)))
             if tick:
                 tick()
@@ -440,7 +453,7 @@ def _merge_move(src: Path, dst: Path, pairs: list, tick=None, replace_cb=None):
             if replaced:
                 _replace_existing(target, replace_cb)
             with _restore_on_fail(target, replaced, replace_cb, src=entry):
-                shutil.move(str(entry), str(target))
+                _move_path(str(entry), str(target))
             pairs.append((str(entry), str(target)))
             if tick:
                 tick()
@@ -617,7 +630,7 @@ def move_items(src_paths: List[str], dst_dir: str,
             else:
                 dest = naive
             with _restore_on_fail(dest, replaced, replace_cb, src=src):
-                shutil.move(str(src), str(dest))
+                _move_path(str(src), str(dest))
             results.append(str(dest))
             pairs.append((str(src), str(dest)))
             prog.tick(mine)
@@ -670,7 +683,7 @@ def duplicate_items(specs, progress_cb=None, results=None,
                 if rename_inside and rename_inside[0]:
                     _rename_tree(str(d), rename_inside[0], rename_inside[1])
             else:
-                shutil.copy2(str(s), str(d))
+                copy_file(str(s), str(d))
                 prog.tick()
             results.append(str(d))
         except (FileOperationError, OperationCancelled):
