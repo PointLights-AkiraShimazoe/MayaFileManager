@@ -723,6 +723,8 @@ if __name__ == "__main__":
     parser.add_argument("--selfcheck-out", default="",
                         help="セルフチェックの結果を書き出すファイル。"
                              "ウィンドウアプリでは標準出力が無いので CI はこれを読む")
+    # 値は run_standalone が sys.argv から読む。ここに無いと、Windows と同時に開始した時に «知らない引数» で終わる
+    parser.add_argument("--tray", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     if args.selfcheck:
