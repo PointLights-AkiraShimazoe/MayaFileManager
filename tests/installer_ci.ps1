@@ -36,6 +36,37 @@ function Launch($argv) {
   return $p
 }
 
+Add-Type @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class W {
+  delegate bool CB(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(CB c, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public static List<string> Of(int[] pids, bool visible) {
+    var r = new List<string>();
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p);
+      if (Array.IndexOf(pids, (int)p) >= 0 && (!visible || IsWindowVisible(h))) { var s = new StringBuilder(200); GetClassName(h, s, 200); r.Add(s.ToString()); }
+      return true; }, IntPtr.Zero);
+    return r;
+  }
+}
+"@
+function Seen { $i = [int[]]@((Mfm).Id); if ($i.Count) { @([W]::Of($i, $true)) } else { @() } }
+function HasTray { $i = [int[]]@((Mfm).Id); if ($i.Count) { @([W]::Of($i, $false) | Where-Object { $_ -match 'Tray' }).Count -gt 0 } else { $false } }
+function Quit { & $env:ComSpec /c "echo quit> \\.\pipe\MayaFileManager-$env:USERNAME" 2>&1 | Out-Null; for ($i = 0; $i -lt 30 -and (Mfm).Count; $i++) { Start-Sleep -Milliseconds 500 } }
+# Windows が開始の時に使う «登録された文字列» を、そのまま渡して起動する
+function StartRegistered {
+  $line = RunVal
+  if (-not $line) { return @() }
+  & $env:ComSpec /s /c "start `"`" $line"
+  Start-Sleep 20
+  $h = Mfm
+  $h | ForEach-Object { $null = $_.Handle }
+  return $h
+}
+
 $setup = (Get-ChildItem new -Recurse -Filter '*_Setup.exe' | Select-Object -First 1).FullName
 Write-Host "確かめる物: $(Split-Path $setup -Leaf) $((Get-FileHash $setup).Hash.ToLower())"
 
@@ -78,35 +109,62 @@ Check ($now.Count -gt 0 -and -not ($now | Where-Object { $ids -contains $_.Id })
 Check (Test-Path "$home2\installer_test_keep.txt") '設定のフォルダが残っている'
 Check ($null -eq (RunVal)) '上書きしただけでは、自動開始に登録しない'
 
-Write-Host '== 4. 裏起動と自動開始がオンで、窓を出さずに残っている時の上書き'
-& $env:ComSpec /c "echo quit> \\.\pipe\MayaFileManager-$env:USERNAME" 2>&1 | Out-Null
-for ($i = 0; $i -lt 30 -and (Mfm).Count; $i++) { Start-Sleep -Milliseconds 500 }
-Check ((Mfm).Count -eq 0) '«終わって» の合図で終わる'
+Write-Host '== 4. EXE に渡る引数の全部'
+Quit
+Check ((Mfm).Count -eq 0) '«終わって» の合図（インストーラーと同じ）で終わる'
+$p = Launch '--no-launcher', '--maya-ver', '2027'
+Check (-not $p.HasExited -and (Seen).Count -gt 0) '--no-launcher --maya-ver 2027 で窓が出る'
+$tid = (Mfm | Sort-Object StartTime | Select-Object -Last 1)
+$o = "$logs\native.txt"
+$n = Start-Process $exe -ArgumentList '--mfm-native-stack', $tid.Id, $tid.Threads[0].Id, "`"$o`"", 'test' -PassThru
+$null = $n.Handle
+$done = $n.WaitForExit(60000)
+Check ($done -and $n.ExitCode -eq 0 -and (Test-Path $o)) "固まった時の記録用の起動（終了の番号 $(if ($done) { $n.ExitCode } else { '終わらない' })）"
+$n = Start-Process $exe -PassThru; $null = $n.Handle
+$done = $n.WaitForExit(60000)
+Check ($done -and $n.ExitCode -eq 0 -and -not $p.HasExited) 'もう一度起動すると、2 つ目だけが静かに終わる'
+Quit
+Check ($p.HasExited -and $p.ExitCode -eq 0) '合図で終わる'
+
+Write-Host '== 5. 自動開始: 登録された文字列のとおりに起動する'
 $sf = "$home2\settings.json"
 $s = if (Test-Path $sf) { Get-Content $sf -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable } else { @{} }
 $s['maya_standby'] = $true; $s['start_with_windows'] = $true
 $s | ConvertTo-Json -Depth 30 | Set-Content $sf -Encoding utf8NoBOM
-$p = Launch '--tray'
-Check (-not $p.HasExited) '0.9.42 が --tray で起動して残る'
-Write-Host "  自動開始の登録: $(RunVal)"
-Check ("$(RunVal)" -like "*$exe*--tray") '自動開始に登録された'
-Write-Host "  見える窓: $(@(Mfm | Where-Object { $_.MainWindowHandle -ne 0 }).Count) 個（0 なら通知領域だけ）"
-Check ((Install $setup '4_over') -eq 0) '上書きが成功'
-Check ($p.HasExited) '残っていた 0.9.42 が終わった'
-Write-Host "  終了の番号 $($p.ExitCode)"
-Check ($p.ExitCode -eq 0) '強制終了ではなく、自分で終わった'
-Check ("$(RunVal)" -like "*$exe*--tray") '上書きしても、自動開始の設定は残る'
+$p = Launch
+Write-Host "  登録: $(RunVal)"
+Check ((RunVal) -eq "`"$exe`" --tray") '設定がオンなら、次に開いた時に登録される'
+Quit
+$h = StartRegistered
+Check ($h.Count -gt 0 -and @($h | Where-Object HasExited).Count -eq 0) '登録された文字列で起動し、動き続ける'
+$v = Seen
+Check ($v.Count -eq 0) "窓は出ない（見えた窓 $($v -join ', ')）"
+Check (HasTray) '通知領域のアイコンがある'
+Start-Sleep 45
+Check ((Mfm).Count -gt 0) '準備を待つ 30 秒を過ぎても動き続ける'
+$n = Start-Process $exe -PassThru; $null = $n.Handle
+$done = $n.WaitForExit(60000); Start-Sleep 3
+Check ($done -and $n.ExitCode -eq 0 -and (Seen).Count -gt 0) 'その間にもう一度起動すると、しまっていた窓が出る'
 
-Write-Host '== 5. アンインストール（裏に残ったまま、自動開始の登録あり）'
-$p = Launch '--tray'
-Check (-not $p.HasExited) '0.9.42 が残っている'
-Uninstall '5_uninstall'
-Check ($p.HasExited) '残っていた 0.9.42 が終わった'
-Write-Host "  終了の番号 $($p.ExitCode)"
+Write-Host '== 6. 通知領域に残っている時の上書き'
+Quit
+$h = StartRegistered
+Check ($h.Count -gt 0) '0.9.42 が通知領域で動いている'
+Check ((Install $setup '6_over') -eq 0) '上書きが成功'
+Check (@($h | Where-Object { -not $_.HasExited }).Count -eq 0) '残っていた 0.9.42 が終わった'
+Check ($h.Count -gt 0 -and @($h | Where-Object { $_.ExitCode -ne 0 }).Count -eq 0) "強制終了ではなく、自分で終わった（終了の番号 $(@($h | ForEach-Object ExitCode) -join ', ')）"
+Check ((RunVal) -eq "`"$exe`" --tray") '上書きしても、自動開始の登録は残る'
+
+Write-Host '== 7. アンインストール（通知領域に残ったまま、自動開始の登録あり）'
+$h = StartRegistered
+Check ($h.Count -gt 0) '0.9.42 が通知領域で動いている'
+Uninstall '7_uninstall'
+Check ($h.Count -gt 0 -and @($h | Where-Object { -not $_.HasExited }).Count -eq 0) '残っていた 0.9.42 が終わった'
+Check ($h.Count -gt 0 -and @($h | Where-Object { $_.ExitCode -ne 0 }).Count -eq 0) "強制終了ではなく、自分で終わった（終了の番号 $(@($h | ForEach-Object ExitCode) -join ', ')）"
 Check (-not (Test-Path $exe)) 'EXE が消えた'
 Check (-not (Test-Path $un)) '登録が消えた'
 Check ($null -eq (RunVal)) '自動開始の登録が残らない'
-Check (Test-Path "$home2\settings.json") '設定は残る（入れ直した時に引き継ぐ）'
+Check (Test-Path $sf) '設定は残る（入れ直した時に引き継ぐ）'
 
 Copy-Item "$home2\*.log", "$home2\logs\*" $logs -EA 0
 Write-Host ''
