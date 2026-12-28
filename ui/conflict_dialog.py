@@ -20,6 +20,7 @@ from core.compat import (
     QCheckBox,
 )
 from core.i18n import tr
+from core.ui_scale import dpx, fit_minimum
 
 
 def _info(path: str) -> str:
@@ -64,13 +65,13 @@ class ConflictDialog(QDialog):
         self._src = src
         self._dst = dst
         self.setWindowTitle(tr("同じ名前があります", "Name already exists"))
-        self.setMinimumWidth(560)
+        fit_minimum(self, 560)
         from ui.dialog_util import apply_window_buttons as _awb
         _awb(self)   # r146: ✕ を必ず押せる状態にする
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(dpx(14), dpx(12), dpx(14), dpx(12))
+        root.setSpacing(dpx(10))
 
         name = os.path.basename(dst.rstrip("\\/")) or dst
         head = QLabel(tr("%sに «%%s» が既にあります。どうしますか？",
@@ -81,8 +82,8 @@ class ConflictDialog(QDialog):
         root.addWidget(head)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(4)
+        grid.setHorizontalSpacing(dpx(10))
+        grid.setVerticalSpacing(dpx(4))
         grid.addWidget(QLabel(_V[1]), 0, 0)
         grid.addWidget(QLabel(_info(src) or src), 0, 1)
         grid.addWidget(QLabel(tr("既にあるもの:", "Existing:")), 1, 0)

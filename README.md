@@ -208,6 +208,8 @@ pip install opencv-python  # EXR サポートが必要な場合
 - [ ] 選択ファイル以下の重複フォルダ表示
 - [ ] Maya との双方向 D&D（Maya ビューポートへのドロップ）
 
+[Maya 起動環境と検証](docs/diagrams/README_maya_launch.md)
+
 ## ログの報告と秘密保持
 
 ヘルプ › **ログを書き出して報告...** で作者（株式会社PointLights for entertainment 島添 聡）に送られたログは、次のとおり扱います。

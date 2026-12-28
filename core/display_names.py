@@ -56,6 +56,7 @@ import time as _time
 
 WAIT_SEC = 0.05
 TTL_SEC = 3.0
+IDLE_SEC = 30.0         # 仕事が無ければスレッドを終える（Maya の中で入れ直しても増えない）
 _lock = _threading.Lock()
 _cv = _threading.Condition(_lock)
 _inflight = {}          # key -> Event（gave_up 属性: 呼んだ側が待ちきれなかった）
@@ -110,7 +111,9 @@ def _worker():
     while True:
         with _cv:
             while not _queue:
-                _cv.wait()
+                if not _cv.wait(IDLE_SEC) and not _queue:
+                    _workers.remove(_threading.current_thread())
+                    return
             key, directory = _queue.pop(0)
             old = _cache.get(key)
         p = _path_for(directory)
@@ -142,14 +145,11 @@ def _worker():
 
 
 def _ensure_worker():
-    if _workers:
-        return
-    with _lock:
-        if _workers:
-            return
+    """_lock を持って呼ぶ（積むのと起こすのを分けると、終わる直前のスレッドに当たる）。"""
+    if not _workers:
         t = _threading.Thread(target=_worker, daemon=True, name="mfm-display-names")
-        t.start()
         _workers.append(t)
+        t.start()
 
 
 def load(directory: str, wait: float = WAIT_SEC):
@@ -160,7 +160,6 @@ def load(directory: str, wait: float = WAIT_SEC):
     """
     if not directory:
         return None
-    _ensure_worker()
     k = _key(directory)
     now = _time.monotonic()
     with _cv:
@@ -173,6 +172,7 @@ def load(directory: str, wait: float = WAIT_SEC):
             ev.gave_up = False
             _inflight[k] = ev
             _queue.append((k, directory))
+            _ensure_worker()
             _cv.notify()
     if wait > 0 and ev.wait(wait):
         with _cv:

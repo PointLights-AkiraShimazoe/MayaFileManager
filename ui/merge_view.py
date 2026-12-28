@@ -16,10 +16,13 @@ from core.diag import swallow as _swallow  # r112
 import os
 
 from core.i18n import tr  # r118
+from core.line_icons import face
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx
 
 from core.compat import (
     Qt, Signal, QModelIndex, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QColumnView, QAbstractItemView, QFileInfo,
+    QFrame, QLabel, QPushButton, QToolButton, QColumnView, QAbstractItemView, QFileInfo,
     QUrl, QMimeData,
 )
 
@@ -61,7 +64,7 @@ class MergeModel(QAbstractItemModel):
         # このアンカーに設定して使う。最初の統合カラムの «親» が有効indexになり、
         # カラム別フィルタ/ソート（親パスをキー）が最初の列でも効く。
         self._root = _MNode("<root>", True)
-        self._anchor = _MNode("⛓統合", True, sources=list(source_dirs or []),
+        self._anchor = _MNode(tr("統合", "Merged"), True, sources=list(source_dirs or []),
                               parent=self._root, row=0)
         self._root._kids = [self._anchor]
         # 複数選択の統合オーバーライド: id(node) -> 統合元ソース群。
@@ -148,7 +151,7 @@ class MergeModel(QAbstractItemModel):
                 return None
         if role == Qt.ToolTipRole:
             if node.is_dir:
-                return "マージ元:\n" + "\n".join(node.sources)
+                return tr("マージ元:\n%s", "Merged from:\n%s") % "\n".join(node.sources)
             return node.path
         return None
 
@@ -271,43 +274,41 @@ class MergePanel(QWidget):
         lay.setSpacing(0)
         bar = QWidget(self)
         bar.setObjectName("mfmMergeBar")
-        from core.theme_engine import qss_vars
         bar.setStyleSheet(
-            "#mfmMergeBar{background:%(plane_merge_header)s;"
+            dcss("#mfmMergeBar{background:%(plane_merge_header)s;"
             "border-bottom:1px solid %(hairline)s;}"
             "QLabel{color:%(on_surface_variant)s;}"
-            "QPushButton{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:%(r_pill)spx;padding:2px 12px;}"
-            "QPushButton:hover{background:%(fill_subtle_hover)s;}"
-            "QPushButton:checked{background:%(cta_tint)s;"
-            "border-color:%(primary)s;color:%(on_primary_container)s;}"
-            % qss_vars()
+            % qss_vars())
         )
         blay = QHBoxLayout(bar)
-        blay.setContentsMargins(4, 2, 4, 2)
-        blay.setSpacing(3)
+        blay.setContentsMargins(dpx(4), dpx(2), dpx(4), dpx(2))
+        blay.setSpacing(dpx(3))
         self._label = QLabel("", bar)
         self._label.setToolTip(tr("マージ表示中のフォルダ", "Folders shown merged"))
         self._tree_btn = QPushButton(tr("ツリー", "Tree"), bar)
         self._tree_btn.setCheckable(True)
-        self._tree_btn.setFixedHeight(22)
         self._tree_btn.setToolTip(tr("同名フォルダを全階層で統合したツリーをブラウズ",
                                      "Browse a tree that merges same-named folders at every level"))
         self._tree_btn.clicked.connect(lambda: self._set_mode("tree"))
         self._flat_btn = QPushButton(tr("平坦", "Flat"), bar)
         self._flat_btn.setCheckable(True)
-        self._flat_btn.setFixedHeight(22)
         self._flat_btn.setToolTip(tr("選択フォルダ以下の全ファイルを階層無視で一覧表示",
                                      "List every file below the selected folders, ignoring hierarchy"))
         self._flat_btn.clicked.connect(lambda: self._set_mode("flat"))
-        self._back_btn = QPushButton("✕", bar)
-        self._back_btn.setFixedSize(24, 22)
+        self._back_btn = face(QToolButton(bar), "✕")
+        self._back_btn.setFixedSize(dpx(26), dpx(26))
         self._back_btn.setToolTip(tr("マージ表示を閉じる（通常表示に戻る）",
                                      "Close the merged view (back to normal)"))
         self._back_btn.clicked.connect(self.closed.emit)
         blay.addWidget(self._label, 1)
-        blay.addWidget(self._tree_btn, 0)
-        blay.addWidget(self._flat_btn, 0)
+        tray = QFrame(bar)                   # 2 択なので横並びの切り替え
+        tray.setObjectName("tray")
+        tl = QHBoxLayout(tray)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(dpx(2))
+        tl.addWidget(self._tree_btn)
+        tl.addWidget(self._flat_btn)
+        blay.addWidget(tray, 0)
         blay.addWidget(self._back_btn, 0)
         lay.addWidget(bar, 0)
 
@@ -321,8 +322,8 @@ class MergePanel(QWidget):
         self._sources = list(source_dirs)
         self._mode = mode if mode in ("tree", "flat") else "tree"
         names = ", ".join(os.path.basename(p.rstrip("/\\")) or p for p in source_dirs)
-        self._label.setText(tr("⛓ %dフォルダ統合", "⛓ %d folders merged") % len(source_dirs))
-        self._label.setToolTip(tr("マージ元: ", "Merged from: ") + names)
+        self._label.setText(tr("%dフォルダ統合", "%d folders merged") % len(source_dirs))
+        self._label.setToolTip(tr("マージ元: %s", "Merged from: %s") % names)
         self._rebuild()
 
     def _set_mode(self, mode):

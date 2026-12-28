@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from core.i18n import tr  # r118
+from core.line_icons import face
+from core.ui_scale import dpx, fit_minimum, fit_resize, undpx
 
 from core.compat import (
     Qt, Signal, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -52,20 +54,20 @@ class NavItemRow(QWidget):
 
     def _build(self):
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(2, 2, 2, 2)
-        layout.setSpacing(4)
+        layout.setContentsMargins(dpx(2), dpx(2), dpx(2), dpx(2))
+        layout.setSpacing(dpx(4))
 
         # Move buttons
         up_btn = QToolButton()
-        up_btn.setText("▲")
-        up_btn.setFixedSize(24, 24)
+        face(up_btn, "▲")
+        up_btn.setFixedSize(dpx(26), dpx(26))
         up_btn.setToolTip(tr("上へ", "Move up"))
         up_btn.clicked.connect(lambda: self.move_up_requested.emit(self))
         layout.addWidget(up_btn)
 
         down_btn = QToolButton()
-        down_btn.setText("▼")
-        down_btn.setFixedSize(24, 24)
+        face(down_btn, "▼")
+        down_btn.setFixedSize(dpx(26), dpx(26))
         down_btn.setToolTip(tr("下へ", "Move down"))
         down_btn.clicked.connect(lambda: self.move_down_requested.emit(self))
         layout.addWidget(down_btn)
@@ -73,7 +75,7 @@ class NavItemRow(QWidget):
         # r151: ボタンの色（ユーザー指示 2026-11-18）。押すと色を選ぶ。
         self._color_btn = QToolButton()
         self._color_btn.setObjectName("mfmNavColor")
-        self._color_btn.setFixedSize(24, 24)
+        self._color_btn.setFixedSize(dpx(26), dpx(26))
         self._color_btn.setToolTip(tr("色", "Color"))
         self._color_btn.clicked.connect(self._pick_color)
         layout.addWidget(self._color_btn)
@@ -82,7 +84,7 @@ class NavItemRow(QWidget):
         # Label
         layout.addWidget(QLabel(tr("ラベル:", "Label:")))
         self._label_edit = QLineEdit(self._item.get("label", ""))
-        self._label_edit.setFixedWidth(100)
+        self._label_edit.setFixedWidth(dpx(100))
         self._label_edit.setPlaceholderText(tr("ボタン名", "Button name"))
         self._label_edit.textChanged.connect(self._sync)
         layout.addWidget(self._label_edit)
@@ -98,12 +100,12 @@ class NavItemRow(QWidget):
         layout.addWidget(self._path_edit)
 
         browse_btn = QToolButton()
-        browse_btn.setText("…")
+        face(browse_btn, "…")
         browse_btn.clicked.connect(self._browse)
         layout.addWidget(browse_btn)
 
         del_btn = QToolButton()
-        del_btn.setText("✕")
+        face(del_btn, "✕")
         del_btn.clicked.connect(lambda: self.remove_requested.emit(self))
         layout.addWidget(del_btn)
 
@@ -111,6 +113,7 @@ class NavItemRow(QWidget):
     @staticmethod
     def swatch_icon(color: str, size: int = 16) -> QIcon:
         """色見本。色なしは «輪に斜線»。"""
+        size = dpx(size)
         pm = QPixmap(size, size)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
@@ -130,7 +133,7 @@ class NavItemRow(QWidget):
     def _update_color_icon(self):
         from core.preset_colors import normalize
         self._color_btn.setIcon(self.swatch_icon(normalize(self._item.get("color", ""))))
-        self._color_btn.setIconSize(QSize(16, 16))
+        self._color_btn.setIconSize(QSize(dpx(16), dpx(16)))
 
     def set_color(self, color: str):
         from core.preset_colors import normalize
@@ -173,7 +176,7 @@ class NavItemRow(QWidget):
         # ネイティブダイアログはシェル拡張の読み込みで mayapy がクラッシュする
         # （r64）。アプリ属性 AA_DontUseNativeDialogs に加え、呼び出し側でも明示。
         d = pick_directory(
-            self, "ディレクトリを選択", self._path_edit.text() or str(Path.home()),
+            self, tr("ディレクトリを選択", "Select a folder"), self._path_edit.text() or str(Path.home()),
             QFileDialog.ShowDirsOnly | QFileDialog.DontUseNativeDialog)
         if d:
             self._path_edit.setText(d)
@@ -236,7 +239,7 @@ class QuickNavPresetEditor(QDialog):
         self._deleted_presets = set()
 
         self.setWindowTitle(tr("クイックナビ プリセットエディタ", "Quick Nav Preset Editor"))
-        self.setMinimumSize(820, 560)
+        fit_minimum(self, 820, 560)
         from ui.dialog_util import apply_window_buttons as _awb
         _awb(self)   # r146: ✕ を必ず押せる状態にする
 
@@ -250,15 +253,15 @@ class QuickNavPresetEditor(QDialog):
 
     def _build_ui(self):
         root = QHBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(8)
+        root.setContentsMargins(dpx(8), dpx(8), dpx(8), dpx(8))
+        root.setSpacing(dpx(8))
 
         # ── Left: preset list ─────────────────────────────────────────
         left = QWidget()
-        left.setFixedWidth(180)
+        left.setMinimumWidth(dpx(180))
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(4)
+        ll.setSpacing(dpx(4))
 
         ll.addWidget(QLabel(tr("プリセット", "Presets")))
         self._preset_list = QListWidget()
@@ -267,25 +270,25 @@ class QuickNavPresetEditor(QDialog):
         ll.addWidget(self._preset_list)
 
         btn_row = QHBoxLayout()
-        new_btn = QPushButton(tr("✚ 新規", "✚ New"))
+        new_btn = face(QPushButton(), tr("✚ 新規", "✚ New"))
         new_btn.clicked.connect(self._new_preset)
         btn_row.addWidget(new_btn)
-        dup_btn = QPushButton(tr("⧉ 複製", "⧉ Duplicate"))
+        dup_btn = face(QPushButton(), tr("⧉ 複製", "⧉ Duplicate"))
         dup_btn.clicked.connect(self._duplicate_preset)
         btn_row.addWidget(dup_btn)
         ll.addLayout(btn_row)
 
-        del_btn = QPushButton(tr("🗑 削除", "🗑 Delete"))
+        del_btn = face(QPushButton(), tr("🗑 削除", "🗑 Delete"))
         del_btn.clicked.connect(self._delete_preset)
         ll.addWidget(del_btn)
 
-        root.addWidget(left)
+        root.addWidget(left, 0)
 
         # ── Right: item list ──────────────────────────────────────────
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(6)
+        rl.setSpacing(dpx(6))
 
         # Preset name
         name_row = QHBoxLayout()
@@ -310,8 +313,8 @@ class QuickNavPresetEditor(QDialog):
 
         nav_tab = QWidget()
         nl = QVBoxLayout(nav_tab)
-        nl.setContentsMargins(6, 6, 6, 6)
-        nl.setSpacing(6)
+        nl.setContentsMargins(dpx(6), dpx(6), dpx(6), dpx(6))
+        nl.setSpacing(dpx(6))
         self._tabs.addTab(nav_tab, tr("ナビゲーション", "Navigation"))
 
         nl.addWidget(QLabel(tr("ナビゲーションボタン （上から左ツールバーの順）:",
@@ -322,7 +325,7 @@ class QuickNavPresetEditor(QDialog):
         self._items_container.setAcceptDrops(True)
         self._items_layout = QVBoxLayout(self._items_container)
         self._items_layout.setContentsMargins(0, 0, 0, 0)
-        self._items_layout.setSpacing(2)
+        self._items_layout.setSpacing(dpx(2))
         self._items_layout.addStretch()
 
         from core.compat import QScrollArea
@@ -332,7 +335,7 @@ class QuickNavPresetEditor(QDialog):
         scroll.setAcceptDrops(True)
         nl.addWidget(scroll, 1)
 
-        add_item_btn = QPushButton(tr("＋ ボタンを追加", "+ Add button"))
+        add_item_btn = face(QPushButton(), tr("＋ ボタンを追加", "+ Add button"))
         # clicked(bool) の checked 引数が label に流れ込むのを防ぐ（lambdaで遮断）
         add_item_btn.clicked.connect(lambda _c=False: self._add_item())
         nl.addWidget(add_item_btn)
@@ -341,9 +344,9 @@ class QuickNavPresetEditor(QDialog):
         quick_row = QHBoxLayout()
         quick_row.addWidget(QLabel(tr("クイック追加:", "Quick add:")))
         for label, path_fn in [
-            ("ホーム",      lambda: str(Path.home())),
-            ("デスクトップ", lambda: str(Path.home() / "Desktop")),
-            ("ドキュメント", lambda: str(Path.home() / "Documents")),
+            (tr("ホーム", "Home"), lambda: str(Path.home())),
+            (tr("デスクトップ", "Desktop"), lambda: str(Path.home() / "Desktop")),
+            (tr("ドキュメント", "Documents"), lambda: str(Path.home() / "Documents")),
         ]:
             btn = QPushButton(label)
             p = path_fn()
@@ -364,7 +367,7 @@ class QuickNavPresetEditor(QDialog):
         cancel_btn.clicked.connect(self.reject)
         btn_row2.addWidget(cancel_btn)
 
-        save_btn = QPushButton(tr("💾 保存して閉じる", "💾 Save and close"))
+        save_btn = face(QPushButton(), tr("💾 保存して閉じる", "💾 Save and close"), primary=True)
         # 既定ボタンにしない: 名前欄・ラベル欄・パス欄で Enter を押すたびに
         # ダイアログが閉じてしまうため（r63）
         save_btn.setDefault(False)
@@ -374,7 +377,7 @@ class QuickNavPresetEditor(QDialog):
         btn_row2.addWidget(save_btn)
         rl.addLayout(btn_row2)
 
-        root.addWidget(right)
+        root.addWidget(right, 1)
 
     def keyPressEvent(self, event):
         """ダイアログ全体で Enter を握り潰す（r106）。
@@ -435,8 +438,8 @@ class QuickNavPresetEditor(QDialog):
         from core.compat import QCheckBox, QScrollArea
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(6)
+        lay.setContentsMargins(dpx(6), dpx(6), dpx(6), dpx(6))
+        lay.setSpacing(dpx(6))
 
         self._naming_enabled_cb = QCheckBox(
             tr("自動命名を有効にする", "Enable auto naming"))
@@ -450,7 +453,7 @@ class QuickNavPresetEditor(QDialog):
         self._naming_container = QWidget()
         self._naming_layout = QVBoxLayout(self._naming_container)
         self._naming_layout.setContentsMargins(0, 0, 0, 0)
-        self._naming_layout.setSpacing(4)
+        self._naming_layout.setSpacing(dpx(4))
         # r146（ユーザー報告 2026-10-16「畳んだ時の幅（高さ）がデカすぎる」）:
         # addStretch() は伸び率 0 だったので、余った高さが各規則に配られて
         # 畳んだ規則まで背が高くなっていた。余りは必ずこの stretch へ。
@@ -460,7 +463,7 @@ class QuickNavPresetEditor(QDialog):
         scroll.setWidgetResizable(True)
         lay.addWidget(scroll, 1)
 
-        self._naming_add_btn = QPushButton(tr("＋ ルールを追加", "+ Add rule"))
+        self._naming_add_btn = face(QPushButton(), tr("＋ ルールを追加", "+ Add rule"))
         self._naming_add_btn.setAutoDefault(False)
         self._naming_add_btn.clicked.connect(lambda _c=False: self._add_naming_rule())
         lay.addWidget(self._naming_add_btn)
@@ -551,8 +554,8 @@ class QuickNavPresetEditor(QDialog):
         from core import cleanup_rules as cr
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(6)
+        lay.setContentsMargins(dpx(6), dpx(6), dpx(6), dpx(6))
+        lay.setSpacing(dpx(6))
         tip = tr("シーンを開く時の «シーンクリーンアップ» の一覧で保存した判別です。\n"
                  "ここで変えるか解除できます。解除すると、次に見つかった時は «未判別» に戻ります。",
                  "Choices saved from the scene cleanup list when opening scenes.\n"
@@ -567,7 +570,7 @@ class QuickNavPresetEditor(QDialog):
         self._stale_box = QWidget()
         self._stale_layout = QVBoxLayout(self._stale_box)
         self._stale_layout.setContentsMargins(0, 0, 0, 0)
-        self._stale_layout.setSpacing(2)
+        self._stale_layout.setSpacing(dpx(2))
         self._stale_layout.addStretch(1)      # 行が少ない時に間が空かないよう、行は上に詰める
         area = _QtWidgets.QScrollArea()
         area.setWidgetResizable(True)
@@ -673,6 +676,31 @@ class QuickNavPresetEditor(QDialog):
             self._preset_list.setCurrentItem(items[0])
         elif self._preset_list.count():
             self._preset_list.setCurrentRow(0)
+
+    # ── 窓の作り直しをまたぐ «書きかけ»（ui/relaunch_carry.py）─────────────
+    def carry_state(self) -> dict:
+        self._sync_current_preset()
+        self._stash_naming()
+        self._stash_stale()
+        return {"presets": self._presets, "cur": self._current_preset,
+                "edit_name": self._name_edit.text(), "naming": self._naming_draft,
+                "stale": self._stale_draft, "renamed": self._renamed_presets,
+                "deleted": self._deleted_presets, "size": (undpx(self.width()), undpx(self.height()))}
+
+    def apply_carry(self, st: dict):
+        self._current_preset = None          # 開いた直後の中身を下書きへ退避させない
+        self._presets, self._naming_draft, self._stale_draft = st["presets"], st["naming"], st["stale"]
+        self._renamed_presets, self._deleted_presets = st["renamed"], st["deleted"]
+        self._preset_list.blockSignals(True)
+        self._preset_list.clear()
+        self._preset_list.addItems(sorted(self._presets))
+        names = sorted(self._presets)
+        if st["cur"] in names:
+            self._preset_list.setCurrentRow(names.index(st["cur"]))
+        self._preset_list.blockSignals(False)
+        self._on_preset_selected(self._preset_list.currentRow() if st["cur"] in names else -1)
+        self._name_edit.setText(st["edit_name"])
+        fit_resize(self, *st["size"])
 
     def _on_preset_selected(self, row: int):
         self._stash_naming()           # r119: 切り替える前に編集内容を退避

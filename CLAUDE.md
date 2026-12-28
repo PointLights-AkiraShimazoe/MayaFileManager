@@ -28,8 +28,26 @@ Maya用ファイルマネージャ（PySide6/PySide2両対応、QColumnViewベ�
 ## i18n（UI二言語化）
 
 - `core/i18n.py` の `tr("日本語", "English")` を使う（カタログ無しの併記方式）。
-- 言語は設定キー `ui_language`（auto=Maya言語追従 / ja / en）。起動時に
-  `i18n.init(sm)` で確定、切替は**再起動で反映**。ログ・コミットは日本語のまま。
+- 言語は設定キー `ui_language`（system=OS、Maya の中では Maya の言語 / ja / en。既定 system。
+  旧 auto は system と読み替え）。選んだらすぐ `_relaunch_ui` が窓を作り直して反映する。
+  ログ・コミットは日本語のまま。
+- **モジュールやクラスの読み込み時に tr() を呼ばない**（切替が効かない）。文は連結せず %s で差し込む。
+  表示文を判定や保存に使わない。`tests/offscreen/test_i18n_coverage.py` が訳の抜けを落とす。
+- 窓の作り直しで失うもの（選択・フィルタ・開いている道具窓の書きかけ）は `ui/relaunch_carry.py` が
+  引き継ぐ。**入力欄のある道具窓を足したら carry_state / apply_carry を書き、_OPENERS に足す。**
+- Qt 標準のボタン（はい / キャンセル）は qtbase_ja.qm で訳す。Maya の中では入れない
+  （Maya 全体の文言が変わる）ので、そこだけ Maya の表示言語になる。
+## 画面の大きさ（2026-12-26）
+
+- 設定キー `ui_scale_percent`（75 / 85 / 100 / 115 / 125 / 150）。計算は core/ui_scale.py だけに置く。
+  OS の拡大率は Qt が掛けるので触らない。Maya の中だけ «Maya の倍率 ÷ Qt の倍率» を足す。
+- **寸法は 100% の時の値で書き、`dpx()` を通す。スタイルシートは `dcss()` を通す**（1px の線は太らない）。
+  クラス定数は `Dpx(値)`。窓は `fit_resize` / `fit_minimum`（画面からはみ出さない）。
+  素の数を渡すと tests/offscreen/test_ui_scale.py が落とす。
+- 設定に書く寸法（列の幅・道具窓の大きさ）は `undpx()` で 100% の値に戻して保存し、読む時に `dpx()`。
+  人が選んだ表示サイズ（column_icon_size_* / thumbnail_size）には掛けない。
+- Maya の中では QApplication に当てず、`theme_engine.apply_to_window(win)` で MFM の窓だけに当てる。
+
 - クリック動作から「プレビュー」は廃止（「開く」と同一動作だったため統合。
   旧設定 preview は open へ自動移行）。「none（何もしない）」を追加。
 
@@ -259,8 +277,7 @@ Maya用ファイルマネージャ（PySide6/PySide2両対応、QColumnViewベ�
   ジャンクション先がネットワークで1statに秒単位かかる）。
   set_force_visible は内容不変なら invalidateFilter をスキップ
   （ナビ毎のフル再評価を防ぐ）。フィルタ全て空なら早期リターン。
-- 接続先の自動切替は «識別できたMaya» のポートを優先（別アプリのポートへ
-  送ると「何も起きない」ように見える）。
+- 接続先は自動で切り替えない。«## 送り先の Maya・Blender» を参照。
 - **識別できた接続は無応答でも一覧に残す（r78）**: Maya がシーン読込・レンダー・
   モーダルダイアログ中は IDENTIFY がタイムアウトする。従来は 1 回の無応答で
   一覧から落とし「Maya の数は同じなのに更新で増減する／送っても反応しない」に
@@ -472,7 +489,13 @@ Maya用ファイルマネージャ（PySide6/PySide2両対応、QColumnViewベ�
 - UI モジュールのトップレベルで `from core.theme_engine import qss_vars` を
   書くと、Maya 内ホットリロードや部分再読込で partially initialized module に
   当たり `ImportError: cannot import name 'qss_vars'` で起動不能になる（実際に
-  発生）。各 UI モジュールは関数 `_tv()` の中で import すること。
+  発生）。
+- **2026-12-26 から、UI モジュールは先頭で `from core.own_theme import qss_vars` を使う。**
+  `core/own_theme.py` は theme_engine をモジュールのまま覚え、名前は呼ぶ時に引くので、上の
+  ImportError は起きない。関数の中で `core.theme_engine` を import しないこと: Maya の中で別の版の
+  MFM を開くと sys.modules が替わり、残っている窓が別の版の配色を読んで Maya ごと落ちた。
+- `createColumn` は必ず列を返す（例外で None が返ると QColumnView の中で落ちる）。
+- 回帰テスト: tests/offscreen/test_swapped_version.py
 
 ## サムネイル表示（ThumbnailDelegate）の描画契約（r84、2026-09-17）
 
@@ -1370,9 +1393,8 @@ Maya用ファイルマネージャ（PySide6/PySide2両対応、QColumnViewベ�
     間（8 秒）と «返事待ち» も送り先ごとに持つ。
 - **«状態を 1 つだけ持つ» ものを足す時は、それが «窓の話» か «送り先の話» かを
   先に決める。** 送り先は Maya 複数台＋Blender で同時に 2 つ以上ある。
-- 未対応（仕様のまま）: Maya のウィンドウへ D&D した時の送り先は «落とした
-  ウィンドウ» ではなく «ヘッダで選んでいる接続先»（`_cursor_over_dcc_window` は
-  maya / blender の別しか返さない）。
+- Maya のウィンドウへ D&D した時は «落としたウィンドウ» の Maya へ送る（2026-12-26。
+  `_cursor_window_pid` → `_drop_target`）。Blender も同じ。
 - 回帰テスト: tests/offscreen/test_dcc_pending_per_port.py
 
 ## リリースの約束事（r119f）
@@ -1593,43 +1615,36 @@ Maya用ファイルマネージャ（PySide6/PySide2両対応、QColumnViewベ�
     hbar.valueChanged を呼び出し元スタック付きで <repo>/mfm_ui.log に常時記録
     （note_file_click）。「ファイルクリックで滑る」報告はまずこのログを見る。
 
-## デザイン方針（r30〜）
+## デザイン方針（2026-12-26〜、全ツール共通）
 
-- **Mercury 準拠（r82、2026-09-17 にユーザー指示で AuthKit から変更）**
-  （https://styles.refero.design/style/3172cd4d-118a-4a16-a259-6b634d32322e）。
-  単一の真実は config/design_tokens.json（ref層に Mercury の9色）。
-  QSSは core/theme_engine.py が生成。**色をQSSやUIコードへ直書きしない**。
-  ウィジェット個別の setStyleSheet は必ず `theme_engine.qss_vars()` を
-  `"%(role)s"` で差し込む（ベタ書きは test_theme_mercury.py が落とす）。
-- 要点: ダークは面が #171721（Onyx）→ #1e1e2a（Graphite・カード）→ #272735
-  （Obsidian）の3段、文字は #ededf3（Ivory）→ #c3c3cc（Ash）→ #70707d（Slate）/
-  **有彩色は Cobalt #5266eb のみ**（CTA と選択ハイライト）/ **影は使わない**
-  （段差は面の明度だけで作る）/ ボタン・入力・ナビはピル、カードは12px /
-  **font-weight は 500 まで**（600・700・bold は使わない）/
-  **本文に純白 #ffffff を使わない**（Cobalt 塗りの上の文字だけが純白）。
-- **ライトは Mercury 原典に無く、当方が同じ原則で導出**（単一アクセント・影なし・
-  純白は塗り上の文字だけ）。面は #ffffff（主役）→ #ededf3 → #e2e3ed の3段で
-  ダークと逆向きに同じ階層を作る。
-- **密度は Mercury の spacious を採らず、既存のコンパクトのまま**（常駐の
-  Millerカラム型ファイルブラウザに 72px のセクション余白は不適切）。採用したのは
-  配色・フラットな段差・ピル形状・中庸ウェイト。
-- 意味を持つ信号色（P4/クラウドのバッジ、成功/警告/エラー）は «単一アクセント則の
-  例外»。ただし彩度を落として sys.status_* トークンから引く（テーマ追従）。
-- エリア別アクセントは design_tokens.json の `area_accents`（6色、低彩度で
-  同じトーンの色相違い。機能上の区別のため）。ダーク/ライト別に定義。
-- **テーマ切替は設定「テーマ」→ 再起動**（r82 で main.py が設定を読むようになった。
-  それまで mode="dark" 固定で設定が効いていなかった）。ウィジェット個別の
-  スタイルは生成時に qss_vars() を読むため、実行中の動的切替はしない。
-  **Maya 内起動では apply_theme を呼ばない**（Maya 全体の QApplication に
-  stylesheet/palette を当てると Maya の見た目を壊す）。代わりに
-  `theme_engine.set_mode()` でモードだけ設定に合わせ、個別スタイルを追従させる。
+- **PLs-Tools 全ツール共通の UI の決まりに合わせる**（基準は plsVoice2Key。r82〜の Mercury / Cobalt は廃止）。
+  色・角丸・大きさの単一の真実は config/design_tokens.json。QSS は core/theme_engine.py が生成。
+  **色と px を画面側に直書きしない**（個別の setStyleSheet は `qss_vars()` を差し込む。test_theme_mercury が落とす）。
+- ダーク: 窓の地 #1a1d27 / カード面 #232734→#1e212c / 枠 #313644 / 入力欄 #2a2f3b・枠 #43495b /
+  ボタン #2e3240。文字 #d1dbea・#afb9ca・#8b92a2。全て不透明。ライトは同じ役割で明るい面にしたもの。
+- **紫（#6d4cd7 / 縁 #8a71e0）は主操作・ON・選択だけ**。主操作は 1 つの群に 1 つ
+  （`face(btn, "…", primary=True)`。`setDefault(True)` のボタンも紫になるので二重にしない）。
+  並び順のような ON/OFF でないボタンは塗らない（`mfmOrder`）。
+- 大きさ（100%）: 本文 13 / 補助 12、アイコンボタン 30（中 18）、行の中 26（中 16〜18）、歯車 34（中 22）、
+  文字ボタン 28、入力欄 25。角丸はカード 14 / 入力欄・アイコンボタン 10 / 文字ボタンは高さの半分。太さは 600 まで。
+- **アイコンは core/line_icons.py の線の絵**（24 の枠・線 1.8・丸い端）。絵文字や記号の文字を画面に出さない。
+  `face(btn, "💾 保存")` と書くと先頭の記号が線の絵になる。種類は `btn.property("mfmIcon")` で分かる（テスト用）。
+- 2〜3 択は `ui/segmented.py` の SegmentedSwitch（口は QComboBox と同じ）、ON/OFF は QCheckBox（トグルの絵になる）。
+  一覧の行の中の印は四角のまま（`QCheckBox#rowCheck`）。
+- **説明文は画面に出さず、部品のホバーに入れる**。押せない部品は、理由をホバーに出す。
+- 設定の歯車はヘッダの右端に固定。言語と大きさは設定画面で隣同士に置く。
+- 他のツールで受けた指摘も守る: 一覧で複数選んだまま値を変えても選択を減らさない／一覧を送る矢印は端で反対側へ回る／
+  開くのに時間がかかる時は先に窓を出して何をしているかを書く（`ui/opening_note.py`）。test_opening_and_lists・test_quick_look が見る。
+- 統合カラム（緑）と平坦（橙）の区別、信号色（P4 / クラウドのバッジ、成功 / 警告 / エラー）、エリア別の色
+  （`area_accents` 6 色）は機能上の区別なので残す。どれもトークンから引く。
+- **Maya 内起動では apply_theme を呼ばない**（Maya 全体の見た目を壊す）。`set_mode()` と `apply_to_window(win)` を使う。
 - **視認性の階層（r56、ユーザー指示）**: ブラウジング > ブックマーク/履歴/
   プリセット > ヘッダ（メニューバー含む）。theme_engine が objectName で面を
   分ける: `#mfmBrowserPanel`（plane_focus=一段明るい面＋強いヘアライン枠、
   内側余白4px。WA_StyledBackground 必須）/ `#mfmSidePanel` `#mfmPresetBar`
   （地の色・枠なし・11px・控えめな文字）/ `QMenuBar` `#mfmHeaderCorner`
   （最も沈めた plane_header・薄い文字・コンボは透明）。起動CTAは
-  `#mfmLaunchCta`（塗り潰しではなく violet ティント＋枠）。色は全て
+  `#mfmLaunchCta`（紫の塗り）。色は全て
   design_tokens.json の plane_* / cta_* トークン。新しい面を足す時は
   この3段のどれかに必ず属させる（4段目を作らない）。
 - 「重複フォルダ検出」パネルは **廃止**（r56）。複数選択＋平坦/共通子フォルダ
@@ -1819,9 +1834,60 @@ Maya用ファイルマネージャ（PySide6/PySide2両対応、QColumnViewベ�
   （PLsMayaMCP の専用 Maya）では mtoa が読み込めた。PATH のジャンクション（Java・Codex）は両方にあった。
 * 失敗した Maya で取った診断（Downloads\mfm_diag_13208.json）で違ったのは: ①PATH の 5・6 番目に Manager の展開先
   （%TEMP%\_MEIxxxx\PySide6・%TEMP%\_MEIxxxx。PyInstaller の PySide6 用起動処理が足す）②_PYI_* の環境変数
-  ③作業フォルダが Manager のインストール先。«DLL を探す場所»（GetDllDirectoryW）は空で、引き継ぎは無かった
-  （最初はこれを疑って入れかけたが、診断で外れと分かったので入れていない）。
+  ③作業フォルダが Manager のインストール先。«DLL を探す場所»（GetDllDirectoryW）は空で、引き継ぎは無いと判断した
+  （**2026-12-26 の実測で誤りと判明。子へ引き継がれる**。下の節を参照）。
 * 直し方（core/maya_version.py strip_frozen_env）: PATH から sys._MEIPASS とその下・_MEIxxxx の項目を外し、
   _PYI_* / _MEIPASS* を渡さない。直接起動の作業フォルダは Maya の bin（スタートメニューのショートカットと同じ）。
   Blender も strip_frozen_env を通す。
 * 配布版の exe でしか起きないので、確認は配布版で行う（H-19）。テスト: test_launch_frozen_dll（v0.9.26 のコードでは 6 件失敗）。
+
+## 外のプロセスの起動は core/child_launch.py を通す（2026-12-26）
+
+* 配布版は «DLL を探す場所»（SetDllDirectoryW）を展開先 %TEMP%\_MEIxxxx に向けており、子プロセスへ引き継がれる。
+  Maya 2027 が展開先の VCRUNTIME140.dll を掴み、Manager を閉じる時に «Failed to remove temporary directory» が出た。
+* subprocess.Popen / run を直接呼ばず `child_launch.popen` / `run` を使う。ShellExecute・openUrl・webbrowser は
+  `file_operations.external_app`（環境変数も外す）、シェル拡張の実行は `child_launch.external_launch` で囲む。
+  test_child_launch.py が直接の呼び出しを弾く。Maya へ送るコード（save_target_guard の HELPERS_SRC）は例外。
+* 自分自身の exe は `independent_env()`（PYINSTALLER_RESET_ENVIRONMENT=1）で起動する。子として起動すると親の展開先を
+  使い回し、親が先に終わると «Failed to start embedded python interpreter!» になり得る。
+* フリーズ時の記録用（core/native_stack.py）の起動・失敗は、残りコミット付きで mfm_freeze.log に残る。
+
+## Maya の中で開く窓は 1 つ（2026-12-26）
+
+* «前の窓» をモジュールの変数だけで覚えると、上書き導入・MFM_RELOAD の後に見失って窓が 2 つになる。`ui/maya_window.py` が
+  Maya のメインウィンドウの下を objectName `mfmMainWindow` で探し、前の窓を片付けてから作る。**この名前は変えない**。
+  QApplication.topLevelWidgets() で探さない（消えかけの部品に触れて Maya が落ちることがある）。
+* ファイル処理の途中・書きかけの道具窓・本体が閉じるのを断った時は、新しい窓を作らず前の窓を前に出す。
+* 窓を作り直す時（_spawn_replacement）も Maya の子にする。test_maya_single_window が見る。
+
+## Maya の裏起動（2026-12-26）
+
+* 部品は `plsstandby/`。ここでは直さない。元（plsFastStart/plsstandby）を直し、フォルダごと差し替える。写した版は起動のログに出る。
+* つなぎは core/standby.py（Host はプロセスに 1 つ、main.py が終了時に閉じる）、画面側は ui/maya_standby.py。Maya の中では作らない。
+* Maya を起動する入口は `_launch_maya` だけ。`host.open` は押した操作の処理の中でその場で呼ぶ（タイマーやスレッドを挟むと
+  Maya を最前面へ出せない）。test_standby が見る。
+* シーンクリーンアップの点検は «使えるプラグイン» を相手の Maya に聞く。起動してから開く時は `_later_gate` で覚え、起動した
+  Maya に聞いてから `_stale_gate(port=…)` を通して «開く» を送る。点検の前にシーンを開くコードを渡さない。
+* シーンを開くのは必ず 1 回。普通の起動でやり直すのは began=False の失敗だけ。
+* 画面に出すのは «準備中 + 秒数» と «準備完了 + 負荷» の 2 つだけ（ユーザー指示 2026-12-28）。失敗・やり直し・返事待ちなど内部の
+  状態の言葉は出さず、待っている物を説明（マウスオーバー）に書く。test_standby_chip が見る。
+* 状態と次に起きる事の表は docs/裏起動_状態の表.md。変えたら表と test_standby_recover も直す。
+* 同じ名前の連携モジュールが共通と版別の両方にあると、Maya は版別だけを読む。判定は `module_in_use` で行い、«どちらかが新しければ
+  よい» と書かない。連携の中身を変えたら、変える前の sha256 を `KNOWN_SNIPPETS` に足す。test_standby_bridge が 2022〜2027 で見る。
+* 窓が出ていない裏の Maya の番号は `core.standby.MINE`。接続先の一覧・«使用中» の数に入れない。
+* 裏起動がオンの間の × は通知領域へ残るだけ（ui/tray.py）。本当に終わらせる所では `close()` ではなく `quit_window(win)` を使う。
+  出す時は `win_front.bring`。閉じる要求を断ると Windows の終了が止まるので、`commitDataRequest` で見分ける。
+* 自動起動は core/autostart.py。登録名は installer.iss と同じにする。試験は winreg の偽物で行い、本物には触らない。
+* 印の中身は `_told` の 1 か所で作り、帯・コンパクト・通知領域の 3 か所で使う。
+* 押した反応は ui/launch_feedback.py。`_launch_maya` の一番初めに `begin` し、時間のかかる仕事はその後にする。
+* 連携の版を上げても、普段の動きが同じなら OLDEST_OK_SNIPPET は上げない（全員に «古い方式» の案内が出る）。
+
+## 送り先の Maya・Blender（2026-12-26）
+
+* 番号だけで覚えると、前の Maya が閉じた後に同じ番号を開いた別の Maya へ «開く» が届き、作業中のシーンが消える。
+  `core/dcc_target.py` の who = (pid, 起動時刻) まで合う時だけ同じ Maya とみなす。設定は `maya_command_target` / `blender_command_target`。
+* 中身を変える命令を送ってよいのは、選んだ・Manager から起動した・裏起動でつないだ・落とした窓の Maya だけ
+  （`dcc_target.CHOSEN`）。それ以外は `ui/dcc_pick.py` が版とシーン名を見せて 1 回聞く。閉じても別の Maya へ替えない。
+* 送る時は `_to_maya(port, who)`（両用は `_to_dcc(app, port, who)`）を使う。`MayaBridge(port)` をそのまま使うと、番号を継いだ別の Maya へ届く。
+* 選んでいない Maya へは IDENTIFY_CODE だけ。保存の見張り・プラグインやツールの調べは選んだ後に入れる。
+* 別スレッドで送る前に送信口を写す（途中で接続先を替えられるため）。test_maya_target が偽の受け口で見る。

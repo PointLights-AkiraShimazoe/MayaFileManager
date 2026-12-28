@@ -6,6 +6,9 @@ CappedColumnView: 深さ上限つき QColumnView。選択・D&D・カラム幅�
 from core.diag import swallow as _swallow
 from core.diag import diag_off as _diag_off  # r146 切り分け用
 from core.i18n import tr  # r118
+from core.line_icons import face
+from core.own_theme import qss_vars
+from core.ui_scale import Dpx, dcss, dpx, undpx
 
 import os
 
@@ -19,13 +22,14 @@ from core.compat import (
 )
 from core.compat import QtCore as _QtCore
 from core.compat import is_alive
+from ui.elide_combo import ElideCombo
 try:  # PySide6: QtGui / PySide2: QtWidgets
     from core.compat import QIcon
 except ImportError:  # pragma: no cover
     QIcon = None
 
 from ui.browser_util import (
-    _cursor_over_dcc_window, _time_mod, _safe_file_path, _mfm_slow_note,
+    _cursor_over_dcc_window, _cursor_window_pid, _time_mod, _safe_file_path, _mfm_slow_note,
     _mfm_warn, _mfm_uilog, mfm_blocking_begin, mfm_blocking_end,
     mfm_drag_begin as _mfm_drag_begin, mfm_drag_end as _mfm_drag_end,
     _MFM_DEBUG, _mfm_log,
@@ -117,14 +121,14 @@ class _ColumnSizePopup(QFrame):
         self.setObjectName("mfmSizePopup")
         self.setFrameShape(QFrame.NoFrame)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 4, 8, 4)
-        lay.setSpacing(6)
-        self._icon = QLabel(tr("▦ 全体", "▦ All"), self)
+        lay.setContentsMargins(dpx(8), dpx(4), dpx(8), dpx(4))
+        lay.setSpacing(dpx(6))
+        self._icon = QLabel(tr("全体", "All"), self)
         self._slider = QSlider(Qt.Horizontal, self)
-        self._slider.setFixedWidth(130)
+        self._slider.setFixedWidth(dpx(130))
         self._slider.setToolTip(tr("表示サイズ", "Item size"))
         self._label = QLabel("", self)
-        self._label.setFixedWidth(34)
+        self._label.setFixedWidth(dpx(34))
         lay.addWidget(self._icon)
         lay.addWidget(self._slider)
         lay.addWidget(self._label)
@@ -137,18 +141,12 @@ class _ColumnSizePopup(QFrame):
         self._apply_style()
 
     def _apply_style(self):
-        from core.theme_engine import qss_vars
         self.setStyleSheet(
-            "#mfmSizePopup{background:%(surface_container_high)s;"
+            dcss("#mfmSizePopup{background:%(surface_container_high)s;"
             "border:1px solid %(hairline_strong)s;border-radius:%(r_m)spx;}"
             "QLabel{color:%(on_surface_variant)s;font-size:%(label_px)spx;"
             "background:transparent;}"
-            "QSlider::groove:horizontal{height:3px;background:%(hairline)s;"
-            "border-radius:1px;}"
-            "QSlider::handle:horizontal{width:12px;margin:-5px 0;"
-            "background:%(primary)s;border-radius:6px;}"
-            "QSlider::sub-page:horizontal{background:%(primary)s;border-radius:1px;}"
-            % qss_vars())
+            % qss_vars()))
 
     # ------------------------------------------------------------------
     def show_for(self, view, btn):
@@ -373,9 +371,9 @@ class _ColumnResizeHandle(QWidget):
     （左半分はカラム右端、右半分は隣カラムの左端）。カラム内に置くと縦
     スクロールバーと重なり細くせざるを得ず「掴みにくい」ため。"""
 
-    WIDTH = 12
-    MIN_W = 120
-    MAX_W = 1400
+    WIDTH = Dpx(12)
+    MIN_W = Dpx(120)
+    MAX_W = Dpx(1400)
 
     def __init__(self, column_view, view):
         super().__init__(column_view.viewport())
@@ -401,13 +399,14 @@ class _ColumnResizeHandle(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         try:
-            # AuthKit ヘアライン（ホバー/ドラッグ中は帯全体を明るく）
+            v = qss_vars()
+            # ホバー/ドラッグ中は帯全体を明るく
             if self._drag_x is not None or self._hover:
-                p.fillRect(self.rect(), QColor(186, 215, 247, 70))
+                p.fillRect(self.rect(), QColor(v["hairline_strong"]))
             # r105: スクロールバーの左に置くようになったので、罫線は帯の
             # 右端に寄せる（掴める帯＝その左側、と分かるように）
             p.fillRect(self.width() - 2, 0, 2, self.height(),
-                       QColor(186, 215, 247, 90))
+                       QColor(v["field_edge_hover"]))
         finally:
             p.end()
 
@@ -427,6 +426,7 @@ class _ColumnResizeHandle(QWidget):
             if hasattr(e, "globalPosition") else e.globalPos().x()
         w = max(self.MIN_W, min(self.MAX_W, self._start_w + (gx - self._drag_x)))
         self._cv.set_column_width_for_view(self._view, w)
+        self._cv.keep_right_edge_visible(self._view)
         e.accept()
 
     def mouseReleaseEvent(self, e):
@@ -442,6 +442,7 @@ class _ColumnResizeHandle(QWidget):
         w = self._cv.fit_width_for_view(self._view)
         if w:
             self._cv.set_column_width_for_view(self._view, w)
+            self._cv.keep_right_edge_visible(self._view)
             self._cv.persist_column_widths()
         e.accept()
 
@@ -607,6 +608,38 @@ class CappedColumnView(QColumnView):
         self._reset_hscroll_for_rebuild()
         super().setRootIndex(index)
         self._schedule_ensure_visible(relayout=False)
+
+    def setCurrentIndex(self, index):
+        """現在地をルート（ドライブの天辺）自身にする時は «ルートのカラムだけ» にする
+        （r166、ユーザー報告 2026-12-25「アドレスバーに D:/ と入れてエンターすると、
+        何も反応がない」）。
+
+        Qt のカラムは «current の親を出しているカラム» を基準に付け替える。ルートの
+        親を出しているカラムは無いので、Qt は何もしない。以前は直前の setRootIndex が
+        必ず全部作り直していたので問題にならなかったが、r146 で «同じルートなら作り
+        直さない» にしてから、同じドライブの中で天辺へ行けなくなっていた。"""
+        try:
+            if index is not None and index.isValid() and index == self.rootIndex():
+                self._show_root_only()
+                return
+        except Exception as _e:
+            _swallow(_e, "ui/browser_column_view.py setCurrentIndex(root)")
+        super().setCurrentIndex(index)
+
+    def _show_root_only(self):
+        """ルートのカラム 1 本だけにする。既にそうなら何もしない（後から来る自己修復の
+        呼び出しで、作り直しやユーザーの選択の解除を起こさない）。"""
+        root = self.rootIndex()
+        live = [v for v in self._live_columns()
+                if v.isVisible() and v.rootIndex().isValid()]
+        if len(live) == 1 and live[0].rootIndex() == root \
+                and not self.currentIndex().isValid():
+            return
+        for sm in self._all_selection_models():
+            sm.clear()                    # 前の場所までの «通り道» の選択を消す
+        self._reset_hscroll_for_rebuild()
+        super().setRootIndex(root)
+        self._schedule_ensure_visible(relayout=True)
 
     def _schedule_ensure_visible(self, relayout: bool = False):
         # r71: 深いパスへの再構築では 260ms 時点でまだ current の列が生成されて
@@ -983,6 +1016,16 @@ class CappedColumnView(QColumnView):
         旧「◀ 上の階層へ」オーバーレイボタンは廃止（使われず紛らわしい、
         との指摘のため。2026-09-03）。"""
         view = super().createColumn(index)
+        # 飾りを付けられなくても列は必ず返す。Python の例外で None が返ると、
+        # QColumnView の中で落ちる（Maya ごと消える、2026-12-26）
+        try:
+            self._dress_column(view, index)
+        except Exception as _e:
+            _swallow(_e, "ui/browser_column_view.py createColumn(dress)")
+            _mfm_log("createColumn: 飾りを付けられない %r" % (_e,))
+        return view
+
+    def _dress_column(self, view, index):
         self._track_column(view)
         # 各カラム(子ビュー)へ Explorer 互換のD&D設定を適用。
         # これを怠るとカラム上でのドロップが効かない。
@@ -1014,8 +1057,8 @@ class CappedColumnView(QColumnView):
         folder_path = self._path_for_index(index)
         # r85: 保存済みの «リスト表示のアイコンサイズ» を適用（既定 16px）
         try:
-            view.setIconSize(QSize(self.column_item_size(view),
-                                   self.column_item_size(view)))
+            px = dpx(self.column_item_size(view))
+            view.setIconSize(QSize(px, px))
         except Exception as _e:
             _swallow(_e, "ui/browser_column_view.py:663 createColumn")
         # 連携状態バッジ付きデリゲート（通常描画＋右下に小さな丸）
@@ -1063,20 +1106,18 @@ class CappedColumnView(QColumnView):
         spin = QLabel(view.viewport())
         spin.setAttribute(Qt.WA_TransparentForMouseEvents)
         spin.setAlignment(Qt.AlignCenter)
-        from core.theme_engine import qss_vars
         spin.setStyleSheet(
-            "QLabel{color:%(on_surface_variant)s;background:%(scrim)s;"
+            dcss("QLabel{color:%(on_surface_variant)s;background:%(scrim)s;"
             "border:1px solid %(hairline)s;border-radius:%(r_m)spx;"
-            "padding:6px 14px;font-size:%(body_px)spx;}" % qss_vars())
+            "padding:6px 14px;font-size:%(body_px)spx;}" % qss_vars()))
         spin.hide()
         view._mfm_loading = spin
-        return view
 
     def _update_loading_overlays(self):
         """各カラムの読み込み状態を確認し、未読み込みのカラムにだけ
         「読み込み中」スピナーを表示する（150ms毎のポーリング）。"""
         self._spin_phase = (self._spin_phase + 1) % 4
-        glyph = "◐◓◑◒"[self._spin_phase]
+        glyph = (".  ", ".. ", "...", "   ")[self._spin_phase]   # 動いている合図
         # レイアウトの自己修復（カラム群の右ずれ検知）も同じ周期で行う
         self._check_column_layout_health()
         try:
@@ -1180,7 +1221,7 @@ class CappedColumnView(QColumnView):
     # ------------------------------------------------------------------
     # カラム別フィルタ／ソート ヘッダ
     # ------------------------------------------------------------------
-    _COL_HEADER_H = 52   # 2行（フィルタ行＋ソート/平坦/表示 行）
+    _COL_HEADER_H = Dpx(60)   # 2行（フィルタ行＋ソート/平坦/表示 行）
 
     @property
     def _SORT_KEYS(self):
@@ -1279,10 +1320,11 @@ class CappedColumnView(QColumnView):
             store = {}
             view._mfm_item_size = store
         store[mode] = px
+        saved, px = px, dpx(px)        # 保存は 100% の時の値、表示は今の大きさ
         try:
             view.setIconSize(QSize(px, px))
             if mode == "thumb":
-                view.setGridSize(QSize(px + 18, px + ThumbnailDelegate._TEXT_H + 8))
+                view.setGridSize(QSize(px + dpx(18), px + ThumbnailDelegate._TEXT_H + dpx(8)))
                 if self._thumb_mgr is not None:
                     view.setItemDelegate(ThumbnailDelegate(
                         self._thumb_mgr, px, view,
@@ -1298,7 +1340,7 @@ class CappedColumnView(QColumnView):
             sm = getattr(self, "_sm_widths", None)
             if sm is not None:
                 try:
-                    sm.set(self._size_key(mode), px)
+                    sm.set(self._size_key(mode), saved)
                 except Exception as _e:
                     _swallow(_e, "ui/browser_column_view.py:882 set_column_item_size")
 
@@ -1334,7 +1376,7 @@ class CappedColumnView(QColumnView):
         self._item_size_cb = cb
 
     def set_dcc_takeover_callback(self, cb):
-        """cb(paths, app) -> bool: DCC への落下を Manager が処理できるか（r90）。"""
+        """cb(paths, app, pid) -> bool: DCC への落下を Manager が処理できるか（r90）。"""
         self._dcc_takeover_cb = cb
 
     def make_drag_mime(self, paths):
@@ -1347,19 +1389,21 @@ class CappedColumnView(QColumnView):
             app = _cursor_over_dcc_window()
             if not app:
                 return None, []
-            if app not in cache:
+            pid = _cursor_window_pid()
+            key = (app, pid)           # 同じ Maya が複数あるので、窓ごとに判定する
+            if key not in cache:
                 cb = cb_ref._dcc_takeover_cb
                 try:
-                    r = cb(list(paths), app) if callable(cb) else []
+                    r = cb(list(paths), app, pid) if callable(cb) else []
                     # 旧仕様（bool）にも対応
-                    cache[app] = (list(paths) if r is True else
+                    cache[key] = (list(paths) if r is True else
                                   [] if not r else list(r))
                 except Exception as e:
                     _mfm_log("dcc-takeover check error: %r" % (e,))
-                    cache[app] = []
-                _mfm_log("dcc-takeover: app=%s take=%d/%d"
-                         % (app, len(cache[app]), len(paths)))
-            return app, cache[app]
+                    cache[key] = []
+                _mfm_log("dcc-takeover: app=%s pid=%s take=%d/%d"
+                         % (app, pid, len(cache[key]), len(paths)))
+            return app, cache[key]
 
         mime = _DccAwareMime(paths, decide)
         mime._mfm_decide = decide
@@ -1422,43 +1466,39 @@ class CappedColumnView(QColumnView):
         # 注意: グローバルQSSの min-height(26px) がヘッダ内の固定20px指定を
         # 上書きし、2行合計がヘッダ予約高(_COL_HEADER_H)を超えて先頭項目に
         # 被った実例あり。ヘッダ内では min-height を必ず明示して打ち消す。
-        from core.theme_engine import qss_vars
         hdr.setStyleSheet(
-            "#mfmColHeader{background:%(column_header)s;"
+            dcss("#mfmColHeader{background:%(column_header)s;"
             "border-bottom:1px solid %(hairline)s;}"
-            "QLineEdit{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:10px;"
-            "min-height:18px;max-height:20px;padding:0 8px;}"
-            "QLineEdit:focus{border-color:%(primary)s;}"
-            "QComboBox{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:10px;"
-            "min-height:18px;max-height:20px;padding:0 8px;}"
-            "QToolButton{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:9px;"
-            "min-height:16px;max-height:18px;padding:0px 6px;}"
+            # 部品の見た目は共通のもの。並び順のボタンは ON/OFF ではないので塗らない
+            "QToolButton{background:%(fill_subtle)s;border:1px solid %(hairline)s;padding:0 6px;}"
             "QToolButton:hover{background:%(fill_subtle_hover)s;}"
-            "QToolButton:checked{background:%(cta_tint)s;color:%(on_primary_container)s;"
-            "border-color:%(primary)s;}"
-            % qss_vars()
+            "QToolButton:checked{background:%(primary)s;color:%(on_primary)s;border-color:%(primary_edge)s;}"
+            "QToolButton#mfmOrder,QToolButton#mfmOrder:checked{background:%(fill_subtle)s;"
+            "border-color:%(hairline)s;padding:0;}"
+            # 細いカラムでは、並び順の欄 → 余白の順に縮め、絵と文字は残す（2026-12-26）
+            "QToolButton#mfmOrder,QToolButton#mfmView{padding:0;min-width:18px;}"
+            "QToolButton#mfmFlat{min-width:26px;padding:0 2px;}"
+            "QComboBox{min-width:0;}"
+            % qss_vars())
         )
         vlay = QVBoxLayout(hdr)
-        vlay.setContentsMargins(3, 3, 3, 3)
-        vlay.setSpacing(3)
+        vlay.setContentsMargins(dpx(3), dpx(3), dpx(3), dpx(3))
+        vlay.setSpacing(dpx(3))
         # --- 1行目: フィルタ ＋ 排他フィルタ ---
         row1 = QHBoxLayout()
         row1.setContentsMargins(0, 0, 0, 0)
-        row1.setSpacing(3)
+        row1.setSpacing(dpx(3))
         edit = QLineEdit(hdr)
         edit.setPlaceholderText(tr("フィルタ", "Filter"))
         edit.setClearButtonEnabled(True)
-        edit.setFixedHeight(20)
+        edit.setFixedHeight(dpx(25))
         edit.setText(proxy.get_column_filter(folder_path))
         edit.textChanged.connect(
             lambda t, p=folder_path: proxy.set_column_filter(p, t))
         excl = QLineEdit(hdr)
         excl.setPlaceholderText(tr("排他", "Exclude"))
         excl.setClearButtonEnabled(True)
-        excl.setFixedHeight(20)
+        excl.setFixedHeight(dpx(25))
         excl.setToolTip(tr("入力に一致するファイルを一覧から除外",
                            "Hide files matching this text"))
         excl.setText(proxy.get_column_exclude(folder_path))
@@ -1470,37 +1510,40 @@ class CappedColumnView(QColumnView):
         # --- 2行目: ソート項目 + 昇順降順 + 平坦化 + 表示 ---
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(3)
+        row2.setSpacing(dpx(3))
         cur_key, cur_asc = proxy.get_column_sort(folder_path)
-        sort_combo = QComboBox(hdr)
-        sort_combo.setFixedHeight(20)
+        sort_combo = ElideCombo(hdr)
+        sort_combo.setFixedHeight(dpx(25))
         for key, label in self._SORT_KEYS:
             sort_combo.addItem(label, key)
         for i in range(sort_combo.count()):
             if sort_combo.itemData(i) == cur_key:
                 sort_combo.setCurrentIndex(i)
                 break
+        sort_combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         order_btn = QToolButton(hdr)
         order_btn.setCheckable(True)
-        order_btn.setFixedSize(26, 20)
+        order_btn.setObjectName("mfmOrder")
+        order_btn.setFixedSize(dpx(26), dpx(25))
         order_btn.setChecked(not cur_asc)            # checked=降順
-        order_btn.setText("▲" if cur_asc else "▼")
+        face(order_btn, "▲" if cur_asc else "▼")
         order_btn.setToolTip(tr("昇順／降順", "Ascending / Descending"))
 
         def _apply_sort(p=folder_path, c=sort_combo, b=order_btn):
             key = c.currentData()
             asc = not b.isChecked()
-            b.setText("▲" if asc else "▼")
+            face(b, "▲" if asc else "▼")
             if proxy:
                 proxy.set_column_sort(p, key, asc)
         sort_combo.currentIndexChanged.connect(lambda _i: _apply_sort())
         order_btn.clicked.connect(lambda _c=False: _apply_sort())
 
         flat_btn = QToolButton(hdr)
+        flat_btn.setObjectName("mfmFlat")
         flat_btn.setText(tr("平坦", "Flat"))
         flat_btn.setCheckable(True)
         flat_btn.setChecked(getattr(view, "_mfm_flatten", False))
-        flat_btn.setFixedHeight(20)
+        flat_btn.setFixedHeight(dpx(25))
         flat_btn.setToolTip(tr("選択中フォルダ以下の全ファイルを平坦表示"
                                "（選択が無ければこのカラムのフォルダ全体）",
                                "Show all files under the selected folder as a "
@@ -1521,8 +1564,9 @@ class CappedColumnView(QColumnView):
         flat_btn.toggled.connect(_on_flat_btn)
         view._mfm_flat_btn = flat_btn
         view_btn = QToolButton(hdr)
-        view_btn.setText("▦")
-        view_btn.setFixedSize(26, 20)
+        view_btn.setObjectName("mfmView")
+        face(view_btn, "▦")
+        view_btn.setFixedSize(dpx(26), dpx(25))
         # r103: 長いツールチップがスライダーと同じ位置に出て隠していたため短くする
         view_btn.setToolTip(tr("リスト⇄サムネイル切替",
                                "Toggle list/thumbnail view (hover for item size)"))
@@ -1543,7 +1587,7 @@ class CappedColumnView(QColumnView):
         hdr.show()
         hdr.raise_()
 
-    _COL_FOOTER_H = 24
+    _COL_FOOTER_H = Dpx(30)
 
     def _install_display_name_footer(self, view, folder_path):
         """表示名の設定ファイルがあるカラムにだけ、下部へ操作列を出す（r115）。
@@ -1562,22 +1606,20 @@ class CappedColumnView(QColumnView):
         # なっているので、同じ寸法でも配置と見出しの省略をやり直す必要がある
         # （見出しだけ変えた時に反映されなくなっていた）。
         view._mfm_ft_geo = None
-        from core.theme_engine import qss_vars
         tv = qss_vars()
         ft.setStyleSheet(
-            "#mfmDnFooter{background:%(plane_flat_header)s;"
+            dcss("#mfmDnFooter{background:%(plane_flat_header)s;"
             "border-top:1px solid %(hairline)s;}"
             "QLabel{color:%(on_surface_variant)s;font-size:%(label_px)spx;}"
             "QLabel#mfmColTitle{color:%(on_surface)s;font-weight:%(w_strong)s;}"
             "QToolButton{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:9px;"
-            "min-height:16px;max-height:18px;padding:0px 6px;}"
+            "border:1px solid %(hairline)s;padding:0 6px;min-height:21px;}"
             "QToolButton:hover{background:%(fill_subtle_hover)s;}"
-            "QToolButton:checked{background:%(cta_tint)s;"
-            "border-color:%(primary)s;}" % tv)
+            "QToolButton:checked{background:%(primary)s;color:%(on_primary)s;"
+            "border-color:%(primary_edge)s;}" % tv))
         row = QHBoxLayout(ft)
-        row.setContentsMargins(6, 2, 4, 2)
-        row.setSpacing(4)
+        row.setContentsMargins(dpx(6), dpx(2), dpx(4), dpx(2))
+        row.setSpacing(dpx(4))
         # r119: 見出しは «左詰め»、操作ボタンは «右詰め»。
         # r119h: 見出しとは別に addStretch を入れていたため、空きの半分を
         # スペーサーに取られて見出しが «アニメーショ» のように切れていた
@@ -1609,7 +1651,7 @@ class CappedColumnView(QColumnView):
             lambda on, d=folder_path: self._on_display_names_toggled(d, on))
         row.addWidget(sw, 0)
         cfg = QToolButton(ft)
-        cfg.setText("⚙")
+        face(cfg, "⚙")
         cfg.setToolTip(tr("表示名の設定を開く", "Open display-name settings"))
         cfg.clicked.connect(
             lambda _c=False, d=folder_path: self._open_display_name_dialog(d))
@@ -1707,8 +1749,9 @@ class CappedColumnView(QColumnView):
                 m.invalidate_display_names(keep_file_cache=True)
             else:
                 m.invalidate_display_names()
-        # r120: «表示名» 順で並べているカラムは、名前を変えたら並びも変わる
-        if hasattr(m, "resort_columns"):
+        # r120: «表示名» 順で並べているカラムは、名前を変えたら並びも変わる。
+        # それ以外では並べ直さない: 読み込み済みの全フォルダを並べ直すので、数千件あると UI が止まる
+        if hasattr(m, "resort_columns") and any(k[0] == "alias" for k in getattr(m, "_col_sorts", {}).values()):
             m.resort_columns()
         for v in self._live_columns():
             try:
@@ -1797,7 +1840,7 @@ class CappedColumnView(QColumnView):
                 view.setViewMode(QListView.IconMode)
                 view.setResizeMode(QListView.Adjust)
                 view.setWrapping(True)
-                view.setSpacing(6)
+                view.setSpacing(dpx(6))
                 # r85: セル寸法はスライダーの保存値から（既定 96px）
                 self.set_column_item_size(view, self.column_item_size(view),
                                           save=False)
@@ -2081,8 +2124,8 @@ class CappedColumnView(QColumnView):
         r120: 値はテーマ/スタイルで決まり、ビューごとには変わらない。
         スライド中に «カラム数 × 毎フレーム» 呼ばれる場所なので一度で覚える
         （sizeHint はスタイルへ問い合わせるので、ただではない）。"""
-        cached = getattr(CappedColumnView, "_sb_extent_cache", None)
-        if cached:
+        k, cached = getattr(CappedColumnView, "_sb_extent_cache", (0, 0))
+        if cached and k == dpx(1000):      # 画面の大きさを変えたら測り直す
             return cached
         try:
             sb = view.verticalScrollBar()
@@ -2098,7 +2141,7 @@ class CappedColumnView(QColumnView):
                 w = 16
         w = max(0, int(w))
         if w > 0:
-            CappedColumnView._sb_extent_cache = w
+            CappedColumnView._sb_extent_cache = (dpx(1000), w)
         return w
 
     def _reposition_column_handle(self, view):
@@ -2237,15 +2280,15 @@ class CappedColumnView(QColumnView):
             saved = sm.get("column_widths", None)
             if isinstance(saved, list) and saved:
                 widths = [max(_ColumnResizeHandle.MIN_W,
-                              min(_ColumnResizeHandle.MAX_W, int(w)))
-                          for w in saved]
+                              min(_ColumnResizeHandle.MAX_W, dpx(int(w))))
+                          for w in saved]     # 保存は 100% の時の値
             else:
                 widths = [self.DEFAULT_COLUMN_W] * 12
             self.setColumnWidths(widths)
         except Exception as _e:
             _swallow(_e, "ui/browser_column_view.py:1546 set_settings")
 
-    DEFAULT_COLUMN_W = 300   # 既定幅（従来256。名前の見切れが多いため拡大）
+    DEFAULT_COLUMN_W = Dpx(300)   # 既定幅（従来256。名前の見切れが多いため拡大）
 
     def _column_views_sorted(self):
         cols = [v for v in self.findChildren(QListView)
@@ -2276,6 +2319,21 @@ class CappedColumnView(QColumnView):
                 self._reposition_column_header(v)
         except Exception as e:
             _mfm_log("set_column_width error: %r" % (e,))
+
+    def keep_right_edge_visible(self, view):
+        """幅を変えたカラムの右端（掴んでいる帯）を窓の中に残す（r166、ユーザー報告
+        2026-12-25「幅を増やしたいのに、掴んだバーの一つ左のカラムが動きます」）。
+
+        一番右のカラムは右端が窓の端にあるので、広げた分が全部窓の外へ出て、見た目が
+        何も変わらず、帯も見えなくなっていた（＝左隣の帯を掴むしかなかった）。
+        はみ出した分だけ横スクロールして、そのカラムが広がって見えるようにする。"""
+        try:
+            hbar = self.horizontalScrollBar()
+            over = view.x() + view.width() - self.viewport().width()
+            if hbar is not None and over > 0:
+                hbar.setValue(min(hbar.maximum(), hbar.value() + over))
+        except RuntimeError:
+            pass
 
     def _relayout_columns(self):
         """Qt 内部の doLayout（カラムを左詰めで連続配置）を resizeEvent 経由で
@@ -2356,7 +2414,7 @@ class CappedColumnView(QColumnView):
         if sm is None:
             return
         try:
-            sm.set("column_widths", [int(w) for w in self.columnWidths()])
+            sm.set("column_widths", [undpx(w) for w in self.columnWidths()])
         except Exception as _e:
             _swallow(_e, "ui/browser_column_view.py:1661 persist_column_widths")
 
@@ -2374,7 +2432,7 @@ class CappedColumnView(QColumnView):
                 longest = max(longest, fm.horizontalAdvance(str(s)))
             # アイコン + 余白 + 展開矢印 + スクロールバー
             return max(_ColumnResizeHandle.MIN_W,
-                       min(_ColumnResizeHandle.MAX_W, longest + 24 + 16 + 20 + 14))
+                       min(_ColumnResizeHandle.MAX_W, longest + dpx(24 + 16 + 20 + 14)))
         except Exception:
             return 0
 
@@ -2876,7 +2934,6 @@ class CappedColumnView(QColumnView):
             vp = view.viewport()
             if hl is None or not is_alive(hl):
                 from core.compat import QWidget as _QW
-                from core.theme_engine import qss_vars
                 hl = _QW(vp)
                 hl.setObjectName("mfmDropHilite")
                 hl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -2890,8 +2947,8 @@ class CappedColumnView(QColumnView):
                 except Exception:
                     fill = "transparent"
                 hl.setStyleSheet(
-                    "#mfmDropHilite{border:2px solid " + v["primary"]
-                    + ";background:" + fill + ";}")
+                    dcss("#mfmDropHilite{border:2px solid " + v["primary"]
+                    + ";background:" + fill + ";}"))
                 view._mfm_drop_hl = hl
             idx = view.indexAt(pos)
             rect = None
@@ -3022,7 +3079,6 @@ class CappedColumnView(QColumnView):
     def _drag_pixmap(self, view, indexes, paths):
         """ドラッグ中のゴースト画像（r94）。先頭項目のアイコン＋名前、
         2件以上なら «+N» を添える。掴んでいる対象を視覚的に示すため。"""
-        from core.theme_engine import qss_vars
         from core.compat import QPen
         try:
             tv = qss_vars()
@@ -3051,8 +3107,8 @@ class CappedColumnView(QColumnView):
         fm = QFontMetrics(font)
         text = name + extra
         tw = fm.horizontalAdvance(text) if hasattr(fm, "horizontalAdvance") else fm.width(text)
-        h = max(24, fm.height() + 8)
-        w = min(320, 12 + 16 + 6 + tw + 12)
+        h = max(dpx(24), fm.height() + dpx(8))
+        w = min(dpx(320), dpx(12 + 16 + 6) + tw + dpx(12))
         try:
             dpr = view.devicePixelRatioF()
         except Exception:
@@ -3065,14 +3121,14 @@ class CappedColumnView(QColumnView):
         bg.setAlpha(235)
         pt.setPen(QPen(bd, 1))
         pt.setBrush(bg)
-        pt.drawRoundedRect(QRect(0, 0, int(w) - 1, int(h) - 1), 6, 6)
-        x = 8
+        pt.drawRoundedRect(QRect(0, 0, int(w) - 1, int(h) - 1), dpx(6), dpx(6))
+        x, side = dpx(8), dpx(16)
         if isinstance(icon, QIcon) and not icon.isNull():
-            icon.paint(pt, QRect(x, (h - 16) // 2, 16, 16))
-        x += 16 + 6
+            icon.paint(pt, QRect(x, (h - side) // 2, side, side))
+        x += side + dpx(6)
         pt.setPen(fg)
         pt.setFont(font)
-        pt.drawText(QRect(x, 0, int(w) - x - 8, h),
+        pt.drawText(QRect(x, 0, int(w) - x - dpx(8), h),
                     Qt.AlignVCenter | Qt.AlignLeft, text)
         pt.end()
         return pm
@@ -3103,8 +3159,9 @@ class CappedColumnView(QColumnView):
                     _mfm_log("dcc-drop: %s は Manager の対象外（DCC に任せる）" % app)
                     return
                 paths = handled          # r91: Manager が引き受けた分だけ実行
-            _mfm_log("dcc-drop detected: app=%s %d paths" % (app, len(paths)))
-            cb(list(paths), app)
+            pid = _cursor_window_pid()
+            _mfm_log("dcc-drop detected: app=%s pid=%s %d paths" % (app, pid, len(paths)))
+            cb(list(paths), app, pid)
         except Exception as e:
             _mfm_log("dcc-drop notify error: %r" % (e,))
 

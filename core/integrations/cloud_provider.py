@@ -15,6 +15,7 @@
 - 操作: 常に保持（attrib +P -U）/ オンラインのみ（attrib -P +U）/ Webで表示
 """
 from core.diag import swallow as _swallow  # r112
+from core import child_launch as _cl
 
 import json
 import os
@@ -429,8 +430,7 @@ class CloudProvider(Provider):
 
                 def _reveal(p=target):
                     try:
-                        import subprocess
-                        subprocess.Popen(["explorer", "/select,", os.path.normpath(p)], env=_child_env())
+                        _cl.popen(["explorer", "/select,", os.path.normpath(p)], env=_child_env())
                     except Exception as _e:
                         _swallow(_e, "core/integrations/cloud_provider.py _reveal")
                 acts.append((tr("エクスプローラーで表示（オフライン設定はそこの右クリック）",
@@ -448,8 +448,10 @@ class CloudProvider(Provider):
 
             def _open(u=url):
                 import webbrowser
+                from core.file_operations import external_app as _external_app
                 try:
-                    webbrowser.open(u)
+                    with _external_app():
+                        webbrowser.open(u)
                 except Exception as _e:
                     _swallow(_e, "core/integrations/cloud_provider.py:203 _open")
             if name == "Google Drive" and "/search?" in url:

@@ -38,16 +38,21 @@ from core.maya_bridge import (MayaBridge, escape_path, scan_open_ports,
 from core.blender_version import (BlenderInstallation, find_installed_blender_versions,
                                   launch_blender)
 from core import blender_bridge as _bl
+from core import dcc_target as _dt
+from core import standby as _sb
 from core.file_operations import dcc_for_path
 from core.i18n import tr
+from core.line_icons import face
+from core.own_theme import qss_vars
+from core.ui_scale import fit_minimum
 def _tv():
     """テーマトークン（色・形状・書体）。**遅延 import** すること。
     トップレベルで core.theme_engine から名前を取り込むと、Maya 内の
     ホットリロードや部分再読込で «partially initialized module» に当たり
     ImportError（cannot import name 'qss_vars'）になる（r82 で実害）。"""
-    from core.theme_engine import qss_vars
     return qss_vars()
 from ui.dialog_util import pick_open_file  # r145
+from ui.dcc_pick import MayaTargetMixin
 
 
 # ---------------------------------------------------------------------------
@@ -92,10 +97,49 @@ def _stale_or_go(host, path, kind, go):
     gate = getattr(host, "_stale_gate", None)
     if gate is None or getattr(host, "_sm", None) is None or not hasattr(host, "_run_bg"):
         return go()
-    return gate(path, kind, go)
+    if getattr(host, "_standby", None) is not None and host._sm.get(host.STALE_CHECK_KEY, False) \
+            and not host._maya_answers():
+        return go()          # 相手の Maya がまだいない。起動して開く直前に点検する（_later_gate）
+
+    def passed():
+        host._gate_passed = True
+        try:
+            return go()
+        finally:
+            host._gate_passed = False
+    return gate(path, kind, passed)
 
 
-class MainWindowDccMixin:
+def _emit_if_alive(notifier, name, *args):
+    """ワーカーからの通知。待っている間に窓が作り直されて（言語・テーマの切替）
+    通知先が消えていたら、黙って捨てる（新しい窓が自分で調べ直す）。"""
+    try:
+        getattr(notifier, name).emit(*args)
+    except RuntimeError:
+        pass
+
+
+def _to_maya(port, who):
+    """その番号の、その Maya（who）にだけ届く送信口。"""
+    b = MayaBridge(port)
+    b.strict, b.who = True, who
+    return b
+
+
+def _to_dcc(app, port, who):
+    """_to_maya の Maya / Blender 両用。"""
+    if app != "blender":
+        return _to_maya(port, who)
+    b = _bl.BlenderBridge(port)
+    b.strict, b.who = True, who
+    return b
+
+
+def _dcc_name(app, ver, scene, port):
+    return f"{app} {ver[:20]} — {os.path.basename(scene)[:40] or tr('無題', 'untitled')} (:{port})"
+
+
+class MainWindowDccMixin(MayaTargetMixin):
     """MainWindow の **DCC 連携・ブリッジ・フリーズ監視** 部分（r114）。
 
     MainWindow から «メソッドをそのまま» 移しただけで、処理は変えていない。
@@ -133,10 +177,10 @@ class MainWindowDccMixin:
                 if prof.get("args"):
                     tip += "\n" + prof["args"]
                 if prof.get("env"):
-                    tip += "\n" + tr("環境変数: ", "Env: ") + \
+                    tip += "\n" + tr("環境変数: %s", "Env: %s") % \
                         " ".join(prof["env"].split())
                 if prof.get("wrapper"):
-                    tip += "\n" + tr("ラッパー: ", "Wrapper: ") + prof["wrapper"]
+                    tip += "\n" + tr("ラッパー: %s", "Wrapper: %s") % prof["wrapper"]
                 mc.setItemData(mc.count() - 1, tip, Qt.ToolTipRole)
                 self._maya_profiles.append(prof)
             # r146: «PC に入っているものが正»。プロファイルを作っていない版も
@@ -177,6 +221,8 @@ class MainWindowDccMixin:
             d = mc.currentData()
             self._maya_inst = d if isinstance(d, MayaInstallation) else None
         mc.blockSignals(False)
+        if getattr(self, "_standby", None) is not None:
+            self._standby.sync()
 
         bc.blockSignals(True)
         keep_bl = self._install_key(getattr(self, "_blender_inst", None))
@@ -308,7 +354,7 @@ class MainWindowDccMixin:
                     parts.append(tr("%s %s を削除", "removed %s %s") % (app_name, ", ".join(removed)))
             if parts:
                 self.statusBar().showMessage(
-                    tr("インストール状況を反映: ", "Installed apps updated: ") + " / ".join(parts),
+                    tr("インストール状況を反映: %s", "Installed apps updated: %s") % " / ".join(parts),
                     8000)
             try:
                 from core.maya_bridge import bridge_log
@@ -339,8 +385,10 @@ class MainWindowDccMixin:
 
     def _launch_allowed(self, which: str) -> bool:
         import time as _t
-        prev = (getattr(self, "_last_launch", None) or (None, 0.0))
-        if prev[0] == which and (_t.monotonic() - prev[1]) < self.LAUNCH_COOLDOWN_SEC:
+        prev = (getattr(self, "_last_launch", None) or (None, 0.0))      # 窓が出たら消える（ui/launch_feedback.py）
+        fb = getattr(self, "_launching", None)
+        if (fb is not None and fb.busy(which)) or \
+                (prev[0] == which and (_t.monotonic() - prev[1]) < self.LAUNCH_COOLDOWN_SEC):
             from ui.browser_panel import _mfm_log
             _mfm_log("launch: %s は起動処理中のため二重起動を抑止" % which)
             self.statusBar().showMessage(
@@ -368,20 +416,29 @@ class MainWindowDccMixin:
                                    "Blender not found. For a portable build, set "
                                    "MFM_BLENDER_EXE to blender.exe."))
             return
+        fb = getattr(self, "_launching", None)
+        if fb is not None:
+            fb.begin("blender")
         try:
             # r152: 空きポートと «起動前からいた Blender» を同じ走査で取る
             port, present = _bl.free_port_and_present()
-            launch_blender(inst, command_port=port)
-            self._bl_bridge.set_port(port)
-            self._sm.set("blender_command_port", int(port), save=False)
+            proc = launch_blender(inst, command_port=port)
+            # Store 版と blender-launcher は、起動した物とは別の Blender が開く
+            exe = str(inst.executable).lower()
+            pid = None if "windowsapps" in exe or "launcher" in exe else getattr(proc, "pid", None)
+            if fb is not None:
+                fb.follow("blender", pid, quiet=True)
+            self._launched_is(port, _dt.who_of(pid), "blender")
             # r138: 起動中のこの Blender へ接続を向けておく（待たない）
-            self._claim_launched_port("blender", port, present=present)
+            self._claim_launched_port("blender", port, pid=pid, present=present)
             self.statusBar().showMessage(
                 tr("Blender %s を起動しました（連携ポート :%d）",
                    "Launched Blender %s (bridge port :%d)") % (inst.version, port))
             for delay in (6000, 15000, 30000):
                 QTimer.singleShot(delay, self._refresh_connections)
         except Exception as e:
+            if fb is not None:
+                fb.end("blender")
             QMessageBox.critical(self, tr("起動エラー", "Launch Error"), str(e))
 
     # ------------------------------------------------------------------
@@ -541,10 +598,18 @@ class MainWindowDccMixin:
                                   is_module_installed(), legacy_targets()))
                 except Exception as _e:
                     _swallow(_e, "ui/main_window.py:879 _run")
+                whos = {p: _dt.owner(p) for p in list(ports) + list(busy_ports)}
+                # 裏で待っている Maya は、窓が出るまで無い物として扱う（見えない Maya へ送らない）
+                hidden = {p for p, w in whos.items() if w and w[0] in _sb.MINE}
+                ports, busy_ports = ([p for p in q if p not in hidden] for q in (ports, busy_ports))
+                for port, (_l, _p) in list(self._known_conns["maya"].items()):
+                    if whos.get(port) and _p != whos[port][0]:
+                        self._known_conns["maya"].pop(port, None)   # 別の Maya に替わった
                 for port in ports:
                     label = None
+                    who = whos[port]
                     try:
-                        ok, reply = MayaBridge(port).send_python(
+                        ok, reply = _to_maya(port, who).send_python(
                             IDENTIFY_CODE, timeout=1.0)
                         # 応答にはスクリプト出力等が混入し得るため厳格に検証
                         # （生の応答をそのままラベルにするとレイアウトが壊れる）
@@ -557,17 +622,18 @@ class MainWindowDccMixin:
                         pid = None
                         if parsed:
                             ver, scene, pid = parsed
-                            scene = os.path.basename(scene)[:40] or \
-                                tr("無題", "untitled")
-                            label = f"Maya {ver[:20]} — {scene} (:{port})"
+                            pid = who[0] if who else pid
+                            label = _dcc_name("Maya", ver, scene, port)
                             self._known_conns["maya"][port] = (label, pid)
+                        # 見分けの問い合わせ以外は、選んだ・起動した Maya にだけ送る（2026-12-26）
+                        if parsed and who in _dt.CHOSEN:
                             # r119: userSetup.py の «本当の置き場» は Maya に
                             # 聞く。既知フォルダ（OneDrive 等）が Maya の
                             # userAppDir と一致しない環境があり、推測で書くと
                             # «入れたのに効かない» になる。一度聞けば足りる。
                             if not reported:
                                 try:
-                                    ok2, rep2 = MayaBridge(port).send_python(
+                                    ok2, rep2 = _to_maya(port, who).send_python(
                                         APP_DIR_CODE, timeout=1.0)
                                     d = parse_app_dir(rep2) if ok2 else None
                                     if d:
@@ -592,7 +658,7 @@ class MainWindowDccMixin:
                         label, pid = klabel + " …", kpid
                     # (ポート, 表示ラベル, Mayaと確認できたか, PID, dcc)
                     items.append((port, label or f"Maya? (:{port})",
-                                  label is not None, pid, "maya"))
+                                  label is not None, pid, "maya", who))
                 # r146: 接続が «時間切れ» のポート（読み込み中などで accept が
                 # 止まっている Maya）は、前回識別できていれば «…» 付きで残す。
                 # 落とすと «2 台目を起動したら 1 台目が消えた» になる
@@ -603,7 +669,9 @@ class MainWindowDccMixin:
                     if port in self._known_conns["maya"] and \
                             not any(it[0] == port for it in items):
                         klabel, kpid = self._known_conns["maya"][port]
-                        items.append((port, klabel + " …", True, kpid, "maya"))
+                        items.append((port, klabel + " …", True, kpid, "maya", whos[port]))
+                    elif whos[port] and whos[port] == self._bridge.who:
+                        items.append((port, "Maya … (:%d)" % port, True, whos[port][0], "maya", whos[port]))
                 for port in list(self._known_conns["maya"]):
                     if port not in ports and port not in busy_ports:
                         self._known_conns["maya"].pop(port, None)   # ポートが閉じた
@@ -611,12 +679,11 @@ class MainWindowDccMixin:
                 _swallow(_e, "ui/main_window.py:913 _run")
             finally:
                 self._scan_running["maya"] = False
-            self._bridge_notify.conn_list.emit(items, "maya")
+            _emit_if_alive(self._bridge_notify, "conn_list", items, "maya")
             if reported:
-                # ワーカーからは UI を触らない。次のイベントループで照合する。
-                d0 = reported[0]
-                QTimer.singleShot(
-                    0, lambda d=d0: self._check_bridge_location_against_maya(d))
+                # ワーカーからは UI を触らない。合図で画面側へ渡す（このスレッドで QTimer を作ると、
+                # 動かないまま前の窓を掴んで Maya の終了まで残っていた、2026-12-26）。
+                _emit_if_alive(self._bridge_notify, "app_dir", reported[0])
 
         threading.Thread(target=_run, daemon=True,
                          name="mfm-maya-scan").start()
@@ -636,16 +703,19 @@ class MainWindowDccMixin:
                 for port in ports:
                     label = None
                     pid = None
+                    who = _dt.owner(port)
+                    if who and self._known_conns["blender"].get(port, (0, who[0]))[1] != who[0]:
+                        self._known_conns["blender"].pop(port, None)   # 別の Blender に替わった
                     try:
-                        ok, reply = _bl.BlenderBridge(port).send_python(
+                        ok, reply = _to_dcc("blender", port, who).send_python(
                             _bl.IDENTIFY_CODE, timeout=1.5)
                         parsed = parse_identify(reply) if ok else None
                         bridge_log("blender port %d: ok=%s reply=%r parsed=%r"
                                    % (port, ok, (reply or "")[:120], parsed))
                         if parsed:
                             ver, scene, pid = parsed
-                            scene = os.path.basename(scene)[:40] or tr("無題", "untitled")
-                            label = f"Blender {ver[:20]} — {scene} (:{port})"
+                            pid = who[0] if who else pid
+                            label = _dcc_name("Blender", ver, scene, port)
                             self._known_conns["blender"][port] = (label, pid)
                     except Exception as _e:
                         _swallow(_e, "ui/main_window.py:948 _run")
@@ -653,7 +723,7 @@ class MainWindowDccMixin:
                         klabel, kpid = self._known_conns["blender"][port]
                         label, pid = klabel + " …", kpid
                     items.append((port, label or f"Blender? (:{port})",
-                                  label is not None, pid, "blender"))
+                                  label is not None, pid, "blender", who))
                 for port in list(self._known_conns["blender"]):
                     if port not in ports:
                         self._known_conns["blender"].pop(port, None)
@@ -661,7 +731,7 @@ class MainWindowDccMixin:
                 _swallow(_e, "ui/main_window.py:958 _run")
             finally:
                 self._scan_running["blender"] = False
-            self._bridge_notify.conn_list.emit(items, "blender")
+            _emit_if_alive(self._bridge_notify, "conn_list", items, "blender")
 
         threading.Thread(target=_run, daemon=True, name="mfm-blender-scan").start()
 
@@ -674,8 +744,13 @@ class MainWindowDccMixin:
         if combo is None:
             return
         bridge = self._bl_bridge if dcc == "blender" else self._bridge
-        port_key = "blender_command_port" if dcc == "blender" else "maya_command_port"
         cur_port = bridge.port
+        whos = {it[0]: (it[5] if len(it) > 5 else _dt.who_of(it[3])) for it in items}
+        self.__dict__.setdefault("_conn_whos", {})[dcc] = whos
+        if bridge.who and not bridge.is_same() and self._launch_claim(dcc) is None:
+            bridge.set_port(cur_port)          # 別の相手へは切り替えない。次に送る時に聞く
+            self.statusBar().showMessage(tr("つないでいた %s が閉じました", "The connected %s was closed")
+                                         % self._dcc_label(dcc), 8000)
         combo.blockSignals(True)
         combo.clear()
         claim_empty = self._launch_claim(dcc)
@@ -710,12 +785,15 @@ class MainWindowDccMixin:
                 self._bl_conn_pids = pids
             else:
                 self._conn_pids = pids
+                if getattr(self, "_standby", None) is not None:
+                    self._standby.track(pids.values())
             sel = -1
-            first_ok = -1
             claim = self._launch_claim(dcc)      # r138: 起動中の予約
             claim_idx = -1
             cinfo = (getattr(self, "_launch_claims", None) or {}).get(dcc) or {}
             claim_pid = cinfo.get("pid")
+            # 起動した Maya が動いているなら、pid が同じ物だけを当人とする（同じ頃に人が開いた Maya と間違えない）
+            sure = bool(_dt.born(claim_pid))
             known = cinfo.get("known") or {}
             before = cinfo.get("ports") or set(known)
             others = cinfo.get("others") or set()
@@ -725,15 +803,15 @@ class MainWindowDccMixin:
                 pid = it[3] if len(it) > 3 else None
                 combo.addItem(label, port)
                 combo.setItemData(i, label, Qt.ToolTipRole)
-                if port == cur_port:
+                if bridge.who and whos.get(port) == bridge.who:
                     sel = i
-                if identified and first_ok < 0:
-                    first_ok = i
-                if claim is not None and port == claim and identified:
+                if claim is not None and port == claim and identified and not (sure and pid != claim_pid):
                     claim_idx = i
                 if claim is not None and identified and newcomer_idx < 0:
                     if claim_pid and pid and int(pid) == int(claim_pid):
                         newcomer_idx = i         # 起動したプロセスそのもの
+                    elif sure:
+                        pass
                     elif pid and int(pid) in others:
                         pass                     # r152: 先に起動した別の Maya
                     elif port not in before:
@@ -759,17 +837,15 @@ class MainWindowDccMixin:
                 if claim_idx >= 0:
                     # r138: 起動した当人が出てきた。ここへ向けて予約を終える。
                     sel = claim_idx
-                    if cur_port != claim:
-                        bridge.set_port(int(claim))
-                        self._sm.set(port_key, int(claim), save=False)
                     self._clear_launch_claim(dcc)
+                    self._launched_is(int(claim), whos.get(claim), dcc)
                     self.statusBar().showMessage(
                         tr("%s 起動完了。接続先を切替: %s",
                            "%s is up. Connection switched: %s")
                         % (self._dcc_label(dcc), combo.itemText(sel)), 8000)
                 else:
                     # r138: **まだ来ていない。別の %s へ勝手に乗り換えない。**
-                    # 従来はここで first_ok へ落ち、起動したはずの側ではない
+                    # 従来はここで一覧の先頭へ落ち、起動したはずの側ではない
                     # Maya へ送る状態になっていた。
                     sel = combo.count()
                     combo.addItem(tr("起動中… (:%d)", "starting… (:%d)")
@@ -779,13 +855,13 @@ class MainWindowDccMixin:
                                 "Will connect here once the launched %s is ready")
                         % self._dcc_label(dcc), Qt.ToolTipRole)
             elif sel < 0:
-                # 現在の接続先が一覧に無い場合のみ切り替える。
-                # 切替先は «識別できたポート» を優先（別アプリのポートへ
-                # 送ってしまうと「何も起きない」ため）。
-                sel = first_ok if first_ok >= 0 else 0
-                new_port = combo.itemData(sel)
-                bridge.set_port(new_port)
-                self._sm.set(port_key, int(new_port), save=False)
+                combo.insertItem(0, tr("（%s を選択）", "(choose a %s)") % self._dcc_label(dcc), None)
+                combo.setItemData(0, tr("送り先の %s を選びます。選ばずに送る時は、送る前に聞きます",
+                                        "Choose the %s to send to. If none is chosen, you are asked before sending")
+                                  % self._dcc_label(dcc), Qt.ToolTipRole)
+                sel = 0
+            elif combo.itemData(sel) != cur_port:
+                bridge.set_port(combo.itemData(sel), bridge.who)
             combo.setCurrentIndex(sel)
         combo.blockSignals(False)
         # r146: 次の起動予約のために «今の顔ぶれ» {port: pid} を覚える
@@ -803,25 +879,25 @@ class MainWindowDccMixin:
         combo = self._bl_conn_combo if dcc == "blender" else getattr(self, "_conn_combo", None)
         if combo is None:
             return
-        port = combo.itemData(idx)
+        port, name = combo.itemData(idx), combo.itemText(idx)
         if port is None:
             return
         # r138: 手で選び直したなら、起動予約よりユーザーの意思を優先する。
         if self._launch_claim(dcc) not in (None, int(port)):
             self._clear_launch_claim(dcc)
-        if dcc == "blender":
-            self._bl_bridge.set_port(int(port))
-            self._sm.set("blender_command_port", int(port), save=False)
-        else:
-            self._bridge.set_port(int(port))
-            self._sm.set("maya_command_port", int(port), save=False)
+        who = self.__dict__.get("_conn_whos", {}).get(dcc, {}).get(int(port)) or _dt.owner(port)
+        if who is None:
+            self._rescan(dcc)                     # もう閉じている
+            return
+        self._choose_dcc(port, who, dcc)
         self.statusBar().showMessage(
             tr("%s 接続先を切替: %s", "%s connection switched: %s")
-            % (self._dcc_label(dcc), combo.itemText(idx)))
+            % (self._dcc_label(dcc), name))
 
     def _focus_connected_dcc(self):
         if self._dcc == "blender":
-            pid = self._bl_conn_pids.get(self._bl_bridge.port)
+            who = self._bl_bridge.who
+            pid = who[0] if who else None
             self._focus_pid_window(pid, "Blender", self._refresh_blender_connections)
         else:
             self._focus_connected_maya()
@@ -1053,14 +1129,14 @@ class MainWindowDccMixin:
         box.setPlainText(code)
         box.setReadOnly(True)
         box.setLineWrapMode(QTextEdit.NoWrap)
-        box.setMinimumSize(560, 220)
+        fit_minimum(box, 560, 220)
         lay.addWidget(box)
         row = QHBoxLayout()
         row.addStretch()
-        copy_btn = QPushButton(tr("📋 コピー", "📋 Copy"), dlg)
+        copy_btn = face(QPushButton(dlg), tr("📋 コピー", "📋 Copy"))
         copy_btn.setAutoDefault(False)
-        rescan_btn = QPushButton(tr("🔄 貼り付けた — 再スキャン",
-                                    "🔄 Pasted — rescan"), dlg)
+        rescan_btn = face(QPushButton(dlg), tr("🔄 貼り付けた — 再スキャン",
+                                    "🔄 Pasted — rescan"))
         rescan_btn.setAutoDefault(False)
         close_btn = QPushButton(tr("閉じる", "Close"), dlg)
         close_btn.setAutoDefault(False)
@@ -1088,7 +1164,8 @@ class MainWindowDccMixin:
     def _focus_connected_maya(self):
         """接続中のMayaのウィンドウを最前面に出す（Windows専用）。
         PIDは接続スキャン時の識別応答から取得済み。"""
-        pid = self._conn_pids.get(self._bridge.port)
+        who = self._bridge.who
+        pid = who[0] if who else None
         self._focus_pid_window(pid, "Maya", self._refresh_maya_connections)
 
     def _focus_pid_window(self, pid, app_name: str, rescan, quiet: bool = False):
@@ -1163,9 +1240,11 @@ class MainWindowDccMixin:
         # r146（2026-11-16）: 印は送り先（ポート）ごと（_dcc_promote_arm）。
         self._dcc_promote_arm(bridge)
         sent_port = self._dcc_port_of(bridge)
+        import copy
+        to = copy.copy(bridge)            # 送る前に接続先を替えても、押した時の相手へ送る
 
         def _run():
-            ok, reply = bridge.send_python(code, timeout=timeout, tag=label)
+            ok, reply = to.send_python(code, timeout=timeout, tag=label)
             # r146（2026-11-16）: 先に «どの送り先の結果か» を届ける（同じスレッドから出した
             # 合図は出した順に届く）。印を落とすのはこちらの受け手。
             self._bridge_notify.done_at.emit(int(sent_port or 0), bool(ok),
@@ -1182,9 +1261,10 @@ class MainWindowDccMixin:
         try:
             if not bool(self._sm.get(self.RAISE_ON_SEND_KEY, True)):
                 return
-            is_bl = bridge is getattr(self, "_bl_bridge", None)
+            is_bl = isinstance(bridge, _bl.BlenderBridge)
             pids = self._bl_conn_pids if is_bl else self._conn_pids
-            pid = pids.get(getattr(bridge, "port", None))
+            who = getattr(bridge, "who", None)
+            pid = who[0] if who else pids.get(getattr(bridge, "port", None))
             self._focus_pid_window(pid, "Blender" if is_bl else "Maya",
                                    lambda: None, quiet=True)
         except Exception as _e:
@@ -1204,8 +1284,9 @@ class MainWindowDccMixin:
         try:
             from core.maya_bridge import bridge_log
             from core.maya_save_watch import install_code, log_path
-            lang = str(self._sm.get("ui_language", "ja") or "ja")
-            ok, rep = MayaBridge(port).send_python(install_code(log_path(), lang),
+            from core.i18n import current_lang
+            lang = current_lang()
+            ok, rep = _to_maya(port, _dt.who_of(pid)).send_python(install_code(log_path(), lang),
                                                    timeout=1.5)
             bridge_log("save-watch port %s pid %s: ok=%s reply=%r"
                        % (port, pid, ok, (rep or "")[:80]))
@@ -1260,7 +1341,7 @@ class MainWindowDccMixin:
             sig = repr(sorted(table.items()))
             if sent.get(key) == sig:
                 return
-            ok, rep = MayaBridge(port).send_python(p4_table_code(table), timeout=1.5)
+            ok, rep = _to_maya(port, _dt.who_of(key[1])).send_python(p4_table_code(table), timeout=1.5)
             if ok and rep and "p4-table" in str(rep):
                 sent[key] = sig
         except Exception as _e:
@@ -1351,7 +1432,7 @@ class MainWindowDccMixin:
 
     # ---- Blender 連携（r65） -------------------------------------------------
 
-    def _blender_send_or_prompt(self, code: str, label: str, log=None) -> bool:
+    def _blender_send_or_prompt(self, code: str, label: str, log=None, opens=False) -> bool:
         """log=(操作名, パス) を渡すと Blender 側の Info エディタにログを残す（r88）。"""
         if log:
             from core.dcc_log import wrap_blender, new_op_id
@@ -1363,22 +1444,17 @@ class MainWindowDccMixin:
             self._bridge_send_async(code, "Blender: " + label, timeout=8.0,
                                     bridge=self._bl_bridge)
             return True
-        ver = self._blender_inst.version if self._blender_inst else ""
-        ret = QMessageBox.question(
-            self, tr("Blender 未接続", "Blender Not Connected"),
-            tr("接続中の Blender がありません。\n\nBlender %s を起動しますか？",
-               "No Blender is connected.\n\nLaunch Blender %s?") % ver,
-            QMessageBox.Yes | QMessageBox.No)
-        if ret == QMessageBox.Yes:
-            self._queue_after_launch("blender", code,
-                                     "Blender: " + label)   # r145
-            self._launch_blender()
+        arm, self._dcc_arm = getattr(self, "_dcc_arm", None), None    # 送れていないので «実行中» ではない
+        op = {"app": "blender", "code": code, "label": "Blender: " + label, "log": log, "gate": None,
+              "arm": arm, "opens": opens}
+        if (self._bl_bridge.who and self._bl_bridge.is_same()) or not self._ask_target(op):
+            self._offer_launch(op)
         return False
 
     def _blender_open(self, path: str):
         self._blender_send_or_prompt(_bl.code_open(path),
                                      tr("開く %s", "Open %s") % Path(path).name,
-                                     log=(tr("開く", "Open"), path))
+                                     log=(tr("開く", "Open"), path), opens=True)
 
     def _blender_import(self, path: str):
         self._blender_send_or_prompt(_bl.code_import(path),
@@ -1470,7 +1546,7 @@ class MainWindowDccMixin:
     # .blend → Blender / .ma .mb → Maya / 共通形式 → 選択中の DCC。
     # app を明示された時（D&D の落下先ウィンドウ）はそれを優先する。
 
-    def _can_take_over_drop(self, paths, app: str):
+    def _can_take_over_drop(self, paths, app: str, pid=None):
         """DCC のウィンドウへの落下を «Manager がブリッジ経由で» 処理するか（r90）。
 
         True の時、DCC には空のファイル一覧が渡り、DCC 自身のドロップ処理は
@@ -1486,8 +1562,14 @@ class MainWindowDccMixin:
         if self._inside_maya or not paths:
             return []
         bridge = self._bl_bridge if app == "blender" else self._bridge
+        if pid:                                   # 落とした窓の相手（ヘッダの接続先ではない）
+            ports = _dt.ports_of(pid, app)
+            if not ports:
+                return []
+            bridge = _to_dcc(app, ports[0], _dt.who_of(pid))
         try:
-            if not bridge.is_connected(timeout=0.2):
+            asks = pid == 0 and bool(_dt.running(app))      # 窓が分からない。送る時に聞く
+            if not asks and not bridge.is_connected(timeout=0.2):
                 return []
         except Exception:
             return []
@@ -1567,6 +1649,9 @@ class MainWindowDccMixin:
             # 印も送り先（ポート）ごとに持つ。
             port = _dcc_target_port(self, app)
             pend = _dcc_pending_for(self, port)
+            ctl = getattr(self, "_standby", None)
+            if pend is not None and kind == "open" and ctl is not None and ctl.usable():
+                pend = None            # 待機中の別の Maya で開くので、待たせない
             if pend is not None:
                 pend_key, pend_t = pend
                 _mfm_log("dcc-send: 実行中のため抑止 kind=%s app=%s port=%s dt=%.1f "
@@ -1860,7 +1945,30 @@ class MainWindowDccMixin:
     STALE_CHECK_EXIT_MS = 2000
 
 
-    def _maya_avail_plugins(self, cached_only=False):
+    def _maya_answers(self) -> bool:
+        """今の接続先に «使えるプラグイン» を聞けるか（起動の途中・別のファイルを開いている途中は不可）。"""
+        ctl = self._standby
+        return not (ctl.on() and ctl.busy_here()) and self._bridge.is_connected(timeout=0.3)
+
+    def _later_gate(self, log):
+        """これから送る操作のうち、開く直前に点検する物なら (パス, 種別)。済み・対象外は None。
+
+        点検は «使えるプラグイン» を相手の Maya に聞く。Maya を起動してから開く時は、起動した
+        Maya に聞いてから、いつもと同じ点検と確認をして送る。"""
+        op = getattr(self, "_dcc_in_progress", None)
+        if not op or not log or getattr(self, "_gate_passed", False) or getattr(self, "_sm", None) is None:
+            return None
+        if op[0] not in ("open", "import", "reference") or not self._sm.get(self.STALE_CHECK_KEY, False):
+            return None
+        return (log[1], op[0]) if str(log[1]).lower().endswith((".ma", ".mb")) else None
+
+    def _over_maya(self, dlg):
+        """起動した Maya が前に出ている時の点検の窓。後ろに隠れて «固まった» に見えないよう手前に出す。"""
+        if getattr(self, "_stale_late", False):
+            dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        return dlg
+
+    def _maya_avail_plugins(self, cached_only=False, port=None, timeout=2.0):
         """接続中の Maya で使えるプラグイン名（小文字の集合）。Maya ごとに 1 回だけ
         聞いて覚える（開くたびに探さない）。聞けなければ None（点検しない）。
         cached_only=True なら Maya に聞かない（覚えていなければ None）。"""
@@ -1873,17 +1981,17 @@ class MainWindowDccMixin:
                 except Exception:
                     return None
             return cache["self"]
-        bridge = getattr(self, "_bridge", None)
-        port = getattr(bridge, "port", None)
+        port = port or getattr(getattr(self, "_bridge", None), "port", None)
         if not port:
             return None
-        key = (int(port), (getattr(self, "_conn_pids", {}) or {}).get(port))
+        who = _dt.owner(port)
+        key = (int(port), who[0] if who else None)
         if key in cache:
             return cache[key]
         if cached_only:
             return None
         try:
-            ok, rep = MayaBridge(port).send_python(sp.AVAIL_CODE, timeout=2.0)
+            ok, rep = _to_maya(port, who).send_python(sp.AVAIL_CODE, timeout=timeout)
         except Exception:
             return None
         got = sp.parse_avail(rep) if ok else None
@@ -1900,7 +2008,7 @@ class MainWindowDccMixin:
             key = (int(port), pid)
             if key in cache:
                 return
-            ok, rep = MayaBridge(port).send_python(sp.AVAIL_CODE, timeout=2.0)
+            ok, rep = _to_maya(port, _dt.who_of(pid)).send_python(sp.AVAIL_CODE, timeout=2.0)
             got = sp.parse_avail(rep) if ok else None
             if got:
                 cache[key] = got
@@ -1920,7 +2028,7 @@ class MainWindowDccMixin:
             key = (int(port), pid)
             if key in cache:
                 return
-            ok, rep = MayaBridge(port).send_python(dta.probe_code(), timeout=3.0, tag="tool-probe")
+            ok, rep = _to_maya(port, _dt.who_of(pid)).send_python(dta.probe_code(), timeout=3.0, tag="tool-probe")
             got = dta.parse_probe(rep) if ok else None
             if got is not None:
                 cache[key] = got
@@ -1984,8 +2092,12 @@ class MainWindowDccMixin:
             return
         self._maya_send_or_prompt(um.maya_code(item, paths), name, log=(name, paths[0]))
 
-    def _stale_gate(self, path, kind, go):
-        """開く・インポート・リファレンスの前の点検。問題が無ければそのまま go()。"""
+    def _stale_gate(self, path, kind, go, port=None, avail=None):
+        """開く・インポート・リファレンスの前の点検。問題が無ければそのまま go()。
+
+        port: 起動したばかりの Maya へ送る時のポート。avail: その Maya が答えた一覧（聞いてあれば）。"""
+        self._stale_late = late = port is not None
+        given = avail
         low = str(path).lower()
         # 既定 OFF（ユーザー指示 2026-12-05: ヘッダの «シーンクリーンアップ» で ON にした時だけ）
         if not low.endswith((".ma", ".mb")) or not self._sm.get(self.STALE_CHECK_KEY, False):
@@ -1997,7 +2109,8 @@ class MainWindowDccMixin:
         # 起動直後に開いたエラーのシーンで一覧が出なかった。
         def _work():
             try:
-                avail = self._maya_avail_plugins()
+                avail = given or (self._maya_avail_plugins(port=port, timeout=10.0) if late
+                                  else self._maya_avail_plugins())
             except Exception:
                 avail = None
             from core import scene_cleanup as sc
@@ -2007,7 +2120,7 @@ class MainWindowDccMixin:
         busy = None
         try:
             from ui.stale_plugin_dialog import StaleBusyDialog
-            busy = StaleBusyDialog(path, parent=self)
+            busy = self._over_maya(StaleBusyDialog(path, parent=self))
             busy.show()
             busy.raise_()
             from core.compat import QApplication as _QA
@@ -2045,7 +2158,7 @@ class MainWindowDccMixin:
         def _done(info):
             if not _settle("done"):
                 return                      # もう時間切れ等で開いた（またはやめた）
-            self._stale_after_check(path, kind, go, info)
+            self._stale_after_check(path, kind, go, info, port)
 
         def _skip():
             if _settle("スキップ"):
@@ -2079,7 +2192,7 @@ class MainWindowDccMixin:
         self._run_bg(_work, _done)
         return None
 
-    def _stale_after_check(self, path, kind, go, info):
+    def _stale_after_check(self, path, kind, go, info, port=None):
         if not isinstance(info, dict):        # 問題なし／点検できなかった
             return go()
         from ui.stale_plugin_dialog import StalePluginDialog, RUN, SKIP
@@ -2090,7 +2203,7 @@ class MainWindowDccMixin:
             # 2026-12-18（ユーザー指示）: 決めること・やることが無ければ窓を出さずにそのまま開く
             _sc.clog("問題なし（登録どおり残す・情報だけ）: 窓を出さずに開く %s" % path)
             return go()
-        d = StalePluginDialog(info, kind, parent=self, rules=rules, preset=preset)
+        d = self._over_maya(StalePluginDialog(info, kind, parent=self, rules=rules, preset=preset))
         # モーダルのまま: 答えが出るまで «開く» を送れない（開いた後では消しても
         # Maya のエラーは出てしまう）。
         d.exec()
@@ -2114,11 +2227,11 @@ class MainWindowDccMixin:
         def _go_then_clean():
             r = go()
             if names and kind == "open":
-                self._stale_post_open(names)
+                self._stale_post_open(names, port)
             return r
         return self._stale_apply(plan, _go_then_clean)
 
-    def _stale_post_open(self, names):
+    def _stale_post_open(self, names, port=None):
         """開いたシーンから、選んだプラグインの要求と、そのプラグインの不明なノードを外す。
         «開く» の後に同じ Maya へ送る（commandPort は届いた順に実行するので、開き終わってから走る）。"""
         from core import scene_cleanup as sc
@@ -2126,7 +2239,9 @@ class MainWindowDccMixin:
         if self._inside_maya:
             QTimer.singleShot(0, lambda: eval(code, {}))
             return
-        br = getattr(self, "_bridge", None)
+        # 起動したばかりの Maya へ開いた時は、その Maya へ（今の接続先は変わっていることがある）
+        import copy
+        br = _to_maya(port, _dt.owner(port)) if port else copy.copy(getattr(self, "_bridge", None))
         if br is None:
             return
         import threading
@@ -2144,7 +2259,7 @@ class MainWindowDccMixin:
     def _ask_register_stale(self, preset, rows):
         """rows = [(名前, これまで(None/True/False), 今回(bool))]。保存するなら True。"""
         from ui.stale_plugin_dialog import StaleRegisterDialog
-        d = StaleRegisterDialog(preset, rows, parent=self)
+        d = self._over_maya(StaleRegisterDialog(preset, rows, parent=self))
         # モーダルのまま: 答え（保存するか）が決まってから書き換えに進む
         return d.exec() == QDialog.Accepted
 
@@ -2243,7 +2358,7 @@ class MainWindowDccMixin:
         from ui.stale_plugin_dialog import StaleProgressDialog, StalePump
         top = os.path.normcase(str(getattr(self, "_stale_top", "") or ""))
         n = len(files)
-        dlg = StaleProgressDialog(n, parent=self)
+        dlg = self._over_maya(StaleProgressDialog(n, parent=self))
         pump = StalePump()
         self.__dict__.setdefault("_ui_calls", []).append(pump)
 
@@ -2302,7 +2417,7 @@ class MainWindowDccMixin:
                 tr("シーンクリーンアップで直しました: %s", "Scene cleanup fixed: %s")
                 % ", ".join("%s (%d)" % (Path(p).name, c) for p, c in okc))
         if bad:
-            box = QMessageBox(self)
+            box = self._over_maya(QMessageBox(self))
             box.setIcon(QMessageBox.Warning)
             box.setWindowTitle(tr("Maya File Manager — 消せなかったファイル",
                                   "Maya File Manager — Files not changed"))
@@ -2316,7 +2431,7 @@ class MainWindowDccMixin:
                 return None
         return go()
 
-    def _maya_send_or_prompt(self, code: str, label: str, log=None) -> bool:
+    def _maya_send_or_prompt(self, code: str, label: str, log=None, opens=False) -> bool:
         """起動済みMaya（commandPort）へPythonコードを送る。未接続なら
         Mayaの起動を提案する。送信を開始できたら True。
         log=(操作名, パス) を渡すと Maya のスクリプトエディタにログを残す（r88）。
@@ -2324,45 +2439,75 @@ class MainWindowDccMixin:
         r145: 包む時に «この操作の ID» を埋め込む。同じ ID が Maya に 2 回
         届いても実行は 1 回きり（配送の重複に強い）。ユーザーが続けて 2 回
         実行した時は ID が別なので、どちらも実行される。"""
+        # opens = シーンを開く操作。裏起動がオンなら、待機中の Maya へ聞かずに開く。
+        # 今の接続先が別のファイルを開いている途中の時は、そこへ送らない。
         if log:
             from core.dcc_log import wrap_maya, new_op_id
             code = wrap_maya(code, log[0], log[1],
                              op_id=getattr(self, "_dcc_op_id", "") or new_op_id())
-        if self._bridge.is_connected(timeout=0.3):
+        ctl = getattr(self, "_standby", None)
+        ctl = ctl if ctl is not None and ctl.on() else None
+        gate = self._later_gate(log)
+        if ctl is not None and ctl.join(code, label, log, opens, gate):
+            return True
+        if not (ctl is not None and ctl.busy_here()) and self._bridge.is_connected(timeout=0.3):
             self.statusBar().showMessage(
                 tr("Mayaへ送信中: %s …", "Sending to Maya: %s …") % label)
             self._bridge_send_async(code, label)
             return True
-        self._dcc_arm = None           # 送れていないので «実行中» ではない
-        ver = self._maya_inst.version if self._maya_inst else ""
+        if ctl is not None and opens and ctl.open(code, label, log, gate):
+            return True
+        arm, self._dcc_arm = getattr(self, "_dcc_arm", None), None    # 送れていないので «実行中» ではない
+        op = {"app": "maya", "code": code, "label": label, "log": log, "gate": gate, "arm": arm, "opens": opens}
+        # 選んだ Maya が読み込み中などで受けられない時は、別の Maya を勧めず、今までどおり起動を聞く
+        busy = (ctl is not None and ctl.busy_here()) or (self._bridge.who and self._bridge.is_same())
+        if busy or not self._ask_target(op):
+            self._offer_launch(op)
+        return False
+
+    def _offer_launch(self, op):
+        """動いている相手が無い時、起動するかを聞く。"""
+        name, inst = self._dcc_label(op["app"]), self._blender_inst if op["app"] == "blender" else self._maya_inst
+        ver = inst.version if inst else ""
         ret = QMessageBox.question(
-            self, tr("Maya 未接続", "Maya Not Connected"),
+            self, tr("%s 未接続", "%s Not Connected") % name,
             # r145: «マネージャーから起動した Maya だけ» は嘘になった
             # （userSetup の連携を入れてあれば普通に起動した Maya も拾う）。
             # 説明を並べず、聞きたいことだけを出す（ユーザー指摘 2026-10-09）。
-            tr("接続中の Maya がありません。\n\nMaya %s を起動しますか？",
-               "No Maya is connected.\n\nLaunch Maya %s?") % ver,
+            tr("接続中の %s がありません。\n\n%s %s を起動しますか？",
+               "No %s is connected.\n\nLaunch %s %s?") % (name, name, ver),
             QMessageBox.Yes | QMessageBox.No)
         if ret == QMessageBox.Yes:
-            # r145: 起動したら «今やろうとしていた操作» をそのまま実行する
-            # （ユーザー指摘 2026-10-09: Yes で起動しても Open が走らなかった）。
-            self._queue_after_launch("maya", code, label)
-            self._launch_maya()
-        return False
+            self._launch_with(op)
+
+    def _launch_with(self, op, more=()):
+        """r145: 起動したら «今やろうとしていた操作» をそのまま実行する
+        （ユーザー指摘 2026-10-09: Yes で起動しても Open が走らなかった）。more は続けて送る操作。"""
+        app = op["app"]
+        ctl = getattr(self, "_standby", None) if app == "maya" else None
+        if ctl is not None and ctl.on():
+            self._dcc_arm = op["arm"]
+            self._launch_maya(op["code"], op["label"], op["log"], op["gate"])
+            for o in more:
+                ctl.join(o["code"], o["label"], o["log"], False, o["gate"])
+        else:
+            self._queue_after_launch(app, op["code"], op["label"], op["gate"])
+            self._pending_after_launch["more"] = list(more)
+            self._launch_blender() if app == "blender" else self._launch_maya()
 
     # ── 起動したら続きを実行する（r145）──────────────────────────────
     PENDING_LAUNCH_SEC = 300.0       # これを過ぎたら待つのをやめる
     PENDING_POLL_MS = 1500
     PENDING_SEEN_TIMES = 2           # 連続で «つながった» と見えたら送る
 
-    def _queue_after_launch(self, dcc: str, code: str, label: str):
+    def _queue_after_launch(self, dcc: str, code: str, label: str, gate=None):
         """起動待ちの操作を 1 つだけ覚える（新しいものが来たら差し替え）。
 
         code は既に «操作 ID 入り» に包まれているので、起動後に送っても
         二重実行にはならない（同じ ID は DCC 側が 1 回しか実行しない）。"""
         import time as _t
         self._pending_after_launch = {
-            "dcc": dcc, "code": code, "label": label,
+            "dcc": dcc, "code": code, "label": label, "gate": gate,
             "t": _t.monotonic(), "seen": 0,
         }
         t = getattr(self, "_pending_launch_timer", None)
@@ -2398,7 +2543,10 @@ class MainWindowDccMixin:
             return
         bridge = (self._bl_bridge if p["dcc"] == "blender" else self._bridge)
         try:
-            ok = bridge.is_connected(timeout=0.3)
+            if "to" in p:                 # 起動した Maya にだけ送る（待つ間に接続先を替えても変わらない）
+                ports = _dt.ports_of(p["to"][0], p["dcc"]) if p["to"] else []
+                bridge = _to_dcc(p["dcc"], ports[0], p["to"]) if ports else None
+            ok = bridge is not None and bridge.is_connected(timeout=0.3)
         except Exception:
             ok = False
         if not ok:
@@ -2413,7 +2561,13 @@ class MainWindowDccMixin:
         self.statusBar().showMessage(
             tr("起動しました。続けて実行します: %s",
                "Launched. Running now: %s") % p["label"])
-        self._bridge_send_async(p["code"], p["label"], bridge=bridge)
+        def _go():
+            self._bridge_send_async(p["code"], p["label"], bridge=bridge)
+            for o in p.get("more") or ():
+                self._send_chosen(o, {"port": bridge.port, "who": bridge.who})
+        if p.get("gate"):
+            return self._stale_gate(*p["gate"], _go, port=bridge.port)
+        _go()
 
     def _maya_local_setproject(self, path: str):
         """Maya 内起動時: workspace.mel があれば «プロジェクトをセットするか» を
@@ -2469,7 +2623,7 @@ class MainWindowDccMixin:
             code = "(lambda _ns: (exec(%r, _ns), _ns.get('_mfm_result'))[1])({})" % inner
             self._maya_send_or_prompt(
                 code, tr("開く %s", "Open %s") % Path(path).name,
-                log=(tr("開く", "Open"), path))
+                log=(tr("開く", "Open"), path), opens=True)
             return
         act = tr("開く", "Open")
         self._maya_local_log(act, path, "start")
@@ -2477,8 +2631,8 @@ class MainWindowDccMixin:
             import maya.cmds as cmds
             if cmds.file(query=True, modified=True):
                 ret = QMessageBox.question(
-                    self, "未保存の変更",
-                    "現在のシーンを保存しますか？",
+                    self, tr("未保存の変更", "Unsaved Changes"),
+                    tr("現在のシーンを保存しますか？", "Save the current scene?"),
                     QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
                 )
                 if ret == QMessageBox.Cancel:
@@ -2550,8 +2704,9 @@ class MainWindowDccMixin:
             self._maya_local_log(act, path, "fail", str(e))
             QMessageBox.critical(self, tr("インポートエラー", "Import Error"), str(e))
 
-    def _on_maya_drop(self, action: str, paths, app: str = None):
+    def _on_maya_drop(self, action: str, paths, app: str = None, pid: int = None):
         """ブラウザから Maya/Blender のウィンドウへD&Dされた時のアクション実行。
+        pid は落とした窓のプロセス（分からなければ 0。右クリックの経路では None）。
         app は落下先のプロセス（"maya"/"blender"）。右クリックの一括経路からは
         None（形式と選択中 DCC で決める）。リファレンスはダイアログを出さず
         デフォルトNamespaceを使う（複数ファイルのD&Dで連続ダイアログにならないように）。"""
@@ -2572,6 +2727,8 @@ class MainWindowDccMixin:
         paths = uniq
         if not paths:
             return
+        if app and pid is not None and not self._inside_maya:
+            self._drop_target(pid, app)
         if action in ("save_scene", "export_selection"):          # r70
             self._dcc_save_dialog(app or self._dcc,
                                   "export" if action == "export_selection" else "save",
@@ -2816,6 +2973,7 @@ class MainWindowDccMixin:
         from core import maya_open_guard as _og
         t = _og.ask_texts()
         ta = _og.arnold_texts()
+        who = _dt.owner(port) if port else None       # 答えを待つ間に替わった Maya へは送らない
 
         def _send_code(code, label):
             if self._inside_maya:
@@ -2824,7 +2982,7 @@ class MainWindowDccMixin:
                 except Exception as e:
                     QMessageBox.warning(self, tr("エラー", "Error"), str(e))
                 return
-            bridge = MayaBridge(port) if port else self._bridge
+            bridge = _to_maya(port, who) if port else self._bridge
 
             def _work():
                 return bridge.send_python(code, timeout=60.0, tag=label)
@@ -2850,7 +3008,7 @@ class MainWindowDccMixin:
                 except Exception as e:
                     QMessageBox.warning(self, tr("エラー", "Error"), str(e))
                 return
-            bridge = MayaBridge(port) if port else self._bridge
+            bridge = _to_maya(port, who) if port else self._bridge
             code = _og.unlock_code(path)
 
             def _send():
@@ -3015,6 +3173,8 @@ class MainWindowDccMixin:
             self._sm.set("last_maya_version", str(inst.version), save=False)
         elif isinstance(inst, BlenderInstallation):
             self._blender_inst = inst
+        if getattr(self, "_standby", None) is not None:
+            self._standby.sync()           # 選んだ版で待たせ直す
 
     def _current_maya_profile(self):
         """コンボで選ばれている起動プロファイル（無ければ None）。"""
@@ -3072,11 +3232,51 @@ class MainWindowDccMixin:
             return d
         show_tool_window(self, "_maya_launch_dlg", _make)
 
-    def _launch_maya(self):
-        if not self._launch_allowed("maya"):
+    def _launch_maya(self, code="", label="", log=None, gate=None):
+        """Maya を起動する入口（起動ボタンも «開く» もここを通る）。
+
+        裏起動がオンなら待機中の Maya を呼び出し、無ければ普通に起動する。
+        code は裏起動がオンの時だけ渡る（つながった後に、その Maya へ送る操作）。"""
+        ctl, fb = getattr(self, "_standby", None), getattr(self, "_launching", None)
+        if fb is not None:
+            if not code and (fb.busy("maya") or (ctl is not None and ctl.just_pressed())):
+                self.statusBar().showMessage(tr("Maya を起動しています", "Maya is starting"), 6000)
+                return                                # もう 1 つは立ち上げない
+            fb.begin("maya")
+        if ctl is not None and ctl.open(code, label, log, gate):
+            return
+        self._start_maya(code, label, log, gate, again=fb is not None)
+
+    def _point_to_launched(self, port, pid, present):
+        """接続先を、いま起動した（呼び出した）Maya へ向ける。"""
+        self._launched_is(port, _dt.who_of(pid))
+        # r138: 起動中のこの Maya へ接続を向けておく（待たない）
+        # r146: PID も渡す（予約したポートに来なくても当人を見分ける）
+        self._claim_launched_port("maya", port, pid=pid, present=present)
+
+    def _launched_is(self, port, who, app="maya"):
+        """起動した相手を接続先にする。who がまだ分からない（ラッパー経由）間は、つながらない扱い。"""
+        self._target_bridge(app).set_port(int(port), who)
+        _dt.save(self._sm, port, who, app)
+        if who:
+            _dt.CHOSEN.add(who)
+        p = getattr(self, "_pending_after_launch", None)
+        if p and p["dcc"] == app and not p.get("to"):
+            p["to"] = who
+
+    def _start_maya(self, code="", label="", log=None, gate=None, again=False):
+        """普通の起動。code 付き（裏起動がオンの時）は、起動ごとに別の Maya なので間隔で止めない。"""
+        fb = getattr(self, "_launching", None)
+        if not code and not again and not self._launch_allowed("maya"):
+            if fb is not None:
+                fb.end("maya")
             return
         inst = self._maya_inst
+        if fb is not None:
+            fb.begin("maya")
         if not inst:
+            if fb is not None:
+                fb.end("maya")
             QMessageBox.warning(self, tr("エラー", "Error"),
                                 tr("Maya バージョンが選択されていません。",
                                    "No Maya version is selected."))
@@ -3086,18 +3286,19 @@ class MainWindowDccMixin:
             # リファレンスを送り込めるようにする）。複数Maya同時起動に備えて
             # レンジ内の空きポートを割り当て、起動したMayaへ接続先を切り替える。
             # r152（2026-11-21）: 空きポートと «起動前からいた Maya» を同じ走査で取る
-            port, present = free_port_and_present()
+            ctl = getattr(self, "_standby", None)
+            port, present = free_port_and_present(reserved=ctl.reserved()) if ctl is not None \
+                else free_port_and_present()
             extra = self._maya_launch_args()
             proc = launch_maya(inst, extra_args=extra or None, command_port=port,
                                env_extra=self._maya_launch_env() or None,
                                wrapper=self._maya_launch_wrapper())
-            self._bridge.set_port(port)
-            self._sm.set("maya_command_port", int(port), save=False)
-            # r138: 起動中のこの Maya へ接続を向けておく（待たない）
-            # r146: PID も渡す（予約したポートに来なくても当人を見分ける）
-            self._claim_launched_port("maya", port,
-                                      pid=getattr(proc, "pid", None),
-                                      present=present)
+            # ラッパーの時の pid は Maya の物ではない
+            if fb is not None:
+                fb.follow("maya", None if self._maya_launch_wrapper() else getattr(proc, "pid", None))
+            self._point_to_launched(port, None if self._maya_launch_wrapper() else getattr(proc, "pid", None), present)
+            if ctl is not None:
+                ctl.launched(proc, port, self._maya_launch_wrapper(), code, label, log, gate)
             self.statusBar().showMessage(
                 tr("Maya %s を起動しました（連携ポート :%d）%s",
                    "Launched Maya %s (bridge port :%d)%s")
@@ -3108,6 +3309,8 @@ class MainWindowDccMixin:
                 QTimer.singleShot(delay, self._refresh_maya_connections)
             self._watch_launch(proc, "Maya %s" % inst.version)
         except Exception as e:
+            if fb is not None:
+                fb.end("maya")
             QMessageBox.critical(self, tr("起動エラー", "Launch Error"), str(e))
 
     LAUNCH_EARLY_EXIT_MS = 6000
@@ -3134,7 +3337,7 @@ class MainWindowDccMixin:
             msg = tr("%s の起動に失敗しました（終了コード %s）。",
                      "%s failed to start (exit code %s).") % (label, rc)
             if getattr(proc, "mfm_wrapper", ""):
-                msg += "\n\n" + tr("ラッパー: ", "Wrapper: ") + proc.mfm_wrapper
+                msg += "\n\n" + tr("ラッパー: %s", "Wrapper: %s") % proc.mfm_wrapper
             if cmdline:
                 msg += "\n\n" + tr("実行した内容:", "Command:") + "\n" + cmdline
             if tail:

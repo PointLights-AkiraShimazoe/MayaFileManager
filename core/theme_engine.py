@@ -2,15 +2,15 @@
 Theme engine — design-token driven QSS generator.
 
 ref → sys の2層トークンを config/design_tokens.json から読み込み、
-QSS と QPalette に展開する（Mercury 準拠、r82）。
+QSS と QPalette に展開する（全ツール共通の見た目、2026-12-26）。
 
 設計方針:
 - 色・角丸・密度の値は **絶対にこのファイルへ直書きしない**（トークンJSONが単一の真実）
 - ライト/ダーク切替は sys レイヤーの参照先差し替えのみで実現
 - state layer (hover 8% / pressed 12%) を全ウィジェットに一貫適用
 
-Mercury の規則（design_tokens.json の _mercury も参照）:
-- 有彩色は Cobalt 1色だけ。意味を持つ信号色（エラー/同期状態）は例外
+決まり（CLAUDE.md «デザイン方針» も参照）:
+- 主操作・ON・選択だけが紫。意味を持つ信号色（エラー/同期状態）は例外
 - 影は使わない。面の段差は明度だけで作る
 - ボタン・入力・ナビはピル形状、カードは 12px
 - font-weight は 500 まで（600/700 は使わない）
@@ -29,6 +29,8 @@ Usage:
 import json
 import re
 from pathlib import Path
+
+from core.ui_scale import dcss, dpx
 
 _TOKENS_FILE = Path(__file__).parent.parent / "config" / "design_tokens.json"
 _REF_RE = re.compile(r"\{([a-z_.0-9]+)\}")
@@ -151,7 +153,8 @@ def qss_vars(mode=None) -> dict:
     """
     m = mode or _current_mode
     t = load_tokens()
-    hit = _QSS_CACHE.get(m)
+    k = dpx(1000)                  # 矢印・チェックの絵は大きさごとに作る
+    hit = _QSS_CACHE.get((m, k))
     if hit is not None and hit[0] is t:
         return dict(hit[1])        # 呼び出し側が書き換えても元を壊さない
     v = {k: val for k, val in t["sys"][m].items()
@@ -161,6 +164,7 @@ def qss_vars(mode=None) -> dict:
         "r_m": t["shape"]["corner_medium"],
         "r_l": t["shape"]["corner_large"],
         "r_pill": t["shape"]["corner_pill"],
+        "r_i": t["shape"]["corner_input"],
         "font": t["type"]["family"],
         "title_px": t["type"]["title_px"],
         "body_px": t["type"]["body_px"],
@@ -183,8 +187,55 @@ def qss_vars(mode=None) -> dict:
         "check_png_dim": _check_png(v["on_surface_dim"]),
         "dash_png": _check_png(v["on_primary"], "dash"),
     })
-    _QSS_CACHE[m] = (t, v)
+    # トグルスイッチ（QCheckBox）の絵: (名前, 地, 枠, つまみ, ON か)
+    for name, bg, edge, knob, on in (
+            ("sw_off", "field", "field_edge", "on_surface_variant", False),
+            ("sw_off_h", "field_hover", "field_edge_hover", "on_surface", False),
+            ("sw_off_d", "field_disabled", "hairline", "field_edge", False),
+            ("sw_on", "primary", "primary_edge", "on_primary", True),
+            ("sw_on_h", "primary_hover", "primary_edge", "on_primary", True),
+            ("sw_on_d", "primary_disabled", "field_edge", "on_surface_dim", True)):
+        v[name] = _switch_png(v[bg], v[edge], v[knob], on)
+    _QSS_CACHE[(m, k)] = (t, v)
     return dict(v)
+
+
+def _switch_png(bg: str, edge: str, knob: str, on: bool) -> str:
+    """トグルスイッチの絵（42×22、2 倍の細かさで描く）を作ってパスを返す。"""
+    from core.compat import QPixmap, QPainter, QColor, QPen, QtCore, Qt
+    w, h = dpx(42), dpx(22)
+    try:
+        from core.settings_manager import SettingsManager
+        base = SettingsManager._resolve_root()
+    except Exception:
+        base = Path.home() / ".maya_file_manager"
+    key = "_".join(x.lstrip("#").lower() for x in (bg, edge, knob))
+    out = Path(base) / "ui" / ("switch_%d_%s_%d.png" % (on, key, w))
+    if out.exists():
+        return out.as_posix()
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        for k, path in ((1, out), (2, out.with_name(out.stem + "@2x.png"))):
+            pm = QPixmap(w * k, h * k)
+            pm.fill(QColor(0, 0, 0, 0))
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.scale(k, k)
+            p.setPen(QPen(QColor(edge), 1))
+            p.setBrush(QColor(bg))
+            r = QtCore.QRectF(0.5, 0.5, w - 1, h - 1)
+            p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+            d = h * 0.64
+            m = (h - d) / 2
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(knob))
+            p.drawEllipse(QtCore.QRectF(w - m - d if on else m, m, d, d))
+            p.end()
+            pm.save(str(path), "PNG")
+    except Exception as _e:
+        _swallow(_e, "core/theme_engine.py _switch_png")
+        return ""
+    return out.as_posix()
 
 
 def area_accents(mode=None):
@@ -219,12 +270,12 @@ def _arrow_png(color: str, direction: str = "down") -> str:
         base = SettingsManager._resolve_root()
     except Exception:
         base = Path.home() / ".maya_file_manager"
-    out = Path(base) / "ui" / ("arrow_%s_%s.png" % (direction, key))
+    w, h = dpx(9), dpx(6)
+    out = Path(base) / "ui" / ("arrow_%s_%s_%d.png" % (direction, key, w))
     if out.exists():
         return out.as_posix()
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
-        w, h = 9, 6
         pm = QPixmap(w, h)
         pm.fill(QColor(0, 0, 0, 0))
         p = QPainter(pm)
@@ -259,26 +310,26 @@ def _check_png(color: str, glyph: str = "check") -> str:
         base = SettingsManager._resolve_root()
     except Exception:
         base = Path.home() / ".maya_file_manager"
-    out = Path(base) / "ui" / ("mark_%s_%s.png" % (glyph, key))
+    w = h = dpx(14)
+    out = Path(base) / "ui" / ("mark_%s_%s_%d.png" % (glyph, key, w))
     if out.exists():
         return out.as_posix()
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
-        w = h = 14
         pm = QPixmap(w, h)
         pm.fill(QColor(0, 0, 0, 0))
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing, True)
         pen = QPen(QColor(color))
-        pen.setWidth(2)
+        pen.setWidthF(w / 7.0)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
         if glyph == "dash":
-            p.drawLine(3, h // 2, w - 3, h // 2)
+            p.drawLine(dpx(3), h // 2, w - dpx(3), h // 2)
         else:
-            p.drawLine(3, 7, 6, 10)
-            p.drawLine(6, 10, 11, 4)
+            p.drawLine(dpx(3), dpx(7), dpx(6), dpx(10))
+            p.drawLine(dpx(6), dpx(10), dpx(11), dpx(4))
         p.end()
         pm.save(str(out), "PNG")
         return out.as_posix()
@@ -295,75 +346,22 @@ def build_qss(mode="dark"):
     mode = resolve_mode(mode)         # r134
     t = load_tokens()
     c = t["sys"][mode]
-    shape = t["shape"]
-    typ = t["type"]
     den = t["density"]
 
-    v = {
-        # colors
-        "primary": c["primary"],
-        "on_primary": c["on_primary"],
-        "primary_container": c["primary_container"],
-        "on_primary_container": c["on_primary_container"],
-        "surface": c["surface"],
+    v = qss_vars(mode)
+    v.update({
+        # QSS の中で使う短い名前
         "surface_low": c["surface_container_low"],
         "surface_mid": c["surface_container"],
         "surface_high": c["surface_container_high"],
-        "on_surface": c["on_surface"],
-        "on_surface_variant": c["on_surface_variant"],
-        "on_surface_dim": c["on_surface_dim"],
-        "outline": c["outline"],
-        "outline_variant": c["outline_variant"],
-        "hairline": c["hairline"],
-        "hairline_strong": c["hairline_strong"],
-        "fill_subtle": c["fill_subtle"],
-        "fill_subtle_hover": c["fill_subtle_hover"],
-        "fill_subtle_pressed": c["fill_subtle_pressed"],
-        "error": c["error"],
-        # r146: «ここに居ます» と呼びかける色（コンパクトのパックが光る）
-        "warning": c.get("warning", c["error"]),
-        # r146: «うまくいく» 側の色（複製プレビューのリネーム後の名前など）
-        "success": c.get("success", c["primary"]),
-        "selection": c["selection"],
-        "on_selection": c["on_selection"],
-        # r144: 下階層を表示中の項目（＝フォーカスの無いカラムの選択）
-        "selection_open": c.get("selection_open", c["selection"]),
-        "on_selection_open": c.get("on_selection_open", c["on_selection"]),
         "hover": c["state_hover"],
         "pressed": c["state_pressed"],
-        "focus": c["state_focus"],
-        # hierarchy planes (r56)
-        "plane_focus": c.get("plane_focus", c["surface_container_low"]),
-        "plane_focus_border": c.get("plane_focus_border", c["hairline_strong"]),
-        "plane_side": c.get("plane_side", c["surface"]),
-        "plane_header": c.get("plane_header", c["surface"]),
-        "cta_tint": c.get("cta_tint", c["primary"]),
-        "cta_tint_hover": c.get("cta_tint_hover", c["primary"]),
-        # shape
-        "r_s": shape["corner_small"],
-        "r_m": shape["corner_medium"],
-        "r_l": shape["corner_large"],
-        "r_pill": shape.get("corner_pill", 14),
-        # type
-        "font": typ["family"],
-        "title_px": typ["title_px"],
-        "body_px": typ["body_px"],
-        "label_px": typ["label_px"],
-        "w_strong": typ["weight_strong"],
-        "arrow_png": _arrow_png(c["on_surface_variant"]),
-        "arrow_png_dim": _arrow_png(c["on_surface_dim"]),
-        "arrow_png_up": _arrow_png(c["on_surface_variant"], "up"),
-        "arrow_png_up_dim": _arrow_png(c["on_surface_dim"], "up"),
-        "check_png": _check_png(c["on_primary"]),
-        "check_png_dim": _check_png(c["on_surface_dim"]),
-        "dash_png": _check_png(c["on_primary"], "dash"),
-        # density
-        "row_h": den["list_row_h"],
         "tree_row_h": den["tree_row_h"],
         "toolbar_h": den["toolbar_h"],
-        "input_h": den["input_h"],
-        "button_h": den["button_h"],
-    }
+        # QSS の min-height は «枠と余白の内側» なので差し引く
+        "input_in": den["input_h"] - 4,
+        "button_in": den["button_h"] - 6,
+    })
 
     qss = """
 /* ===== generated by core/theme_engine.py — DO NOT EDIT COLORS HERE ===== */
@@ -374,6 +372,10 @@ QWidget {{
     font-family: {font};
     font-size: {body_px}px;
 }}
+QLabel {{ background: transparent; }}
+QLabel:disabled {{ color: {on_surface_dim}; }}
+QLabel#dim {{ color: {on_surface_dim}; font-size: {label_px}px; }}
+QLabel#heading {{ color: {on_surface}; font-weight: {w_strong}; }}
 
 QMainWindow, QDialog {{ background-color: {surface}; }}
 
@@ -387,9 +389,9 @@ QToolBar {{
 }}
 QToolButton {{
     background: transparent;
-    border: none;
-    border-radius: {r_s}px;
-    /* 24px 等の固定サイズ小ボタン（▲▼✕…）の内容領域を潰さないよう控えめに */
+    border: 1px solid transparent;
+    border-radius: {r_i}px;
+    /* 24px 等の固定サイズ小ボタンの内容領域を潰さないよう控えめに */
     padding: 1px 3px;
     min-width: 0px;
     color: {on_surface_variant};
@@ -399,43 +401,62 @@ QToolButton:pressed {{ background-color: {fill_subtle_pressed}; }}
 QToolButton:checked {{
     background-color: {primary_container};
     color: {on_primary_container};
+    border-color: {primary_edge};
 }}
+QToolButton:disabled {{ color: {on_surface_dim}; }}
+QToolButton::menu-indicator {{ image: none; }}
 
-/* ---------- Buttons（AuthKit: フロスト・ピル＋ヘアライン。CTAのみ violet） ---------- */
+/* ---------- ボタン。紫は «いちばん大事な操作»（:default / #primary）だけ ---------- */
 QPushButton {{
     background-color: {fill_subtle};
     color: {on_surface};
-    border: 1px solid {hairline};
+    border: 1px solid {field_edge};
     border-radius: {r_pill}px;
-    min-height: {button_h}px;
-    padding: 2px 16px;
-}}
-QPushButton:hover {{ background-color: {fill_subtle_hover}; border-color: {hairline_strong}; }}
-QPushButton:pressed {{ background-color: {fill_subtle_pressed}; }}
-QPushButton:default {{
-    background-color: {primary};
-    color: {on_primary};
-    border: 1px solid {primary};
-    border-radius: {r_pill}px;
+    min-height: {button_in}px;
+    padding: 2px 14px;
     font-weight: {w_strong};
 }}
-QPushButton:default:hover {{ background-color: {cta_tint_hover}; }}
-QPushButton:disabled {{ color: {on_surface_dim}; border-color: {hairline}; }}
+QPushButton:hover {{ background-color: {fill_subtle_hover}; border-color: {field_edge_hover}; }}
+QPushButton:pressed {{ background-color: {fill_subtle_pressed}; }}
+QPushButton:checked {{ background-color: {primary}; color: {on_primary}; border-color: {primary_edge}; }}
+QPushButton:default, QPushButton#primary {{
+    background-color: {primary};
+    color: {on_primary};
+    border: 1px solid {primary_edge};
+}}
+QPushButton:default:hover, QPushButton#primary:hover, QPushButton:checked:hover {{ background-color: {primary_hover}; }}
+QPushButton:default:pressed, QPushButton#primary:pressed {{ background-color: {primary_pressed}; }}
+QPushButton:disabled, QPushButton:default:disabled, QPushButton#primary:disabled {{
+    background-color: {field_disabled}; color: {on_surface_dim}; border-color: {hairline};
+}}
+QPushButton:checked:disabled {{ background-color: {primary_disabled}; }}
+/* 2〜3 択は横並びの切り替え */
+QFrame#tray {{ background-color: {card_top}; border: 1px solid {hairline}; border-radius: {r_pill}px; }}
+QFrame#tray QPushButton {{ background-color: transparent; border-color: transparent; }}
+QFrame#tray QPushButton:hover {{ background-color: {fill_subtle_hover}; }}
+QFrame#tray QPushButton:checked {{ background-color: {primary}; border-color: {primary_edge}; }}
 
-/* ---------- Inputs（Mercury: 入力もピル形状） ---------- */
-QLineEdit, QSpinBox, QComboBox, QTextEdit, QPlainTextEdit {{
-    background-color: {fill_subtle};
+QWidget#mfmClear {{ background: transparent; }}
+
+/* ---------- 入力欄 ---------- */
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTextEdit, QPlainTextEdit {{
+    background-color: {field};
     color: {on_surface};
-    border: 1px solid {hairline};
-    border-radius: {r_pill}px;
-    min-height: {input_h}px;
+    border: 1px solid {field_edge};
+    border-radius: {r_i}px;
+    min-height: {input_in}px;
     padding: 1px 8px;
     selection-background-color: {selection};
     selection-color: {on_selection};
 }}
-QTextEdit, QPlainTextEdit {{ border-radius: {r_m}px; }}
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QTextEdit:focus {{
-    border: 1px solid {primary};
+QLineEdit:hover, QSpinBox:hover, QComboBox:hover, QTextEdit:hover, QPlainTextEdit:hover {{
+    background-color: {field_hover}; border-color: {field_edge_hover};
+}}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QTextEdit:focus, QPlainTextEdit:focus {{
+    border: 1px solid {primary_edge};
+}}
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled, QTextEdit:disabled, QPlainTextEdit:disabled {{
+    background-color: {field_disabled}; color: {on_surface_dim}; border-color: {hairline};
 }}
 /* プルダウンであることが一目で分かるように ▼ を必ず描く（r86、ユーザー指示）。
    Qt の QSS は subcontrol に文字を置けないため、border で三角形を作る。
@@ -455,9 +476,9 @@ QComboBox::down-arrow {{
 QComboBox::down-arrow:disabled {{ image: url("{arrow_png_dim}"); }}
 QComboBox::down-arrow:on {{ margin-top: 1px; }}
 QComboBox QAbstractItemView {{
-    background-color: {surface_high};
+    background-color: {card_top};
     color: {on_surface};
-    border: 1px solid {hairline};
+    border: 1px solid {field_edge};
     border-radius: {r_s}px;
     padding: 3px;
     outline: none;
@@ -478,10 +499,11 @@ QComboBox QAbstractItemView::item:selected {{
 
 /* ---------- Item views (browser / tree / list) ---------- */
 QTreeView, QListView, QColumnView, QTableView, QListWidget, QTreeWidget, QTableWidget {{
-    background-color: {surface};
-    alternate-background-color: {surface_low};
+    background-color: {surface_low};
+    alternate-background-color: {card_top};
+    gridline-color: {hairline};
     border: 1px solid {hairline};
-    border-radius: {r_s}px;
+    border-radius: {r_i}px;
     outline: 0;
 }}
 QTreeView::item {{ min-height: {tree_row_h}px; border-radius: {r_s}px; }}
@@ -505,8 +527,8 @@ QTreeWidget::item:selected:!active {{
     color: {on_selection_open};
 }}
 QHeaderView::section {{
-    background-color: {surface_low};
-    color: {on_surface_variant};
+    background-color: {card_top};
+    color: {on_surface_dim};
     border: none;
     border-bottom: 1px solid {hairline};
     padding: 4px 8px;
@@ -545,49 +567,52 @@ QSplitter#mfmAddressSplit::handle:horizontal:hover {{
 
 /* ---------- Tabs ---------- */
 QTabWidget::pane {{
-    border: 1px solid {outline_variant};
-    border-radius: {r_s}px;
-    top: -1px;
+    border: none;
+    border-top: 1px solid {hairline};
 }}
 QTabBar::tab {{
     background: transparent;
-    color: {on_surface_variant};
-    padding: 6px 16px;
+    color: {on_surface_dim};
+    padding: 6px 14px;
+    border: none;
     border-bottom: 2px solid transparent;
+    font-weight: {w_strong};
 }}
-QTabBar::tab:hover {{ background-color: {hover}; }}
+QTabBar::tab:hover {{ color: {on_surface}; }}
 QTabBar::tab:selected {{
     color: {on_surface};
-    border-bottom: 2px solid {on_surface};
-    font-weight: {w_strong};
+    border-bottom: 2px solid {primary_edge};
 }}
 
 /* ---------- Menus ---------- */
 QMenuBar {{ background-color: {surface_low}; }}
-QMenuBar::item {{ padding: 4px 10px; border-radius: {r_s}px; }}
+QMenuBar::item {{ padding: 4px 6px; border-radius: {r_s}px; }}
 QMenuBar::item:selected {{ background-color: {hover}; }}
-QMenu {{
-    background-color: {surface_high};
-    border: 1px solid {hairline};
-    border-radius: {r_m}px;
+QMenu {{ icon-size: 16px;
+    background-color: {card_top};
+    border: 1px solid {field_edge};
+    border-radius: {r_i}px;
     padding: 6px;
 }}
 QMenu::item {{ padding: 5px 24px 5px 12px; border-radius: {r_s}px; }}
-QMenu::item:selected {{ background-color: {selection}; color: {on_selection}; }}
+QMenu::item:selected {{ background-color: {fill_subtle_hover}; color: {on_surface}; }}
+QMenu::item:disabled {{ color: {on_surface_dim}; background-color: transparent; }}
 QMenu::separator {{ height: 1px; background: {hairline}; margin: 4px 8px; }}
 
 /* ---------- Scrollbars ---------- */
-QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
-QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0; }}
+QScrollBar:vertical {{ background: transparent; width: 11px; margin: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: 11px; margin: 0; }}
 QScrollBar::handle {{
-    background: {outline};
+    background: {fill_subtle_pressed};
     border-radius: 5px;
-    min-height: 24px;
-    min-width: 24px;
+    min-height: 28px;
+    min-width: 28px;
 }}
-QScrollBar::handle:hover {{ background: {on_surface_dim}; }}
+QScrollBar::handle:hover {{ background: {field_edge_hover}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+/* 縦横のバーが両方出た時の角。何も書かないと黒い枠の四角が残る（2026-12-26） */
+QAbstractScrollArea::corner {{ background: transparent; border: none; }}
 
 /* ---------- Status bar / tooltips ---------- */
 QStatusBar {{
@@ -596,26 +621,35 @@ QStatusBar {{
     font-size: {label_px}px;
 }}
 QToolTip {{
-    background-color: {surface_high};
+    background-color: {card_top};
     color: {on_surface};
-    border: 1px solid {hairline};
-    border-radius: {r_s}px;
-    padding: 4px 8px;
+    border: 1px solid {field_edge};
+    padding: 5px 9px;
 }}
 
 /* ---------- Misc ---------- */
 QGroupBox {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {card_top}, stop:1 {card_bottom});
     border: 1px solid {hairline};
     border-radius: {r_m}px;
     margin-top: 10px;
-    padding-top: 6px;
-    font-weight: {w_strong};
+    padding: 12px 10px 8px 10px;
 }}
 QGroupBox::title {{
     subcontrol-origin: margin;
-    left: 8px;
-    padding: 0 4px;
-    color: {on_surface_variant};
+    subcontrol-position: top left;
+    left: 12px;
+    padding: 0 6px;
+    color: {on_surface_dim};
+    background-color: {surface};
+    font-size: {label_px}px;
+}}
+QScrollArea {{ border: none; background: transparent; }}
+QSlider::groove:horizontal {{ height: 4px; background: {field_edge}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {primary}; border-radius: 2px; }}
+QSlider::handle:horizontal {{
+    width: 14px; height: 14px; margin: -6px 0; border-radius: 7px;
+    background: {on_surface}; border: 2px solid {primary};
 }}
 QProgressBar {{
     background-color: {surface_low};
@@ -633,24 +667,21 @@ QSpinBox, QDoubleSpinBox {{ padding-right: 20px; }}
 QSpinBox::up-button, QDoubleSpinBox::up-button,
 QSpinBox::down-button, QDoubleSpinBox::down-button {{
     subcontrol-origin: border;
-    background-color: {fill_subtle};
+    background-color: transparent;
     border: none;
-    border-left: 1px solid {hairline};
     width: 18px;
 }}
 QSpinBox::up-button, QDoubleSpinBox::up-button {{
     subcontrol-position: top right;
-    margin: 1px 1px 0 0;
-    border-top-right-radius: {r_pill}px;
+    margin: 2px 2px 0 0;
 }}
 QSpinBox::down-button, QDoubleSpinBox::down-button {{
     subcontrol-position: bottom right;
-    margin: 0 1px 1px 0;
-    border-bottom-right-radius: {r_pill}px;
+    margin: 0 2px 2px 0;
 }}
 QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
 QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
-    background-color: {fill_subtle_hover};
+    background-color: {fill_subtle_pressed};
 }}
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
     image: url("{arrow_png_up}"); width: 9px; height: 6px;
@@ -667,39 +698,42 @@ QSpinBox::down-arrow:off, QDoubleSpinBox::down-arrow:off {{
     image: url("{arrow_png_dim}");
 }}
 
-/* ---------- チェックボックス / ラジオ（r119）----------
-   既定のままだと暗い面に暗い枠で «ただの文字» に見える
-   （ユーザー報告 2026-10-01）。枠をはっきり描き、ON は塗りつぶす。 */
-QCheckBox::indicator, QRadioButton::indicator {{
-    width: 16px; height: 16px;
-    background-color: {fill_subtle};
+/* ---------- ON / OFF はトグルスイッチ。一覧の行の中だけ小さな四角 ---------- */
+QCheckBox {{ color: {on_surface}; background: transparent; spacing: 8px; }}
+QCheckBox:disabled {{ color: {on_surface_dim}; }}
+QCheckBox::indicator {{ width: 42px; height: 22px; image: url("{sw_off}"); }}
+QCheckBox::indicator:hover {{ image: url("{sw_off_h}"); }}
+QCheckBox::indicator:checked {{ image: url("{sw_on}"); }}
+QCheckBox::indicator:checked:hover {{ image: url("{sw_on_h}"); }}
+QCheckBox::indicator:disabled {{ image: url("{sw_off_d}"); }}
+QCheckBox::indicator:checked:disabled {{ image: url("{sw_on_d}"); }}
+QTreeView::indicator, QListView::indicator, QTableView::indicator,
+QMenu::indicator, QCheckBox#rowCheck::indicator, QRadioButton::indicator {{
+    width: 14px; height: 14px;
     border: 1px solid {on_surface_variant};
+    border-radius: 4px;
+    background-color: {field};
+    image: none;
 }}
-QCheckBox::indicator {{ border-radius: {r_s}px; }}
+QMenu::indicator {{ left: 6px; }}
 QRadioButton::indicator {{ border-radius: 8px; }}
-QCheckBox::indicator:hover, QRadioButton::indicator:hover {{
-    border-color: {primary};
-    background-color: {fill_subtle_hover};
-}}
-QCheckBox::indicator:checked {{
+QTreeView::indicator:hover, QListView::indicator:hover, QTableView::indicator:hover,
+QCheckBox#rowCheck::indicator:hover, QRadioButton::indicator:hover {{ border-color: {primary_edge}; }}
+QTreeView::indicator:checked, QListView::indicator:checked, QTableView::indicator:checked,
+QMenu::indicator:checked, QCheckBox#rowCheck::indicator:checked {{
     background-color: {primary};
-    border-color: {primary};
+    border-color: {primary_edge};
     image: url("{check_png}");
 }}
-QCheckBox::indicator:indeterminate {{
+QTreeView::indicator:indeterminate, QListView::indicator:indeterminate,
+QCheckBox#rowCheck::indicator:indeterminate {{
     background-color: {primary};
-    border-color: {primary};
+    border-color: {primary_edge};
     image: url("{dash_png}");
 }}
-QRadioButton::indicator:checked {{
-    background-color: {primary};
-    border: 4px solid {fill_subtle};
-}}
-QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{
-    border-color: {hairline};
-    background-color: {surface_low};
-}}
-QCheckBox::indicator:checked:disabled {{ image: url("{check_png_dim}"); }}
+QCheckBox#rowCheck::indicator:disabled {{ border-color: {hairline}; background-color: {field_disabled}; }}
+QCheckBox#rowCheck::indicator:checked:disabled {{ image: url("{check_png_dim}"); }}
+QRadioButton::indicator:checked {{ background-color: {primary}; border: 4px solid {field}; }}
 
 /* =====================================================================
    視認性の階層（r56）。objectName で面を分ける:
@@ -728,7 +762,7 @@ QFrame#mfmBrowserToolbar {{ background-color: {plane_focus}; border: none; }}
 QLineEdit#mfmInlineRename {{
     background-color: {surface_high};
     color: {on_surface};
-    border: 1px solid {primary};
+    border: 1px solid {primary_edge};
     border-radius: 4px;
     padding: 0px 4px;
     min-height: 0px;
@@ -751,10 +785,10 @@ QWidget#mfmSidePanel, QWidget#mfmPresetBar {{ background-color: {plane_side}; }}
 /* 3) ヘッダ（メニューバー＋右肩ウィジェット） */
 QMenuBar {{
     background-color: {plane_header};
-    color: {on_surface_dim};
-    border-bottom: 1px solid {hairline};
+    color: {on_surface_variant};
+    border: none;
 }}
-QMenuBar::item {{ color: {on_surface_dim}; }}
+QMenuBar::item {{ color: {on_surface_variant}; }}
 QMenuBar::item:selected {{ background-color: {hover}; color: {on_surface}; }}
 QWidget#mfmHeaderCorner {{ background-color: {plane_header}; }}
 /* ヘッダ中央の DCC ブロック／右端の動作ブロック（r67）: ヘッダと同じ面 */
@@ -764,7 +798,7 @@ QWidget#mfmDccBlock, QWidget#mfmActionBlock {{ background-color: {plane_header};
     color: {on_surface_variant};
     border: 1px solid {hairline};
     font-size: {label_px}px;
-    min-height: 20px;
+    min-height: 23px;
     padding: 0px 6px;
 }}
 #mfmDccBlock QComboBox:hover, #mfmActionBlock QComboBox:hover {{ background-color: {fill_subtle}; }}
@@ -784,7 +818,7 @@ QToolButton#mfmDccBadge {{ font-weight: {w_strong}; color: {on_surface_dim}; }}
 QToolButton#mfmDccBadge[active="1"] {{
     color: {on_primary_container};
     background-color: {cta_tint};
-    border: 1px solid {primary};
+    border: 1px solid {primary_edge};
 }}
 #mfmHeaderCorner QLabel {{ color: {on_surface_dim}; font-size: {label_px}px; }}
 #mfmHeaderCorner QComboBox {{
@@ -792,53 +826,52 @@ QToolButton#mfmDccBadge[active="1"] {{
     color: {on_surface_variant};
     border: 1px solid {hairline};
     font-size: {label_px}px;
-    min-height: 22px;
+    min-height: 23px;
+    padding: 0px 6px;
 }}
 #mfmHeaderCorner QComboBox:hover {{ background-color: {fill_subtle}; }}
 #mfmHeaderCorner QToolButton {{ color: {on_surface_dim}; }}
-/* 起動CTA: 唯一の有彩色だが、ヘッダは沈める階層なので «ティント＋枠» に抑える */
+/* 起動: ヘッダでいちばん大事な操作 */
 QPushButton#mfmLaunchCta {{
-    background-color: {cta_tint};
-    color: {on_primary_container};
-    border: 1px solid {primary};
+    background-color: {primary};
+    color: {on_primary};
+    border: 1px solid {primary_edge};
     border-radius: {r_pill}px;
     font-weight: {w_strong};
     padding: 1px 14px;
-    min-height: 22px;
+    min-height: 24px;
 }}
-QPushButton#mfmLaunchCta:hover {{ background-color: {cta_tint_hover}; }}
-QPushButton#mfmLaunchCta:pressed {{ background-color: {primary}; color: {on_primary}; }}
-/* 2026-12-12: 新しい版がある時だけ «ヘルプ» の右に出る Update ボタン */
-QToolButton#mfmUpdateBtn {{
-    background-color: {primary};
-    color: {on_primary};
-    border: none;
+QPushButton#mfmLaunchCta:hover {{ background-color: {primary_hover}; }}
+QPushButton#mfmLaunchCta:pressed {{ background-color: {primary_pressed}; }}
+/* 2026-12-12: 新しい版がある時だけシーンクリーンアップの左に出る Update ボタン（注意・更新の色の線と文字） */
+#mfmHeaderCorner QToolButton#mfmUpdateBtn {{
+    background-color: transparent;
+    color: {status_busy};
+    border: 1px solid {status_busy};
     border-radius: 9px;
     font-weight: {w_strong};
-    padding: 0px 12px;
-    margin: 3px 6px;
-    min-height: 18px;
+    padding: 0px 10px;
+    min-height: 20px;
 }}
-QToolButton#mfmUpdateBtn:hover {{ background-color: {cta_tint_hover}; color: {on_primary_container}; }}
+#mfmHeaderCorner QToolButton#mfmUpdateBtn:hover {{ background-color: {fill_subtle}; }}
 """.format(**v)
-    return qss
+    return dcss(qss)
 
 
 # ---------------------------------------------------------------------------
 # Application entry
 # ---------------------------------------------------------------------------
 
-def apply_theme(app, mode="dark"):
-    """
-    QApplication にテーマを適用する。
-    Fusion スタイル + トークン由来 QPalette + 生成 QSS の3点セット。
-    実行時の再呼び出し（テーマ切替）にも対応。
-    """
-    from core.compat import QPalette, QColor
+def apply_to_window(win, mode=None):
+    """Maya の中では、アプリ全体ではなく MFM の窓にだけ見た目を当てる（子の窓へも伝わる）。"""
+    mode = resolve_mode(mode or _current_mode)
+    win.setPalette(make_palette(mode))
+    win.setStyleSheet(build_qss(mode))
 
-    global _current_mode
-    mode = resolve_mode(mode)         # r134: "system" をここで解く
-    _current_mode = mode
+
+def make_palette(mode):
+    """トークンから QPalette を作る。"""
+    from core.compat import QPalette, QColor
     c = get_colors(mode)
 
     def qc(value):
@@ -859,9 +892,20 @@ def apply_theme(app, mode="dark"):
     palette.setColor(QPalette.Link,            qc(c["primary"]))
     palette.setColor(QPalette.Highlight,       qc(c["selection"]))
     palette.setColor(QPalette.HighlightedText, qc(c["on_selection"]))
+    return palette
 
+
+def apply_theme(app, mode="dark"):
+    """
+    QApplication にテーマを適用する。
+    Fusion スタイル + トークン由来 QPalette + 生成 QSS の3点セット。
+    実行時の再呼び出し（テーマ切替）にも対応。
+    """
+    global _current_mode
+    mode = resolve_mode(mode)         # r134: "system" をここで解く
+    _current_mode = mode
     app.setStyle("Fusion")
-    app.setPalette(palette)
+    app.setPalette(make_palette(mode))
     app.setStyleSheet(build_qss(mode))
 
 

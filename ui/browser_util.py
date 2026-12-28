@@ -27,6 +27,23 @@ def _cursor_over_maya_window() -> bool:
     return _cursor_over_dcc_window() == "maya"
 
 
+def _cursor_window_pid() -> int:
+    """マウスカーソル直下のウィンドウのプロセス。分からない時は 0。"""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        pt, pid = wt.POINT(), wt.DWORD(0)
+        u32 = ctypes.windll.user32
+        if u32.GetCursorPos(ctypes.byref(pt)):
+            u32.GetWindowThreadProcessId(u32.WindowFromPoint(pt), ctypes.byref(pid))
+        return int(pid.value)
+    except Exception as _e:
+        _swallow(_e, "ui/browser_util.py _cursor_window_pid")
+        return 0
+
+
 def _cursor_over_dcc_window():
     """マウスカーソル直下のウィンドウのプロセスが DCC なら "maya" / "blender"、
     それ以外は None（Windows専用）。D&D終了時に «どこへドロップされたか» を
@@ -163,6 +180,7 @@ class _SafeIconProvider(QFileIconProvider):
     - exe / lnk / url / ico: 個別抽出・リンク解決を伴うため汎用ファイルアイコン
     QFileSystemModel は収集スレッドから icon() を呼ぶので、キャッシュはロックで守る。"""
 
+    IDLE_SEC = 30.0      # 仕事が無ければスレッドを終える（Maya の中で入れ直しても増えない）
     _GENERIC_EXT = {"exe", "lnk", "url", "ico", "scr", "dll", "cpl", "msi"}
 
     def __init__(self):
@@ -180,8 +198,7 @@ class _SafeIconProvider(QFileIconProvider):
         self._isdir = {}
         self._asking = set()
         self._ask = _queue.Queue()
-        threading.Thread(target=self._isdir_worker, daemon=True,
-                         name="mfm-icon-isdir").start()
+        self._isdir_busy = [False]      # 調べるスレッドが動いているか
 
     def _generic(self, kind):
         try:
@@ -217,23 +234,38 @@ class _SafeIconProvider(QFileIconProvider):
             if known is None and path not in self._asking:
                 self._asking.add(path)
                 self._ask.put(path)
+                if not self._isdir_busy[0]:
+                    self._isdir_busy[0] = True
+                    # self は渡さない: Qt の部品を裏のスレッドが持つと、消える時に落ちる
+                    threading.Thread(target=self._isdir_worker, daemon=True, name="mfm-icon-isdir",
+                                     args=(self._ask, self._lock, self._isdir, self._asking,
+                                           self._isdir_busy, self.IDLE_SEC)).start()
         if known is not None:
             return known
         return not has_ext              # 仮の答え（拡張子が無ければフォルダ）
 
-    def _isdir_worker(self):
+    @staticmethod
+    def _isdir_worker(ask, lock, isdir, asking, busy, idle):
         import os
+        import queue as _queue
         while True:
-            path = self._ask.get()
+            try:
+                path = ask.get(timeout=idle)
+            except _queue.Empty:
+                with lock:
+                    if ask.empty():
+                        busy[0] = False
+                        return
+                continue
             try:
                 v = os.path.isdir(path)
             except OSError:
                 v = False
-            with self._lock:
-                self._isdir[path] = v
-                self._asking.discard(path)
-                if len(self._isdir) > 20000:
-                    self._isdir.clear()   # 覚えすぎない
+            with lock:
+                isdir[path] = v
+                asking.discard(path)
+                if len(isdir) > 20000:
+                    isdir.clear()         # 覚えすぎない
 
     def type(self, info):
         """«種類» の文字列。**I/O もシェル呼び出しもしない**（r146）。

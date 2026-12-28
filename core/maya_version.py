@@ -15,6 +15,9 @@ import platform
 from pathlib import Path
 from typing import Optional, List, Dict
 
+from core import child_launch as _cl
+from core.i18n import tr
+
 # ---------------------------------------------------------------------------
 # Platform-specific Maya install roots
 # ---------------------------------------------------------------------------
@@ -359,7 +362,10 @@ def strip_frozen_env(env: Dict[str, str]) -> Dict[str, str]:
         別版の Qt・DLL を探しに行く
       * _PYI_* の環境変数
       * 作業フォルダが Manager のインストール先（launch_maya で Maya の bin にする）
-    «DLL を探す場所»（SetDllDirectoryW）は引き継がれていなかった（診断で空）。
+    «DLL を探す場所»（SetDllDirectoryW）は環境変数では外せず、**子へ引き継がれる**。
+    2026-11-21 の診断で空だったので引き継がれないと書いていたが、2026-12-26 の実測
+    （同じ起動方法の子で GetDllDirectoryW を確認・Maya 2027 が展開先の VCRUNTIME140.dll
+    を読み込んでいた）で誤りと分かった。起動は必ず core/child_launch.py を通す。
     """
     for k in list(env):
         if k.upper().startswith(("_PYI_", "_MEIPASS")):
@@ -597,7 +603,9 @@ def launch_maya(installation: MayaInstallation,
                 command_port: Optional[int] = None,
                 clean_env: bool = True,
                 env_extra: Optional[Dict[str, str]] = None,
-                wrapper: str = "") -> subprocess.Popen:
+                wrapper: str = "",
+                creationflags: int = 0,
+                hidden: bool = False) -> subprocess.Popen:
     """
     Launch Maya as a detached subprocess.
 
@@ -609,6 +617,8 @@ def launch_maya(installation: MayaInstallation,
     wrapper:      maya.exe の代わりに走らせる .bat / .exe（r146）。
                   {exe} {file} {port} を書けばその位置へ差し込む。
                   書かなければ «ラッパー maya.exe» の順で繋ぐ。
+    creationflags: 普段の値に足すフラグ（裏起動の優先度など。core/standby.py）。
+    hidden:       最初の窓（スプラッシュ）を出さずに起動する（裏起動）。
     Returns the Popen object (already detached).
     """
     if not installation.is_available:
@@ -626,7 +636,7 @@ def launch_maya(installation: MayaInstallation,
                 and not os.path.isfile(target):
             # 黙って何も起きないのが一番困る（ユーザー報告 2026-10-31）
             launch_log("launch: wrapper not found: %s" % target)
-            raise FileNotFoundError("Wrapper not found / ラッパーが見つかりません: %s" % target)
+            raise FileNotFoundError(tr("ラッパーが見つかりません: %s", "Wrapper not found: %s") % target)
     else:
         cmd = [exe]
         wrapper_took_file = False
@@ -653,6 +663,12 @@ def launch_maya(installation: MayaInstallation,
         os.path.splitext(cmd[2])[1].lower() in (".bat", ".cmd")
     if system == "Windows":
         kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        kwargs["creationflags"] |= creationflags
+        if hidden:
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 0
+            kwargs["startupinfo"] = si
     else:
         kwargs["start_new_session"] = True
 
@@ -671,7 +687,7 @@ def launch_maya(installation: MayaInstallation,
                 launch_log("warning: RedirectionGuard が有効な Manager から起動（Maya へ引き継がれる）")
         except Exception:
             pass
-        return subprocess.Popen(cmd, **kwargs)
+        return _cl.popen(cmd, **kwargs)
 
     # ── ラッパーの .bat（r146、ユーザー報告 2026-10-31）──────────────
     # * コマンドラインは自前で組む（_windows_cmdline の説明を参照）
@@ -688,7 +704,7 @@ def launch_maya(installation: MayaInstallation,
         kwargs["cwd"] = bat_dir
     if system == "Windows":
         kwargs["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                                   | subprocess.CREATE_NEW_PROCESS_GROUP)
+                                   | subprocess.CREATE_NEW_PROCESS_GROUP | creationflags)
     launch_log("launch (wrapper): %s  [cwd=%s]" % (line, kwargs.get("cwd", "")))
     out_f = None
     lp = _launch_log_path()
@@ -703,9 +719,9 @@ def launch_maya(installation: MayaInstallation,
     kwargs["stdin"] = subprocess.DEVNULL
     try:
         if system == "Windows":
-            proc = subprocess.Popen(line, **kwargs)
+            proc = _cl.popen(line, **kwargs)
         else:
-            proc = subprocess.Popen(cmd, **kwargs)
+            proc = _cl.popen(cmd, **kwargs)
     finally:
         if out_f is not None:
             out_f.close()

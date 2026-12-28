@@ -3,6 +3,8 @@
 
 ThumbnailDelegate: サムネイルと代替アイコンの描画
 StatusBadgeDelegate: Git/SVN/Perforce/クラウドの状態バッジ"""
+from core.own_theme import qss_vars
+from core.ui_scale import Dpx, dpx
 from core.diag import swallow as _swallow  # r112
 
 import os
@@ -113,7 +115,7 @@ def _paint_expanded_mark(painter, option, index, is_expanded_fn):
     hl.setAlpha(46)
     painter.fillRect(r, hl)
     hl.setAlpha(150)
-    painter.fillRect(r.left(), r.top(), 3, r.height(), hl)
+    painter.fillRect(r.left(), r.top(), dpx(3), r.height(), hl)
     painter.restore()
 
 
@@ -140,8 +142,8 @@ class ThumbnailDelegate(QStyledItemDelegate):
         # 同じデリゲートをそのまま使える。
         self._path_of_index = path_of_index
 
-    _PAD = 4
-    _TEXT_H = 26        # アイコン表示時に名前へ割く高さ（2行分）
+    _PAD = Dpx(4)
+    _TEXT_H = Dpx(26)        # アイコン表示時に名前へ割く高さ（2行分）
 
     def _icon_mode(self, option) -> bool:
         """アイコン（グリッド）表示か。QListView.IconMode のときは
@@ -161,9 +163,9 @@ class ThumbnailDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index) -> QSize:
         if self._icon_mode(option):
-            return QSize(self._thumb_size + self._PAD * 2 + 10,
+            return QSize(self._thumb_size + self._PAD * 2 + dpx(10),
                          self._thumb_size + self._PAD * 2 + self._TEXT_H)
-        return QSize(self._thumb_size + 8, self._thumb_size + 8)
+        return QSize(self._thumb_size + dpx(8), self._thumb_size + dpx(8))
 
     def _fallback_pixmap(self, index, side: int):
         """サムネイルが «まだ無い/作れない» ときに必ず出す代替の絵。
@@ -213,7 +215,6 @@ class ThumbnailDelegate(QStyledItemDelegate):
     @_safe_paint
     def paint(self, painter: QPainter, option, index: QModelIndex):
         self.initStyleOption(option, index)
-        from core.theme_engine import qss_vars
         tv = qss_vars()
         icon_mode = self._icon_mode(option)
         pad = self._PAD
@@ -228,15 +229,15 @@ class ThumbnailDelegate(QStyledItemDelegate):
             side = max(16, min(self._thumb_size,
                                r.width() - pad * 2, r.height() - pad * 2 - self._TEXT_H))
             img_rect = QRect(r.x() + (r.width() - side) // 2, r.y() + pad, side, side)
-            text_rect = QRect(r.x() + 2, img_rect.bottom() + 2,
-                              r.width() - 4, max(12, r.bottom() - img_rect.bottom() - 4))
+            text_rect = QRect(r.x() + dpx(2), img_rect.bottom() + dpx(2),
+                              r.width() - dpx(4), max(dpx(12), r.bottom() - img_rect.bottom() - dpx(4)))
             text_flags = Qt.AlignHCenter | Qt.AlignTop
             elide = Qt.ElideMiddle
         else:
             side = max(16, min(self._thumb_size, r.height() - pad * 2))
             img_rect = QRect(r.x() + pad, r.y() + (r.height() - side) // 2, side, side)
-            text_rect = QRect(img_rect.right() + 8, r.y() + pad,
-                              max(10, r.right() - img_rect.right() - 12),
+            text_rect = QRect(img_rect.right() + dpx(8), r.y() + pad,
+                              max(10, r.right() - img_rect.right() - dpx(12)),
                               r.height() - pad * 2)
             text_flags = Qt.AlignVCenter | Qt.AlignLeft
             elide = Qt.ElideMiddle
@@ -414,37 +415,52 @@ class _FileOpNotifier(QObject):
     finished = Signal(object, str)
 
 
-_INTEG_RESULT_CONNECTED = False
-
-
 def _on_integration_action_finished(ok: bool, label: str, msg: str):
     """連携 CLI 操作の結果（manager.action_finished、UIスレッドで受信。r58）。
     失敗は p4 等のメッセージをそのままダイアログで示す（黙殺しない）。
     成功はステータスバーへ。直後に表示中フォルダの状態を再取得してバッジを更新。
     複数エリアがあっても受け手はこの関数1つ（重複ダイアログ防止）。"""
     try:
-        from core.compat import QApplication
-        win = QApplication.activeWindow()
+        # Maya の窓やほかのツールの窓ではなく、MFM の窓に知らせる（2026-12-26）
+        from ui.own_windows import panels
+        own = panels()
+        wins = [p.window() for p in own]
+        win = next((w for w in wins if w.isActiveWindow()),
+                   next((w for w in wins if w.isVisible()), None))
         if ok:
             sb = getattr(win, "statusBar", None)
             if callable(sb):
-                sb().showMessage("⎇ %s — %s" % (label, msg), 8000)
+                sb().showMessage("%s — %s" % (label, msg), 8000)
         else:
-            QMessageBox.warning(win, "⎇ %s" % label, msg)
+            QMessageBox.warning(win, label, msg)
         # 表示中の全ブラウザの状態を更新
         from core.integrations import get_manager
-        # r111: BrowserPanel は上位モジュール。トップレベルで import すると
-        # 循環するため、ここで遅延解決する（分割時に取りこぼしていた）
-        from ui.browser_panel import BrowserPanel
         mgr = get_manager()
-        for w in QApplication.allWidgets():
-            if isinstance(w, BrowserPanel):
-                try:
-                    mgr.refresh(w._current_path)
-                except Exception as _e:
-                    _swallow(_e, "ui/browser_delegates.py:378 _on_integration_action_finished")
+        for w in own:
+            try:
+                mgr.refresh(w._current_path)
+            except Exception as _e:
+                _swallow(_e, "ui/browser_delegates.py:378 _on_integration_action_finished")
     except Exception as e:
         _mfm_log("integration result error: %r" % (e,))
+
+
+class _ActionReceiver(QObject):
+    """連携の操作結果の受け手。関数へ直に繋ぐと、接続 → 関数 → このモジュール → manager → 接続 と
+    輪になり、Maya の中で入れ直した前の版が丸ごと残り続ける。QObject のメソッドなら弱く持たれる。"""
+
+    def on_finished(self, ok, label, msg):
+        _on_integration_action_finished(ok, label, msg)
+
+
+_ACTION_RECEIVER = None
+
+
+def connect_action_results(mgr):
+    global _ACTION_RECEIVER
+    if _ACTION_RECEIVER is None:
+        _ACTION_RECEIVER = _ActionReceiver()
+        mgr.action_finished.connect(_ACTION_RECEIVER.on_finished)
 
 
 def _badge_tooltip(provider_key: str, state: str, is_dir: bool = False) -> str:
@@ -478,12 +494,31 @@ def _folder_icon():
     return _FOLDER_ICON[0]
 
 
+_BIG_ICONS = {}
+
+
+def _grow_icon(icon, side: int):
+    """小さい絵しか無いアイコンを side まで拡大したもの。足りていれば None。
+
+    QIcon は拡大しない。Maya の中のフォルダの絵は 24px だけなので、大きさを
+    上げてもフォルダだけ小さく残っていた（2026-12-26）。"""
+    got = icon.actualSize(QSize(side, side))
+    if got.isEmpty() or max(got.width(), got.height()) >= side:
+        return None
+    key = (icon.cacheKey(), side)
+    if key not in _BIG_ICONS:
+        if len(_BIG_ICONS) > 256:
+            _BIG_ICONS.clear()
+        _BIG_ICONS[key] = QIcon(ThumbnailDelegate._fit(icon.pixmap(got), side))
+    return _BIG_ICONS[key]
+
+
 class StatusBadgeDelegate(QStyledItemDelegate):
     """通常描画の後、連携状態があればアイコン右下にバッジを重ねる。
     状態は IntegrationManager の辞書参照のみ（描画中に I/O しない）。
     is_dir_of_index はプロキシindex→フォルダ判定（I/Oなし、_is_dir_index）。"""
 
-    PNG_SIZE = 12   # 16px アイコンの右下に重ねる P4V 風バッジの描画サイズ
+    PNG_SIZE = Dpx(12)   # 16px アイコンの右下に重ねる P4V 風バッジの描画サイズ
 
     def __init__(self, path_of_index, parent=None, is_dir_of_index=None,
                  is_expanded_index=None):
@@ -514,7 +549,19 @@ class StatusBadgeDelegate(QStyledItemDelegate):
         最初に受け取ったアイコンを持ち続けるため直らなかった。描く時に、モデルが
         既に持っている «フォルダかどうか»（I/O なし）でフォルダの絵に差し替える。
         «.» を含む名前だけを見るので、普通の名前の描画には足さない。"""
+        side = option.decorationSize.width()
         super().initStyleOption(option, index)
+        self._fix_folder(option, index)
+        if side > 16:                  # 普段の大きさでは何も足さない
+            try:
+                big = _grow_icon(option.icon, side)
+                if big is not None:
+                    option.icon = big
+                    option.decorationSize = QSize(side, side)
+            except Exception as _e:
+                _swallow(_e, "ui/browser_delegates.py StatusBadgeDelegate(grow)")
+
+    def _fix_folder(self, option, index):
         if self._is_dir_of_index is None:
             return
         try:
@@ -550,11 +597,11 @@ class StatusBadgeDelegate(QStyledItemDelegate):
             if not kind:
                 return
             r = option.rect
-            dec = option.decorationSize.width() if option.decorationSize.isValid() else 16
+            dec = option.decorationSize.width() if option.decorationSize.isValid() else dpx(16)
             if kind[0] == "png":
                 pm = _badge_pixmap(kind[1])
                 s = self.PNG_SIZE
-                x = r.left() + min(dec, 18) - s + 4
+                x = r.left() + min(dec, dpx(18)) - s + 4
                 y = r.bottom() - s + 1
                 painter.save()
                 painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
@@ -562,11 +609,10 @@ class StatusBadgeDelegate(QStyledItemDelegate):
                 painter.restore()
                 return
             role, glyph, _tip = kind[1]
-            from core.theme_engine import qss_vars
             tv = qss_vars()
-            size = 9
+            size = dpx(9)
             # アイコン（左端 decorationSize）の右下に重ねる
-            x = r.left() + min(dec, 18) - 3
+            x = r.left() + min(dec, dpx(18)) - 3
             y = r.bottom() - size + 1
             painter.save()
             painter.setRenderHint(QPainter.Antialiasing, True)
@@ -574,7 +620,7 @@ class StatusBadgeDelegate(QStyledItemDelegate):
             painter.setBrush(QColor(tv.get(role, tv["status_muted"])))
             painter.drawEllipse(x, y, size, size)
             f = painter.font()
-            f.setPixelSize(7)
+            f.setPixelSize(dpx(7))
             f.setBold(True)
             painter.setFont(f)
             painter.setPen(QColor(tv["on_primary"]))

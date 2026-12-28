@@ -85,12 +85,115 @@ check(not got2, "2 つ目は関所を取れない（＝起動させない）")
 
 # 2 つ目からの «前に出て» が 1 つ目に届く
 raised = []
-first.set_second_launch_handler(lambda: raised.append(1))
-second.notify_existing()
-app.processEvents()
+first.set_second_launch_handler(lambda granted: raised.append(granted))
 QTest.qWait(300)
-app.processEvents()
-check(raised, "2 つ目の起動が 1 つ目に伝わる（既存ウィンドウを前面に）")
+check(not raised, "«いるか» を見ただけでは前へ出ようとしない（権利をもらう前に動かない）")
+
+# 本物の別プロセスを 2 つ目にする。前面は動かさない（権利を渡す所は相手の番号を控えるだけ）
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
+
+CHILD = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from core.compat import QApplication
+app = QApplication([])
+from core import win_front
+from core.single_instance import SingleInstance
+got = []
+win_front.allow = lambda pid: got.append(pid) or True
+s = SingleInstance(sys.argv[2])
+print(s.acquire(), s.notify_existing(), got)
+"""
+base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def launch_again(wait_events):
+    del raised[:]
+    p = subprocess.Popen([sys.executable, "-c", CHILD, base, key], stdout=subprocess.PIPE,
+                         creationflags=0x08000000 if os.name == "nt" else 0)
+    end = time.time() + (30 if wait_events else 4)
+    while p.poll() is None and time.time() < end:
+        if wait_events:
+            QTest.qWait(20)
+        else:
+            time.sleep(0.05)             # 1 つ目が忙しい（イベントを処理しない）
+    before = len(raised)
+    end = time.time() + 15
+    while p.poll() is None and time.time() < end:
+        QTest.qWait(20)
+    QTest.qWait(200)
+    return p.stdout.read().decode("utf-8", "replace").strip(), before
+
+
+out, _n = launch_again(True)
+want = [os.getpid()] if os.name == "nt" else [0]
+check(out == "False True %r" % want, "2 つ目が、窓を持つ 1 つ目の pid に権利を渡す（%s）" % out)
+check(raised == [True], "2 つ目の起動が 1 つ目に 1 回だけ伝わる（%r）" % raised)
+out, before = launch_again(False)
+check(before == 0 and raised == [True] and out.startswith("False True"),
+      "1 つ目が 4 秒ふさがっていても、手が空いた時に 1 回伝わる（%s %r）" % (out, raised))
+
+
+# ── 3b) 前へ出す所。前面にいるか・重なりを変える所は差し替える ─────────
+from core import win_front  # noqa: E402
+from core.compat import QDialog, QWidget, Qt  # noqa: E402
+
+mine, moved = [False], []
+win_front.foreground_is_mine = lambda: mine[0]
+win_front.set_topmost = lambda w, on: moved.append((w, on)) or True
+
+
+def settle_win(w, state):
+    w.setWindowState(state)
+    QTest.qWait(50)
+    del moved[:]
+
+
+w = QWidget()
+w.resize(300, 200)
+w.show()
+mine[0] = True
+settle_win(w, Qt.WindowMinimized)
+check(win_front.bring(w) == "front" and not w.isMinimized() and not moved, "最小化 → 戻る。前面に出たら重なりは触らない")
+settle_win(w, Qt.WindowMaximized | Qt.WindowMinimized)
+win_front.bring(w)
+check(w.isMaximized() and not w.isMinimized(), "最大化していた窓の最小化 → 最大化に戻る")
+settle_win(w, Qt.WindowNoState)
+mine[0] = False
+check(win_front.bring(w) == "raised" and moved == [(w, True), (w, False)],
+      "前面に出られない時は、重なりだけ一番上にして «常に手前» は残さない")
+w.is_always_on_top = lambda: True
+settle_win(w, Qt.WindowNoState)
+win_front.bring(w)
+check(moved == [(w, True)], "«常に手前» の設定は外さない")
+del w.is_always_on_top
+d = QDialog(w)
+d.setModal(True)
+d.show()
+QTest.qWait(50)
+del moved[:]
+win_front.bring(w)
+check(moved == [(w, True), (w, False), (d, True), (d, False)], "答えを待つ小窓がある時は、小窓が本体の上に来る")
+d.close()
+
+
+class _Compact:
+    n = 0
+
+    def is_active(self):
+        return True
+
+    def expand(self):
+        _Compact.n += 1
+
+
+w._compact_ctl = _Compact()
+del moved[:]
+win_front.bring(w)
+check(_Compact.n == 1 and moved, "コンパクトの時は、開いてから前へ出す")
+w.close()
 
 first.release()
 third = SingleInstance(key)

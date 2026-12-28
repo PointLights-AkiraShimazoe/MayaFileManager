@@ -13,7 +13,9 @@ Inno Setup の既定（Restart Manager に閉じさせる）をやめ、PrepareT
 確かめること（原文の検査。インストーラは CI と Windows で作る）:
   * Restart Manager を使わない（CloseApplications=no / RestartApplications=no）
   * PrepareToInstall がある
-  * 先に «普通に閉じる»（/F なしの taskkill）、待ってから強制終了（/F /T）の順
+  * 先に «終わって» と伝え、次に «普通に閉じる»（/F なしの taskkill）、待ってから強制終了（/F）の順
+  * 強制終了に /T を付けない（Manager から起動した、人が使っている Maya まで終わる。2026-12-28）
+  * 消す時（アンインストール）も同じ手順を通る
   * 対象は AppExeName（MayaFileManager.exe）。待ち時間に上限がある
   * 閉じられなければ先へ進ませない（PrepareToInstall が文言を返す）
   * Windows で Inno Setup があれば実際にコンパイルが通る（出力はしない）
@@ -48,12 +50,18 @@ check("function PrepareToInstall(" in code, "PrepareToInstall で閉じる")
 m = re.search(r"#define\s+AppExeName\s+\"([^\"]+)\"", s)
 check(m is not None and m.group(1) == "MayaFileManager.exe", "対象の EXE 名")
 gentle = code.find("'/IM {#AppExeName}'")
-force = code.find("'/F /T /IM {#AppExeName}'")
+force = code.find("'/F /IM {#AppExeName}'")
+quit_word = code.find("echo quit> \\\\.\\pipe\\MayaFileManager-%USERNAME%")
+check(0 < quit_word < gentle, "一番先に «終わって» と伝える（裏起動がオンだと、窓を閉じる要求では通知領域に残る）")
 check(gentle > 0, "まず普通に閉じる（/F なしの taskkill）")
-check(force > gentle > 0, "応答が無ければその後で強制終了（/F /T）")
+check(force > gentle > 0, "応答が無ければその後で強制終了（/F）")
+check(not re.search(r"taskkill[^\n]*/T\b", code), "強制終了で、Manager から起動した人の Maya まで終わらせない（/T なし）")
 check(re.search(r"MfmWaitGone\(\s*\d+\s*\)", code) is not None and "Sleep(" in code,
       "待ち時間に上限がある（無限に待たない）")
+un = code.split("function InitializeUninstall(", 1)[1].split("end;", 1)[0] if "function InitializeUninstall(" in code else ""
+check("MfmClose()" in un, "消す時も、同じ手順で閉じる")
 body = code.split("function PrepareToInstall(", 1)[1] if "function PrepareToInstall(" in code else ""
+check("MfmClose()" in body, "入れる時に、その手順で閉じる")
 check("Result := 'Maya File Manager を終了できませんでした" in body,
       "閉じられなければ先へ進ませない（文言を返す）")
 check("IMAGENAME eq {#AppExeName}" in code, "起動中かどうかは tasklist で EXE 名を見る")

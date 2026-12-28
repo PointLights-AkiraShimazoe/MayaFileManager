@@ -16,6 +16,9 @@ from pathlib import Path
 from typing import List, Optional
 
 from core.i18n import tr
+from core.line_icons import face
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum, fit_resize, undpx
 from core import ma_refs
 from core.compat import (
     Qt, QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
@@ -26,7 +29,6 @@ from ui.dialog_util import pick_open_file
 
 
 def _tv():
-    from core.theme_engine import qss_vars
     return qss_vars()
 
 
@@ -34,26 +36,8 @@ COLS = ("load", "ns", "file", "dir", "state")
 
 
 def _trash_icon(color, size=16):
-    """ゴミ箱のアイコン（絵文字は環境で出ないことがあるので描く）。"""
-    from core.compat import QPixmap, QPainter, QIcon, QPen
-    pm = QPixmap(size * 2, size * 2)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    pen = QPen(QColor(color))
-    pen.setWidthF(2.4)
-    p.setPen(pen)
-    k = size * 2 / 32.0
-    p.drawLine(int(7 * k), int(9 * k), int(25 * k), int(9 * k))          # ふた
-    p.drawLine(int(13 * k), int(6 * k), int(19 * k), int(6 * k))         # 取っ手
-    p.drawLine(int(13 * k), int(6 * k), int(13 * k), int(9 * k))
-    p.drawLine(int(19 * k), int(6 * k), int(19 * k), int(9 * k))
-    p.drawRoundedRect(int(9 * k), int(11 * k), int(14 * k), int(16 * k), 2 * k, 2 * k)   # 箱
-    p.drawLine(int(14 * k), int(15 * k), int(14 * k), int(23 * k))
-    p.drawLine(int(18 * k), int(15 * k), int(18 * k), int(23 * k))
-    p.end()
-    pm.setDevicePixelRatio(2.0)
-    return QIcon(pm)
+    from core.line_icons import icon
+    return icon("trash", size, color)
 
 
 class ReferenceEditor(QDialog):
@@ -68,8 +52,8 @@ class ReferenceEditor(QDialog):
         self._ops: List[dict] = []
         self._discard_ok = False
         self._busy = None            # 保存中の表示（r161。ある間は閉じない）
-        self.setMinimumSize(420, 300)
-        self.resize(860, 520)
+        fit_minimum(self, 420, 300)
+        fit_resize(self, 860, 520)
         self._build_ui()
         # 既定ボタン（Enter で押されるボタン）を作らない。無効時に強調色のまま文字が沈んで読めなくなるため
         for _b in self.findChildren(QPushButton):
@@ -79,12 +63,12 @@ class ReferenceEditor(QDialog):
     # ── 画面 ───────────────────────────────────────────────────────
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(6)
+        root.setContentsMargins(dpx(8), dpx(8), dpx(8), dpx(8))
+        root.setSpacing(dpx(6))
 
         top = QHBoxLayout()
         self._reload_btn = QToolButton()
-        self._reload_btn.setText("🔄")
+        face(self._reload_btn, "🔄")
         self._reload_btn.setAutoRaise(True)
         self._reload_btn.setToolTip(tr("ファイルから読み直す（ファイルに書いていない変更は消える）",
                                        "Reload from the file (unapplied changes are discarded)"))
@@ -93,7 +77,7 @@ class ReferenceEditor(QDialog):
         self._file_label = QLabel("")
         top.addWidget(self._file_label, 1)
         self._count_label = QLabel("")
-        self._count_label.setStyleSheet("color:%(on_surface_dim)s;" % _tv())
+        self._count_label.setStyleSheet(dcss("color:%(on_surface_dim)s;" % _tv()))
         top.addWidget(self._count_label)
         root.addLayout(top)
 
@@ -106,7 +90,9 @@ class ReferenceEditor(QDialog):
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        hh.resizeSection(1, dpx(110))
         self._table.verticalHeader().hide()
+        self._table.verticalHeader().setDefaultSectionSize(dpx(28))
         self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SingleSelection)
         self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -115,14 +101,14 @@ class ReferenceEditor(QDialog):
         root.addWidget(self._table, 1)
 
         g = QGridLayout()
-        g.setHorizontalSpacing(6)
-        g.setVerticalSpacing(4)
+        g.setHorizontalSpacing(dpx(6))
+        g.setVerticalSpacing(dpx(4))
         g.addWidget(QLabel(tr("パス", "Path")), 0, 0, Qt.AlignRight)
         self._path_edit = QLineEdit()
         self._path_edit.textEdited.connect(self._edit_live)
         g.addWidget(self._path_edit, 0, 1)
         self._browse_btn = QToolButton()
-        self._browse_btn.setText("…")
+        face(self._browse_btn, "…")
         self._browse_btn.setToolTip(tr("ファイルを選ぶ", "Choose a file"))
         self._browse_btn.clicked.connect(self._browse)
         g.addWidget(self._browse_btn, 0, 2)
@@ -147,7 +133,7 @@ class ReferenceEditor(QDialog):
         self._reset_btn.clicked.connect(self._reset_all)
         foot.addWidget(self._reset_btn)
         self._pending_label = QLabel("")
-        self._pending_label.setStyleSheet("color:%s;" % _tv()["warning"])
+        self._pending_label.setStyleSheet(dcss("color:%s;" % _tv()["warning"]))
         foot.addWidget(self._pending_label, 1)
         # 2026-12-18（ユーザー指示）: 開く／開いて閉じる／閉じる。どれもファイルは保存しない
         self._open_btn = QPushButton(tr("開く", "Open"))
@@ -165,6 +151,16 @@ class ReferenceEditor(QDialog):
         for b in (self._open_btn, self._open_close_btn, self._close_btn):
             foot.addWidget(b)
         root.addLayout(foot)
+
+    # ── 窓の作り直しをまたぐ «書きかけ»（ui/relaunch_carry.py）─────────────
+    def carry_state(self) -> dict:
+        return {"path": self._path, "ops": [dict(o) for o in self._ops],
+                "size": (undpx(self.width()), undpx(self.height()))}
+
+    def apply_carry(self, st: dict):
+        self._ops = st["ops"]
+        self._fill()
+        fit_resize(self, *st["size"])
 
     # ── 読み込み ───────────────────────────────────────────────────
     def _load(self):
@@ -225,7 +221,7 @@ class ReferenceEditor(QDialog):
             parts.append("NS")
         if o["loaded"] != o["orig_loaded"]:
             parts.append(tr("ロード", "Load") if o["loaded"] else tr("アンロード", "Unload"))
-        return "・".join(parts)
+        return tr("・", ", ").join(parts)
 
     # ── 選択・編集 ─────────────────────────────────────────────────
     def _row(self):
@@ -285,8 +281,8 @@ class ReferenceEditor(QDialog):
         """ロード列: 読み込むかのチェックと、削除の印（🗑）。どちらも押した時点で一覧に当たる。"""
         w = QWidget()
         h = QHBoxLayout(w)
-        h.setContentsMargins(6, 0, 2, 0)
-        h.setSpacing(2)
+        h.setContentsMargins(dpx(6), 0, dpx(2), 0)
+        h.setSpacing(dpx(2))
         cb = QCheckBox()
         cb.setChecked(bool(o["loaded"]))
         cb.setEnabled(not o["delete"])
@@ -367,7 +363,7 @@ class ReferenceEditor(QDialog):
             if o["path"] != o["orig_path"]:
                 lines.append(tr("・パス: %s → %s", "- Path: %s → %s") % (name, o["path"]))
             if o["namespace"] != o["orig_namespace"]:
-                lines.append("・Namespace: %s → %s" % (name, o["namespace"]))
+                lines.append(tr("・Namespace: %s → %s", "- Namespace: %s → %s") % (name, o["namespace"]))
             if o["loaded"] != o["orig_loaded"]:
                 lines.append((tr("・ロード: %s", "- Load: %s") if o["loaded"]
                               else tr("・アンロード: %s", "- Unload: %s")) % name)

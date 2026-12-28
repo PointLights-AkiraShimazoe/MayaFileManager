@@ -1,0 +1,83 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Maya File Manager から Arnold をロード",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    {
+      "id": "tool",
+      "label": "Maya File Manager"
+    },
+    {
+      "id": "maya",
+      "label": "Maya"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "launch_ui",
+      "lane": "tool",
+      "col": 0,
+      "type": "backend",
+      "label": "_launch_maya()",
+      "sublabel": "起動設定を渡す",
+      "width": 200
+    },
+    {
+      "id": "launch",
+      "lane": "tool",
+      "col": 1,
+      "type": "backend",
+      "label": "launch_maya()",
+      "sublabel": "起動引数を組み立てる",
+      "width": 200
+    },
+    {
+      "id": "clean",
+      "lane": "tool",
+      "col": 2,
+      "type": "backend",
+      "label": "_clean_launch_env()",
+      "sublabel": "ローカルPATHのリンクを解決",
+      "width": 200
+    },
+    {
+      "id": "spawn",
+      "lane": "tool",
+      "col": 3,
+      "type": "backend",
+      "label": "subprocess.Popen()",
+      "sublabel": "子プロセスへ環境を渡す",
+      "width": 200
+    },
+    {
+      "id": "maya_exe",
+      "lane": "maya",
+      "col": 4,
+      "type": "external",
+      "label": "Maya / mtoa",
+      "sublabel": "起動後にプラグインをロード",
+      "width": 200
+    }
+  ],
+  "edges": [
+    {
+      "from": "launch_ui",
+      "to": "launch"
+    },
+    {
+      "from": "launch",
+      "to": "clean"
+    },
+    {
+      "from": "clean",
+      "to": "spawn"
+    },
+    {
+      "from": "spawn",
+      "to": "maya_exe"
+    }
+  ]
+}

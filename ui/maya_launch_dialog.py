@@ -22,10 +22,12 @@ from core.compat import (
     QPushButton, QToolButton, QLineEdit, QComboBox, QScrollArea, QFrame,
 )
 from core.i18n import tr
+from core.line_icons import face
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum, fit_resize, undpx
 
 
 def _tv():
-    from core.theme_engine import qss_vars
     return qss_vars()
 
 
@@ -40,9 +42,9 @@ class _ProfileRow(QFrame):
         self._id = data.get("id") or uuid.uuid4().hex[:8]
 
         g = QGridLayout(self)
-        g.setContentsMargins(6, 6, 6, 6)
-        g.setHorizontalSpacing(6)
-        g.setVerticalSpacing(4)
+        g.setContentsMargins(dpx(6), dpx(6), dpx(6), dpx(6))
+        g.setHorizontalSpacing(dpx(6))
+        g.setVerticalSpacing(dpx(4))
 
         g.addWidget(QLabel(tr("バージョン:", "Version:")), 0, 0)
         self.ver = QComboBox()
@@ -67,7 +69,7 @@ class _ProfileRow(QFrame):
         g.addWidget(self.label, 0, 3)
 
         rm = QToolButton()
-        rm.setText("✕")
+        face(rm, "✕")
         rm.setToolTip(tr("この行を削除", "Remove this row"))
         rm.clicked.connect(lambda _c=False: self._remove())
         g.addWidget(rm, 0, 4)
@@ -123,7 +125,7 @@ class _ProfileRow(QFrame):
         # なので、手で打たせずに選べるようにする。
         self.wrapper_browse = QToolButton()
         self.wrapper_browse.setObjectName("mfmWrapperBrowse")
-        self.wrapper_browse.setText("\u2026")
+        face(self.wrapper_browse, "\u2026")
         self.wrapper_browse.setToolTip(tr("ラッパーのファイルを選ぶ",
                                           "Choose the wrapper file"))
         self.wrapper_browse.clicked.connect(
@@ -191,32 +193,24 @@ class MayaLaunchDialog(QDialog):
         self._versions = [str(v) for v in versions]
         self._rows = []
         self.setWindowTitle(tr("Maya の起動設定", "Maya Launch Settings"))
-        self.setMinimumSize(760, 520)
+        fit_minimum(self, 760, 520)
         self._apply_theme()
         self._build_ui()
         self._load()
 
     def _apply_theme(self):
         self.setStyleSheet(
-            "QDialog{background:%(surface)s;}"
+            dcss("QDialog{background:%(surface)s;}"
             "QLabel{color:%(on_surface)s;}"
             "QLabel#hint{color:%(on_surface_dim)s;font-size:%(label_px)spx;}"
-            "QLineEdit,QComboBox{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:%(r_s)spx;"
-            "min-height:22px;padding:0 8px;}"
-            "QPushButton{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:%(r_s)spx;"
-            "min-height:26px;padding:0 14px;}"
-            "QPushButton:hover{background:%(fill_subtle_hover)s;}"
-            "QPushButton#primary{background:%(primary)s;color:%(on_primary)s;"
-            "border:none;}" % _tv())
+            "" % _tv()))
 
     def _build_ui(self):
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(dpx(12), dpx(12), dpx(12), dpx(12))
+        lay.setSpacing(dpx(8))
 
-        hint = QLabel(tr(
+        self._about = tr(
             "起動するバージョンと引数・環境変数の組み合わせを並べます。\n"
             "同じバージョンを何行でも置けるので、使い分けられます。\n"
             "表示名はマネージャーのプルダウンにそのまま出ます。\n"
@@ -226,10 +220,7 @@ class MayaLaunchDialog(QDialog):
             "The same version can appear on several rows, so you can keep\n"
             "variants. The display name is what the manager's dropdown shows.\n"
             "Settings Maya reads at startup (such as the UI language) cannot "
-            "be passed as arguments — put them in “Environment”."))
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
+            "be passed as arguments — put them in “Environment”.")      # 画面には出さず «行を追加» のホバーに出す
 
         row = QHBoxLayout()
         row.addWidget(QLabel(tr("共通の追加引数:", "Shared extra arguments:")), 0)
@@ -260,7 +251,7 @@ class MayaLaunchDialog(QDialog):
         self._body = QWidget()
         self._body_lay = QVBoxLayout(self._body)
         self._body_lay.setContentsMargins(0, 0, 0, 0)
-        self._body_lay.setSpacing(4)
+        self._body_lay.setSpacing(dpx(4))
         self._body_lay.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidget(self._body)
@@ -268,7 +259,8 @@ class MayaLaunchDialog(QDialog):
         scroll.setFrameShape(QScrollArea.NoFrame)
         lay.addWidget(scroll, 1)
 
-        add = QPushButton(tr("＋ 行を追加", "+ Add row"))
+        add = face(QPushButton(), tr("＋ 行を追加", "+ Add row"))
+        add.setToolTip(self._about)
         add.setAutoDefault(False)
         add.clicked.connect(lambda _c=False: self.add_row())
         lay.addWidget(add)
@@ -300,6 +292,20 @@ class MayaLaunchDialog(QDialog):
         for data in self._sm.get_maya_launch_profiles():
             self.add_row(data)
         self._update_note()
+
+    # 窓の作り直しをまたぐ «書きかけ»（ui/relaunch_carry.py）
+    def carry_state(self) -> dict:
+        return {"rows": [r.get_data() for r in self._rows], "args": self._common_args.text(),
+                "env": self._common_env.text(), "size": (undpx(self.width()), undpx(self.height()))}
+
+    def apply_carry(self, st: dict):
+        for r in list(self._rows):
+            self._remove_row(r)
+        for data in st["rows"]:
+            self.add_row(data)
+        self._common_args.setText(st["args"])
+        self._common_env.setText(st["env"])
+        fit_resize(self, *st["size"])
 
     def add_row(self, data=None):
         if data is None and not self._rows and self._versions:

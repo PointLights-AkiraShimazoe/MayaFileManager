@@ -66,7 +66,8 @@ def readable(path):
         pass
     return True
 USD_NODE = b"createNode UsdDefaultSettings "
-TECH_EDIT = re.compile(rb'^\t+1 "[^"]*" "techniqueEnum" "te" ')
+TECH_KEY = b'"techniqueEnum" "te" '
+_TECH_FULL = re.compile(rb'^\t+1 "[^"]*" ?\r?\n?\t*"techniqueEnum" "te" ?\r?\n?\t*" -e ')
 LOCK_AFTER_SHARED = re.compile(rb"(?m)^select -ne :[^\n]*\n(?:\t[^\n]*\n)*lockNode -l 0 -lu 1;\r?$")
 TIME_UNITS = {"game": 15, "film": 24, "pal": 25, "ntsc": 30, "show": 48, "palf": 50, "ntscf": 60}
 
@@ -136,6 +137,29 @@ def fps_text(unit):
     return (m.group(1) + " fps") if m else (unit or "?")
 
 
+def tech_edit_span(mm, i):
+    """i（TECH_KEY の位置）を含む techniqueEnum の addAttr の範囲（行頭, 行末の次）。違えば None。
+
+    Maya は 1 件が長いと «1 "ノード" "techniqueEnum" "te" » と «" -e …"» を 2 行に分けて書く
+    （r167、2026-12-25: 長い名前のノード 3 件が、点検にも整理にも掛からず残っていた）。
+    文の最後（«;» で終わる行）の物は、消すと文が壊れるので対象にしない。"""
+    size = len(mm)
+
+    def end_of(p):
+        e = mm.find(b"\n", p)
+        return size if e < 0 else e + 1
+    ls = mm.rfind(b"\n", 0, i) + 1
+    if mm[ls:i].strip() == b"" and ls > 0:           # ノード名の後で折り返した
+        ls = mm.rfind(b"\n", 0, ls - 1) + 1
+    le = end_of(i)
+    if mm[i + len(TECH_KEY.rstrip()):le].strip() == b"":  # "te" の後で折り返した
+        le = end_of(le)
+    rec = mm[ls:le]
+    if not _TECH_FULL.match(rec) or not rec.rstrip().endswith(b'"'):
+        return None
+    return ls, le
+
+
 def scan_ma(path, is_ref=False):
     """1 つの .ma の点検。{"usd": bool, "techenum": 件数, "locknode": 件数, "unit": 時間単位}。"""
     out = {"usd": False, "techenum": 0, "locknode": 0, "unit": ""}
@@ -150,13 +174,11 @@ def scan_ma(path, is_ref=False):
     try:
         if not has_usd_req and _find(mm, USD_NODE) >= 0:
             out["usd"] = True
-        key = b'" "techniqueEnum" "te" " -e'
-        i = _find(mm, key)
+        i = _find(mm, TECH_KEY)
         while i >= 0:
-            ls = mm.rfind(b"\n", 0, i) + 1
-            if TECH_EDIT.match(mm[ls:i + len(key)]):
+            if tech_edit_span(mm, i):
                 out["techenum"] += 1
-            i = _find(mm, key, i + 1)
+            i = _find(mm, TECH_KEY, i + 1)
         if is_ref:
             out["locknode"] = sum(1 for _m in _finditer(mm, LOCK_AFTER_SHARED))
     finally:
@@ -354,13 +376,12 @@ def _rewrite_ma(path, names, ops, progress, res):
                     res["usd"] += 1
                 i = _find(mm, USD_NODE, i + 1)
         if ops.get("techenum"):
-            key = b'" "techniqueEnum" "te" " -e'
             heads = {}
-            i = _find(mm, key)
+            i = _find(mm, TECH_KEY)
             while i >= 0:
-                ls, le = line_at(i)
-                line = mm[ls:le]
-                if TECH_EDIT.match(line) and not line.rstrip().endswith(b";"):
+                span = tech_edit_span(mm, i)
+                ls, le = span or line_at(i)
+                if span:
                     e = le
                     ns, ne = le, line_at(le)[1] if le < size else le
                     if le < size and mm[ns:ne].strip() == b"":
@@ -379,7 +400,7 @@ def _rewrite_ma(path, names, ops, progress, res):
                         if prev.lstrip().startswith(b'setAttr ".ed"'):
                             break
                         p = ps
-                i = _find(mm, key, le)
+                i = _find(mm, TECH_KEY, le)
             for ps, (pe, line, cut) in heads.items():
                 edits.append((ps, pe, _recount(line, cut)))
         if ops.get("locknode"):

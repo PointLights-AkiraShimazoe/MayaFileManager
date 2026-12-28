@@ -9,6 +9,7 @@ Maya の core/maya_version.py に対応する Blender 版。
   サーバ（Maya の commandPort 相当）を開く。
 """
 from core.diag import swallow as _swallow  # r112
+from core import child_launch as _cl
 
 import os
 import re
@@ -190,7 +191,7 @@ def _windows_store_candidates(use_powershell: bool = False) -> List[Path]:
     if not use_powershell:
         return out
     try:
-        cp = subprocess.run(
+        cp = _cl.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command",
              "(Get-AppxPackage -Name BlenderFoundation.Blender* | Select-Object -ExpandProperty InstallLocation)"],
             capture_output=True, text=True, timeout=8,
@@ -326,7 +327,7 @@ def _resolve_store_packages():
     無ければ実行エイリアス %LOCALAPPDATA%\\Microsoft\\WindowsApps\\<family>\\blender-launcher.exe。"""
     out = []
     try:
-        cp = subprocess.run(
+        cp = _cl.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command",
              "Get-AppxPackage -Name BlenderFoundation.Blender* | ForEach-Object { $_.PackageFullName + '|' + $_.InstallLocation + '|' + $_.PackageFamilyName }"],
             capture_output=True, text=True, timeout=8,
@@ -431,4 +432,4 @@ def launch_blender(installation: BlenderInstallation,
         kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    return subprocess.Popen(cmd, **kwargs)
+    return _cl.popen(cmd, **kwargs)

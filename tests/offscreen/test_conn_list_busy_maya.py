@@ -99,6 +99,10 @@ def s1():
         True, "MFMID<2027><C:/x/a.ma><111>MFMID" if self_.port == 20261
         else "MFMID<2027><C:/x/b.ma><222>MFMID")
     got = []
+    keep = _mb.listening_ports
+    from core import dcc_target as _dt, maya_bridge as _tmb
+    _dt.born = lambda pid: 1 if pid else 0          # 動いていない pid で一覧を組むため
+    _tmb.listening_ports = lambda: {20261: 111, 20262: 222}
     w._bridge_notify.conn_list.connect(lambda items, dcc: got.append((list(items), dcc)))
 
     def wait_lists(n):
@@ -117,6 +121,7 @@ def s1():
         w._refresh_maya_connections(); wait_lists(3)
     finally:
         _mwd.scan_ports, _mb.MayaBridge.send_python = orig_scan, orig_send
+        _mb.listening_ports = keep
     lists = [it for it, d in got if d == "maya"]
     check(len(lists) >= 3, "一覧が 3 回届く（%d）" % len(lists))
     if len(lists) >= 3:

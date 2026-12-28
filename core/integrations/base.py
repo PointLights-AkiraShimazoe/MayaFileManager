@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """プロバイダ共通基盤（検出・コマンド実行・パス正規化・リンク解決）。"""
 from core.diag import swallow as _swallow  # r112
+from core.i18n import tr
+from core import child_launch as _cl
 
 import os
 import shutil
@@ -124,7 +126,7 @@ def run(cmd, cwd=None, timeout=8.0, input_text=None):
         # r157: 作業フォルダにファイルや存在しない場所が来ても実行はする
         if cwd and not os.path.isdir(cwd):
             cwd = os.path.dirname(cwd) if os.path.isdir(os.path.dirname(cwd)) else None
-        p = subprocess.run(cmd, cwd=cwd or None, capture_output=True,
+        p = _cl.run(cmd, cwd=cwd or None, capture_output=True,
                            timeout=timeout, input=input_text, env=env, **kw)
         return (p.returncode,
                 p.stdout.decode("utf-8", "replace"),
@@ -142,7 +144,7 @@ def spawn(cmd, cwd=None):
         if os.name == "nt":
             kw["creationflags"] = subprocess.DETACHED_PROCESS | \
                 subprocess.CREATE_NEW_PROCESS_GROUP
-        subprocess.Popen(cmd, cwd=cwd or None, close_fds=True, env=_child_env(), **kw)
+        _cl.popen(cmd, cwd=cwd or None, close_fds=True, env=_child_env(), **kw)
         return True
     except Exception:
         return False
@@ -294,10 +296,12 @@ class Provider:
                     fails.append(msg)
             if not fails:
                 self.note_success()
-                tail = ("（%d 回に分けて実行）" % len(batches)) if len(batches) > 1 else ""
-                self.report(True, "%s: %s%s" % (what, msgs[0] if msgs else "完了", tail))
+                msg = msgs[0] if msgs else tr("完了", "done")
+                self.report(True, tr("%s: %s（%d 回に分けて実行）", "%s: %s (run in %d batches)")
+                            % (what, msg, len(batches)) if len(batches) > 1
+                            else "%s: %s" % (what, msg))
             else:
-                self.report(False, "%s に失敗しました。\n\n%s"
+                self.report(False, tr("%s に失敗しました。\n\n%s", "%s failed.\n\n%s")
                             % (what, "\n".join(fails[:5])))
             for f in cleanup or ():          # r156: 引数ファイル（p4 -x）の後始末
                 try:
@@ -321,13 +325,13 @@ class Provider:
         ok = (rc == 0) and not self.cli_output_is_error(text)
         if ok:
             return True, self.summarize_output(out)
-        return False, text or "（出力なし / rc=%s）" % rc
+        return False, text or tr("（出力なし / rc=%s）", "(no output / rc=%s)") % rc
 
     def summarize_output(self, out: str) -> str:
         lines = [l for l in (out or "").splitlines() if l.strip()]
         if not lines:
-            return "完了"
-        return lines[0] if len(lines) == 1 else "%s（他 %d 行）" % (lines[0], len(lines) - 1)
+            return tr("完了", "done")
+        return lines[0] if len(lines) == 1 else tr("%s（他 %d 行）", "%s (and %d more lines)") % (lines[0], len(lines) - 1)
 
     # --- 検出 ----------------------------------------------------------
     def detect(self):

@@ -70,6 +70,17 @@ check(time.perf_counter() - t < 0.3, "2 回目以降も待たない")
 # 3)(4) 移動しても UI が止まらず、後でフッタが出る
 dn.invalidate()
 b = make_panel(1200, 650)
+# 一時フォルダの隣に数千件あると、その一覧の読み込みだけで UI が 1 秒ほど止まる。ここで見るのは
+# «遅いドライブを待たない» 事なので、隣の一覧は先に読み終えておく
+b.navigate_to(tmpdir())
+_quiet = time.perf_counter()
+_end = _quiet + 15
+while time.perf_counter() < min(_end, _quiet + 1.5):
+    _tp = time.perf_counter()
+    app.processEvents()
+    if time.perf_counter() - _tp > 0.1:
+        _quiet = time.perf_counter()
+    time.sleep(0.01)
 lates = []
 last = [time.perf_counter()]
 

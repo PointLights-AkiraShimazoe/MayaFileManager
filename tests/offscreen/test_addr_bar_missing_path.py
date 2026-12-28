@@ -29,6 +29,19 @@ msgs = []
 b.status_message.connect(msgs.append)
 
 
+# 赤枠は 1.5 秒で消える。待つ間に UI が 1 秒ほど止まると、見た時にはもう消えているので、出た時に控える
+flashed = []
+_flash = b._addr_bar.flash_error
+
+
+def _flash_and_note(path=""):
+    _flash(path)
+    flashed.append(bool(b._addr_bar.dir_edit.styleSheet()))
+
+
+b._addr_bar.flash_error = _flash_and_note
+
+
 def _settle(ms=700):
     QTest.qWait(ms)
     app.processEvents()
@@ -63,7 +76,7 @@ def s1():
     assert len(b._history) == hist, "履歴に積まれている"
     assert _norm(b._addr_bar.text()) == _norm(b._current_path), \
         ("アドレス欄に間違ったパスが残っている", b._addr_bar.text())
-    assert b._addr_bar.dir_edit.styleSheet(), "失敗が目で分からない（赤枠なし）"
+    assert flashed and flashed[-1], "失敗が目で分からない（赤枠なし）"
     assert any(os.path.normpath(bad) in m for m in msgs), ("メッセージに入れたパスが無い", msgs)
     print("missing folder: nothing moves, the bar returns, the field flashes: OK")
 

@@ -11,6 +11,7 @@
   （edit=チェックアウト / add / revert / sync）
 """
 from core.diag import swallow as _swallow  # r112
+from core.i18n import tr
 
 import os
 
@@ -574,7 +575,6 @@ class P4Provider(Provider):
         rc と «エラー語がどこかにあるか» だけで判定すると **成功しているのに
         失敗と出る**。行ごとに «実行された / 対象外だった / 本当に失敗» を
         数え、本当の失敗が無ければ成功として扱う。"""
-        from core.i18n import tr
         lines = [ln.strip() for ln in
                  ((out or "") + "\n" + (err or "")).splitlines() if ln.strip()]
         done = skipped = 0
@@ -594,7 +594,7 @@ class P4Provider(Provider):
             if rc == 0:
                 return True, self.summarize_output(out)
             return False, (("\n".join(lines[:20])) or
-                           "（p4 からの出力なし / rc=%s）" % rc)
+                           tr("（p4 からの出力なし / rc=%s）", "(no output from p4 / rc=%s)") % rc)
         if done <= 1 and skipped == 0:
             # 単一ファイルの操作は従来どおり p4 の出力をそのまま見せる
             # （何が起きたかが一番分かりやすい）。
@@ -660,7 +660,6 @@ class P4Provider(Provider):
         確認文を決める。返り値: (extras dict or None)。
         - 誰かが排他ロック中 → 実行不可（灰色＋理由）
         - 誰かがチェックアウト中 → 同時編集の確認"""
-        from core.i18n import tr
         locked, opened = [], []
         for p in paths:
             info = self.file_info(p)
@@ -673,8 +672,8 @@ class P4Provider(Provider):
         if locked:
             who = "\n".join("  %s — %s" % x for x in locked[:8])
             return {"enabled": False,
-                    "tooltip": tr("他者がロック中のためチェックアウトできません:\n",
-                                  "Locked by another user; cannot checkout:\n") + who}
+                    "tooltip": tr("他者がロック中のためチェックアウトできません:\n%s",
+                                  "Locked by another user; cannot checkout:\n%s") % who}
         if opened:
             who = "\n".join("  %s — %s" % x for x in opened[:8])
             return {"confirm": tr(
@@ -687,7 +686,6 @@ class P4Provider(Provider):
         return None
 
     def actions(self, root: str, paths):
-        from core.i18n import tr
         paths = list(paths)
         cwd = os.path.dirname(paths[0]) if paths else root
         rpaths = self.recurse(paths)      # r121: フォルダは «その下すべて»

@@ -58,6 +58,8 @@ def s1():
         cv, rect, idx0 = find_item(b, "a_board.png")
     cv.setFocus(); settle()
     if not cv.currentIndex().isValid():
+        # 待つ間に一覧が並び替わるので、位置は使う直前に取り直す（古い物を渡すと落ちる）
+        cv, rect, idx0 = find_item(b, "a_board.png")
         cv.selectionModel().setCurrentIndex(idx0, QItemSelectionModel.NoUpdate)
     from core.compat import QApplication as _QA
     key(Qt.Key_Space)
@@ -86,7 +88,9 @@ def s1():
     check(ql().current_path().endswith("f_pack.zip") and "readme.txt" in ql()._text_view.toPlainText(),
           "フォルダは飛ばし、書庫は中身の一覧（%s）" % ql()._text_view.toPlainText()[:60])
     ql().step(1); settle(450)
-    check(ql().current_path().endswith("f_pack.zip"), "最後で止まる")
+    check(ql().current_path().endswith("a_board.png"), "最後の次は先頭へ回る")
+    ql().step(-1); settle(450)
+    check(ql().current_path().endswith("f_pack.zip"), "先頭の前は最後へ回る")
     ql().step(-1); ql().step(-1); settle(450)
     check(ql().current_path().endswith("c_sjis.txt"), "← で前のファイル（本体の選択で戻されない）")
     # 開いたまま本体で別のファイルをクリック → すぐ変わり、古い選択で戻らない

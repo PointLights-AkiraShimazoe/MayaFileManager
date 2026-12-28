@@ -28,7 +28,7 @@ def _settle(ms=150):
 
 
 def s1():
-    sm.set("ui_language", "auto", save=False)
+    sm.set("ui_language", "system", save=False)
     sm.set("theme", "dark", save=False)
 
     w = MainWindow(settings_manager=sm)
@@ -42,7 +42,7 @@ def s1():
     # ── 1) 選択肢がご指定どおり 3 つずつ ─────────────────────────────
     check(blk.lang.count() == 3 and blk.theme.count() == 3,
           "言語・テーマとも 3 択（%d / %d）" % (blk.lang.count(), blk.theme.count()))
-    check(blk.LANGS == ("auto", "ja", "en"), "言語の値 %r" % (blk.LANGS,))
+    check(blk.LANGS == ("system", "ja", "en"), "言語の値 %r" % (blk.LANGS,))
     check(blk.THEMES == ("system", "light", "dark"),
           "テーマの値 %r" % (blk.THEMES,))
 
@@ -54,7 +54,7 @@ def s1():
     check(g.top() >= mb_bottom - 2,
           "メニューバーの下に置かれている（menubar bottom=%d, prefs top=%d）"
           % (mb_bottom, g.top()))
-    check(g.left() <= 4, "左端に寄っている（left=%d）" % g.left())
+    check(g.left() == w._lead_blk.x(), "左端の印と左がそろう（left=%d）" % g.left())
     check(hdr.height() >= mb_bottom + g.height() - 2,
           "ヘッダの高さがプルダウンの分まで確保されている（%d）" % hdr.height())
 
@@ -132,7 +132,7 @@ def s1():
     check(getattr(w, "_rebuilding", False), "古い窓に作り直し中の印が立つ")
 
     sm.set("theme", "dark", save=False)
-    sm.set("ui_language", "auto", save=False)
+    sm.set("ui_language", "system", save=False)
     finish(not fails)
 
 

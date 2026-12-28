@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Update ボタン（メニューの «ヘルプ» の右）。仕組みは core/updater.py。"""
+"""Update ボタン（右端の設定の歯車の左）。仕組みは core/updater.py。"""
 from core.diag import swallow as _swallow
 from core.i18n import tr
 
@@ -12,25 +12,24 @@ QEvent = _QtCore.QEvent
 
 
 class UpdateController(QObject):
-    """新しい版があればメニューバーの右端（«ヘルプ» の右）に Update ボタンを出す。"""
+    """新しい版があれば、右端の設定の歯車の左に Update ボタンを出す（全ツール共通の名前・色・場所）。"""
     _found = Signal(object)            # 別スレッドの結果を UI スレッドへ
 
-    def __init__(self, window, menubar, relayout=None, parent=None):
+    def __init__(self, window, block, relayout=None, parent=None):
         super().__init__(parent or window)
         self._win = window
-        self._mb = menubar
+        self._block = block              # ActionBlock（歯車のあるブロック）
         self._relayout = relayout
         self._info = None
         self._busy = False
-        self.btn = QToolButton(menubar)
+        self.btn = QToolButton(block)
         self.btn.setObjectName("mfmUpdateBtn")
         self.btn.setText("Update")
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.setAutoRaise(False)
         self.btn.clicked.connect(lambda _c=False: self.start_update())
         self.btn.hide()
-        # 角のボタンは隠していてもメニューバーの幅に数えられる（ヘッダの中央寄せがずれる）ので、
-        # 出す時だけ角に置く（_show）
+        block.place_update(self.btn)     # 隠している間は幅に数えない
         self._found.connect(self._on_found)
         self._timer = QTimer(self)
         from core import updater
@@ -100,20 +99,17 @@ class UpdateController(QObject):
                                    "%s is available. Click to download, update and restart")
                                 % self._info["tag"])
         if on:
-            self._mb.setCornerWidget(self.btn, Qt.TopRightCorner)
-            self.btn.show()
-        else:
-            self.btn.hide()
-            if self._mb.cornerWidget(Qt.TopRightCorner) is self.btn:
-                self._mb.setCornerWidget(None, Qt.TopRightCorner)
-        self._mb.updateGeometry()
+            self.btn.ensurePolished()
+            self.btn.setMinimumWidth(self.btn.sizeHint().width())      # 名前を切らない
+        self.btn.setVisible(on)
+        self._block.updateGeometry()
         self._apply_layout()
-        # メニューバーの大きさ（角のボタン込み）は次の配置の時に決まるので、もう一度並べ直す
+        # ブロックの大きさ（ボタン込み）は次の配置の時に決まるので、もう一度並べ直す
         QTimer.singleShot(0, self._apply_layout)
 
     def _apply_layout(self):
         try:
-            self._mb.adjustSize()
+            self._block.layout().activate()
             if self._relayout is not None:
                 self._relayout()
         except Exception as _e:
@@ -128,7 +124,9 @@ class UpdateController(QObject):
             # zip 版・開発版: その場では入れ替えられないのでリリースのページを開く
             import webbrowser
             try:
-                webbrowser.open(self._info.get("page") or updater.RELEASES_PAGE)
+                from core.file_operations import external_app
+                with external_app():
+                    webbrowser.open(self._info.get("page") or updater.RELEASES_PAGE)
             except Exception as _e:
                 _swallow(_e, "ui/update_ui.py open page")
             return
@@ -200,7 +198,7 @@ class UpdateController(QObject):
     def _restart_into(self, setup):
         """インストーラに入れ替えと再起動を任せて、Manager を終了する。"""
         from core import updater
-        from core.compat import QApplication
+        from ui.tray import quit_window
         try:
             updater.run_installer(setup)
         except Exception as e:
@@ -208,7 +206,4 @@ class UpdateController(QObject):
             QMessageBox.warning(self._win, tr("更新", "Update"),
                                 tr("更新を始められませんでした。\n%s", "Could not start the update.\n%s") % (e,))
             return
-        try:
-            self._win.close()
-        finally:
-            QApplication.quit()
+        quit_window(self._win)

@@ -7,7 +7,8 @@ Arnold（mtoa.mll）が読み込めなかった件（WinError 448「信頼され
   * PATH の上のほうに Manager の展開先（%TEMP%\\_MEIxxxx\\PySide6・%TEMP%\\_MEIxxxx）
   * _PYI_* の環境変数
   * 作業フォルダが Manager のインストール先
-（«DLL を探す場所»＝SetDllDirectoryW は引き継がれていなかった）
+（«DLL を探す場所»＝SetDllDirectoryW は当時の診断では空だったが、2026-12-26 の実測で子へ引き継がれると
+分かった。test_child_launch.py で確かめる）
 
 確かめること:
   1) PATH から Manager の展開先（sys._MEIPASS とその下・_MEIxxxx）を外す。他の項目と順番はそのまま

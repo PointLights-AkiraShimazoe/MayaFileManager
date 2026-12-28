@@ -92,10 +92,12 @@ allowed = {
     "ui/compact_mode.py",         # 上で個別に確かめた
     "ui/main_window.py",          # テーマ/言語の作り直し（ユーザー操作）
     "main.py",                    # 起動・二重起動ガード
+    "ui/maya_window.py",          # Maya の中で «開く» を押した時に、開いている窓を前に出す（main.py から移した）
+    "core/win_front.py",          # もう一度起動された時に、開いている窓を前に出す（main.py から移した。下で呼び元を確かめる）
     "core/win_topmost.py",        # «返す» 側の実装（docstring の説明文）
     "ui/quick_look.py",           # r163: プレビュー窓が活性を持っていった時だけ、Space を押した自分の窓へ返す
 }
-found = []
+found, bring = [], []
 for pkg in ("ui", "core"):
     for dirpath, _d, files in os.walk(os.path.join(ROOT, pkg)):
         if "__pycache__" in dirpath:
@@ -104,12 +106,27 @@ for pkg in ("ui", "core"):
             if not name.endswith(".py"):
                 continue
             rel = os.path.relpath(os.path.join(dirpath, name), ROOT).replace("\\", "/")
+            text = io.open(os.path.join(dirpath, name), encoding="utf-8").read()
+            if "win_front.bring" in text or "import bring" in text:
+                bring.append(rel)
             if rel in allowed:
                 continue
-            text = io.open(os.path.join(dirpath, name), encoding="utf-8").read()
             if "activateWindow()" in text:
                 found.append(rel)
 check(not found,
       "想定外の場所から前面化していない（%s）" % (", ".join(found) or "なし"))
+
+check(bring == ["ui/tray.py"], "win_front.bring を呼ぶのは main.py（もう一度起動された時）と通知領域のアイコンだけ（%s）" % ", ".join(bring))
+
+# 通知領域のアイコンからは、人が押した時だけ。印の更新やタイマーから窓を出さない
+tray = ast.parse(io.open(os.path.join(ROOT, "ui", "tray.py"), encoding="utf-8").read())
+where = {}
+for f in ast.walk(tray):
+    if isinstance(f, ast.FunctionDef):
+        for n in ast.walk(f):
+            if isinstance(n, ast.Attribute) and n.attr in ("bring", "open"):
+                where.setdefault(n.attr, set()).add(f.name)
+check(where.get("bring") == {"open"} and where.get("open") == {"sync", "_fill", "_toggle", "_clicked"},
+      "通知領域から窓を出すのは、アイコン・メニュー・お知らせを押した時だけ（%r）" % where)
 
 finish(not fails)

@@ -10,7 +10,8 @@
 
 固定すること:
   1) ライトでも、アイコンとヘッダの面（plane_header）の明るさに十分な差がある
-  2) ダークは従来の色のまま（見た目を変えない）
+  2) 操作のアイコンは文字と同じ色（2026-12-26 から全ツール共通の線の絵）。
+     M / b のバッジは従来の色。起動は紫の面に載るので、その面と見分けられる
   3) モードを切り替えた後は、そのモードの色で作り直す（前の絵を使い回さない）
 """
 from _common import *  # noqa: F401,F403
@@ -62,34 +63,31 @@ def icon_rgb(stem):
     return (rs // n, gs // n, bs // n)
 
 
-# ── 2) ダークは従来の色 ────────────────────────────────────────────
+def plane(stem):
+    """その絵が載る面。起動だけは主操作（紫）の上。"""
+    return _hex_rgb(te.qss_vars()["primary" if stem == "launch" else "plane_header"])
+
+
+# ── 2) ダーク ──────────────────────────────────────────────────────
 te.set_mode("dark")
-dark_plane = _hex_rgb(te.qss_vars()["plane_header"])
 dark_cols = {}
 for s in STEMS:
     c = icon_rgb(s)
     dark_cols[s] = c
-    near = all(abs(a - b) <= 6 for a, b in zip(c, hdr_icons.COLOR))
-    check(near, "ダーク: %s は従来の色のまま（%r）" % (s, c))
-    check(contrast(c, dark_plane) >= 3.0,
-          "ダーク: %s が面と見分けられる（%.1f:1）" % (s, contrast(c, dark_plane)))
+    want = hdr_icons.COLOR if s in ("maya", "blender") else _hex_rgb(
+        te.qss_vars()["on_primary" if s == "launch" else "on_surface_variant"])
+    check(all(abs(a - b) <= 6 for a, b in zip(c, want)), "ダーク: %s の色（%r）" % (s, c))
+    check(contrast(c, plane(s)) >= 3.0,
+          "ダーク: %s が面と見分けられる（%.1f:1）" % (s, contrast(c, plane(s))))
 
 # ── 1) ライトでも見える ────────────────────────────────────────────
 te.set_mode("light")
-light_plane = _hex_rgb(te.qss_vars()["plane_header"])
 for s in STEMS:
     c = icon_rgb(s)
-    check(contrast(c, light_plane) >= 3.0,
-          "ライト: %s が面と見分けられる（%.1f:1、色 %r）" % (s, contrast(c, light_plane), c))
+    check(contrast(c, plane(s)) >= 3.0,
+          "ライト: %s が面と見分けられる（%.1f:1、色 %r）" % (s, contrast(c, plane(s)), c))
     # ── 3) 前のモードの絵を使い回していない ────────────────────────
-    check(c != dark_cols[s], "ライト: %s はダークの絵の使い回しではない" % s)
-
-# 起動ボタン（CTA）の面の上でも見える
-cta = te.qss_vars().get("cta_tint", "")
-if cta.startswith("#") and len(cta) == 7:
-    c = icon_rgb("launch")
-    check(contrast(c, _hex_rgb(cta)) >= 3.0,
-          "ライト: 起動ボタンの面の上でも見える（%.1f:1）" % contrast(c, _hex_rgb(cta)))
+    check(s == "launch" or c != dark_cols[s], "ライト: %s はダークの絵の使い回しではない" % s)
 
 # ── 3) 戻した時も、そのモードの色 ──────────────────────────────────
 te.set_mode("dark")

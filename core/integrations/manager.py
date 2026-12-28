@@ -67,6 +67,9 @@ from .p4_provider import P4Provider
 from .cloud_provider import CloudProvider
 
 
+IDLE_SEC = 30.0      # 仕事が無ければスレッドを終える（Maya の中で入れ直しても増えない）
+
+
 class IntegrationManager(QObject):
     WORKERS = 3          # r156: 状態取得を並べて走らせる本数
     # ディレクトリ（表示上のパス）の状態が更新された
@@ -99,20 +102,32 @@ class IntegrationManager(QObject):
         self._queue_seq = itertools.count()
         self._pending = set()
         self._lock = threading.Lock()
-        self._worker = None
         # r156（ユーザー報告 2026-11-24「Perforce のステータスアイコンの更新が相当遅い」）:
         # 状態取得のワーカーを 1 本から複数に。1 本だと、遅いフォルダ（外付けドライブの
         # 読み込みで p4 が 12 秒の打ち切りまで待つ等）が 1 つあるだけで、その後ろに並んだ
         # 全フォルダのバッジが出るまで待たされていた（実機ログで 12 秒待ちが 70 回）。
         # 検出（detect）が終わるまでは状態取得を始めない（_ready）。
         self._workers = []
+        self._started = False
+        self._workers_lock = threading.Lock()
         self._ready = threading.Event()
         # r136: 自動更新の有効期限（秒）。0 なら従来どおり
         # «表示時に 1 回だけ、あとは手動更新»。
         self.ttl = 0.0
 
     def _enqueue(self, kind, arg, prio=0):
-        self._queue.put((prio, next(self._queue_seq), kind, arg))
+        # 積むのと起こすのは同じ鍵の中（終わる直前のスレッドに当たらないように）
+        with self._workers_lock:
+            self._queue.put((prio, next(self._queue_seq), kind, arg))
+            if self._started:
+                self._ensure_workers()
+
+    def _ensure_workers(self):
+        for i in range(len(self._workers), self.WORKERS):
+            t = threading.Thread(target=self._loop, daemon=True,
+                                 name="mfm-integrations" if i == 0 else "mfm-integrations-%d" % i)
+            self._workers.append(t)
+            t.start()
 
     def _on_action_report(self, ok: bool, label: str, msg: str):
         _ilog("action %s ok=%s: %s" % (label, ok, (msg or "").replace("\n", " | ")[:300]))
@@ -133,13 +148,9 @@ class IntegrationManager(QObject):
         self.enabled = bool(enabled)
         if not self.enabled:
             return
-        if self._worker is None:
-            for i in range(self.WORKERS):
-                t = threading.Thread(target=self._loop, daemon=True,
-                                     name="mfm-integrations" if i == 0 else "mfm-integrations-%d" % i)
-                t.start()
-                self._workers.append(t)
-            self._worker = self._workers[0]
+        with self._workers_lock:
+            self._started = True
+            self._ensure_workers()
         if redetect or not (self._detected or getattr(self, "_detect_queued", False)):
             self._detect_queued = True
             self._enqueue("detect", None)
@@ -147,7 +158,14 @@ class IntegrationManager(QObject):
     def _loop(self):
         while True:
             try:
-                _prio, _seq, kind, arg = self._queue.get()
+                try:
+                    _prio, _seq, kind, arg = self._queue.get(timeout=IDLE_SEC)
+                except queue.Empty:
+                    with self._workers_lock:
+                        if self._queue.empty():
+                            self._workers.remove(threading.current_thread())
+                            return
+                    continue
                 if kind == "detect":
                     self._do_detect()
                 elif kind == "status":

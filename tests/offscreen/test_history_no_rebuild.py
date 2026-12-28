@@ -54,8 +54,10 @@ def click(name):
 
 
 d = tmpdir()
-a = os.path.join(d, "a")
-ab = os.path.join(a, "b")
+# 一時フォルダの並びに同じ名前の物があると、そちらを押してしまう。ほかに無い名前にする
+NA, NB = "mfm_hist_a", "mfm_hist_b"
+a = os.path.join(d, NA)
+ab = os.path.join(a, NB)
 os.makedirs(ab)
 open(os.path.join(ab, "x.ma"), "w").close()
 open(os.path.join(a, "y.ma"), "w").close()
@@ -66,8 +68,8 @@ QTest.qWait(3800)            # navigate 後の作り直し（2.6 秒）を過ぎ
 app.processEvents()
 N = lambda p: os.path.normcase(os.path.normpath(p))
 
-click("a")
-click("b")
+click(NA)
+click(NB)
 settle(600)
 check(N(b._current_path) == N(ab), "前提: クリックで d/a/b まで来た（%r）" % b._current_path)
 hist_len = len(b._history)
@@ -114,7 +116,7 @@ orig_nav = b._navigate
 b._navigate = lambda p, add_to_history=True: called.append((p, add_to_history))
 try:
     b._history_move_is_light = lambda p: False
-    b._history.append(os.path.join(d, "a"))
+    b._history.append(os.path.join(d, NA))
     b._history_index = len(b._history) - 2
     b._go_forward()
     check(called and called[-1][1] is False, "ルートが違う行き先は _navigate（履歴に積まない）（%r）" % (called,))

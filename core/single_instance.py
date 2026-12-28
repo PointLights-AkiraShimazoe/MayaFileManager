@@ -47,10 +47,14 @@ class SingleInstance:
     を返す。起動できないより «複数起動を許す» 方が害が小さい。
     """
 
+    ACK_MS = 10000
+
     def __init__(self, key: str = ""):
         self.key = key or _default_key()
         self._server = None
         self._on_second_launch = None
+        self.on_quit = None                 # «終わって» と言われた時に呼ぶ
+        self._socks = []
 
     def acquire(self) -> bool:
         try:
@@ -86,19 +90,48 @@ class SingleInstance:
         return True
 
     def set_second_launch_handler(self, fn):
-        """2 つ目が起動した時に呼ばれる（既存ウィンドウを前面に出す用）。"""
+        """2 つ目が起動した時に fn(前へ出る権利を渡せたか) を呼ぶ（前面に出す用）。"""
         self._on_second_launch = fn
 
     def _on_new_connection(self):
+        """つながっただけでは何もしない。2 つ目は «いるか» を見るためにも一度つなぐので、
+        そこで前へ出ようとすると、権利をもらう前に動いてしまう。"""
         try:
-            sock = self._server.nextPendingConnection()
-            if sock is not None:
-                sock.disconnectFromServer()
-            fn = self._on_second_launch
-            if callable(fn):
-                fn()
+            while self._server is not None and self._server.hasPendingConnections():
+                sock = self._server.nextPendingConnection()
+                self._socks.append(sock)
+                sock.readyRead.connect(lambda s=sock: self._read(s))
+                sock.disconnected.connect(lambda s=sock: self._gone(s))
+                self._read(sock)                 # つなぐ前に届いていた分
+                if sock.state() == sock.UnconnectedState:
+                    self._gone(sock)
         except Exception as _e:
             _swallow(_e, "core/single_instance.py _on_new_connection")
+
+    def _read(self, sock):
+        try:
+            if sock not in self._socks or not sock.canReadLine():
+                return
+            words = bytes(sock.readLine()).decode("ascii", "replace").split()
+            fn = self._on_second_launch
+            if words[:1] == ["quit"] and callable(self.on_quit):      # インストーラーから（build_tools/installer.iss）
+                self.on_quit()
+                return
+            if words[:1] == ["raise"] and callable(fn):
+                sock.write(b"ok\n")          # 受け取った印。2 つ目はこれを待って終わる
+                sock.flush()
+                fn(words[1:2] == ["1"])
+        except Exception as _e:
+            _swallow(_e, "core/single_instance.py _read")
+
+    def _gone(self, sock):
+        try:
+            if sock in self._socks:
+                self._read(sock)
+                self._socks.remove(sock)
+                sock.deleteLater()
+        except Exception as _e:
+            _swallow(_e, "core/single_instance.py _gone")
 
     def notify_existing(self) -> bool:
         """既に動いている方へ «前に出て» と伝える。"""
@@ -114,10 +147,16 @@ class SingleInstance:
             sock.connectToServer(self.key)
             if not sock.waitForConnected(500):
                 return False
-            sock.write(b"raise\n")
+            from core import win_front
+            # 知らせる前に、前へ出る権利を渡す（後では、相手が先に動いてしまう）
+            ok = win_front.allow(win_front.pipe_server_pid(int(sock.socketDescriptor())))
+            sock.write(b"raise %d\n" % ok)
             sock.waitForBytesWritten(300)
+            # 受け取るまで待つ。先に切ると、1 つ目が忙しい時は届く前に中身が消える。
+            # 待つ上限があるので、人が別の作業へ移った後に急に前へ出ることもない
+            got = sock.waitForReadyRead(self.ACK_MS)
             sock.disconnectFromServer()
-            return True
+            return bool(got)
         except Exception as _e:
             _swallow(_e, "core/single_instance.py notify_existing")
             return False

@@ -213,14 +213,52 @@ def capture_async(tid: int, out_path: str, label: str = ""):
     except Exception:
         pass
     import subprocess
+    import threading
+    from core import child_launch as _cl
     cmd = helper_command(os.getpid(), tid, out_path, label)
     if not cmd:
         return None
     try:
-        return subprocess.Popen(
-            cmd,
+        # 2026-12-26: 自分の子として起動すると展開先（_MEIxxxx）を使い回すので、独立させる
+        p = _cl.popen(
+            cmd, env=_cl.independent_env(),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, close_fds=True)
-    except Exception:
+    except Exception as e:
+        _note(out_path, "記録用の起動に失敗 %r / 残りコミット %s" % (e, _cl.commit_free_text()))
         return None
+    _note(out_path, "記録用を起動 pid=%s（%s）/ 残りコミット %s"
+          % (p.pid, label, _cl.commit_free_text()))
+    threading.Thread(target=_watch_helper, args=(p, out_path), daemon=True,
+                     name="mfm-native-stack-wait").start()
+    return p
+
+
+def _note(out_path, text):
+    """記録用の起動の成否を mfm_freeze.log へ 1 行残す（2026-12-26）。"""
+    try:
+        import datetime
+        with open(out_path, "a", encoding="utf-8") as f:
+            f.write("[%s] %s\n" % (datetime.datetime.now().strftime("%H:%M:%S"), text))
+    except OSError:
+        pass
+
+
+def _watch_helper(p, out_path, timeout=60.0):
+    """記録用の終わりを待ち、失敗した時だけ戻り値と残りコミットを残す。
+    exe が起動に失敗するとエラー画面を出したまま終わらないので、時間切れも残す。"""
+    import subprocess
+    from core import child_launch as _cl
+    try:
+        try:
+            rc = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _note(out_path, "記録用が %.0f 秒たっても終わらない pid=%s（起動エラーの画面が出ている"
+                            "可能性）/ 残りコミット %s" % (timeout, p.pid, _cl.commit_free_text()))
+            rc = p.wait()
+        if rc:
+            _note(out_path, "記録用が失敗 pid=%s 戻り値=%s (0x%08X) / 残りコミット %s"
+                  % (p.pid, rc, rc & 0xFFFFFFFF, _cl.commit_free_text()))
+    except Exception as e:
+        _note(out_path, "記録用の終わりを確かめられない %r" % (e,))

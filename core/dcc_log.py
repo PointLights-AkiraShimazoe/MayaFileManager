@@ -32,7 +32,7 @@ def _messages(action: str, path: str):
         "done": "%s %s: %s %s" % (PREFIX, tr("完了", "Done"), action, name),
         "fail": "%s %s: %s %s — " % (PREFIX, tr("失敗", "Failed"), action, name),
         "cancel": "%s %s: %s %s" % (PREFIX, tr("キャンセル", "Cancelled"), action, name),
-        "confirm": "%s %s: %s %s（%s）" % (
+        "confirm": "%s %s: %s %s (%s)" % (
             PREFIX, tr("確認待ち", "Waiting"), action, name,
             tr("未保存の変更があるため DCC 側で確認中",
                "unsaved changes — confirm in the DCC")),

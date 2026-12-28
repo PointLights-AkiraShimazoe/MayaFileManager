@@ -7,7 +7,8 @@ MainWindow から ``install(window)`` を 1 回呼ぶ。見張りはプロセス
 from core.diag import swallow as _swallow
 from core.diag import diag_off as _diag_off
 import os
-from core.compat import QTimer
+import threading
+from core.compat import QtCore, QTimer
 
 
 # ---------------------------------------------------------------------------
@@ -20,6 +21,23 @@ _FREEZE_BEAT = [0.0]          # 最後に UI スレッドが生きていた時�
 _FREEZE_WD_INSTALLED = False  # 見張りを入れたか
 _FREEZE_WD_FILE = None        # faulthandler に渡した file（絶対に手放さない）
 _FREEZE_REARM = None          # ネイティブダンプの再武装（既定は None）
+
+
+_FREEZE_WINDOWS = set()         # 見張っている窓の印（窓そのものは持たない）
+_FREEZE_WATCHING = [False]
+_FREEZE_LOCK = threading.Lock()
+
+
+class _Beat(QTimer):
+    """窓ごとの脈。窓と一緒に消える。"""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.token = object()
+
+    def finish(self):
+        """アプリの終了が始まった。片付けの間は脈が打てないので、見張りから外れる。"""
+        _FREEZE_WINDOWS.discard(self.token)
 
 
 def install(window):
@@ -55,7 +73,6 @@ def install(window):
     """
     if _diag_off("no_freeze_watchdog"):
         return
-    import threading
     import time as _time
     import sys as _sys
     import traceback as _tb
@@ -101,6 +118,13 @@ def install(window):
             _FREEZE_REARM = _rearm
             _rearm()
 
+    _FREEZE_BEAT[0] = _time.monotonic()
+    t = _Beat(window)
+    with _FREEZE_LOCK:
+        _FREEZE_WINDOWS.add(t.token)
+        start = not _FREEZE_WATCHING[0]
+        _FREEZE_WATCHING[0] = True
+    if start:
         main_id = threading.get_ident()
         main_native = threading.get_native_id()
 
@@ -110,6 +134,11 @@ def install(window):
             last_dump = 0.0
             while True:
                 _time.sleep(0.5)
+                with _FREEZE_LOCK:
+                    if not _FREEZE_WINDOWS:
+                        # 窓が無い（閉じた・Maya の終了中）。脈が止まるのは当たり前なので見張らない
+                        _FREEZE_WATCHING[0] = False
+                        return
                 now = _time.monotonic()
                 stalled = now - _FREEZE_BEAT[0]
                 if stalled < 1.5:
@@ -163,19 +192,24 @@ def install(window):
                                 _swallow(_e, "ui/freeze_watchdog.py native_stack")
                     except Exception as _e:
                         _swallow(_e, "ui/main_window_dcc.py _watch(dump)")
+                    # 途中の値を持ち続けない。Maya やほかのツールの部品まで生かし、
+                    # それがこのスレッドで消えることになる（2026-12-26）
+                    frames = frm = f = None
 
         threading.Thread(target=_watch, daemon=True,
                          name="mfm-freeze-watchdog").start()
 
     # ── 脈拍はウィンドウごとに打つ（見張りはプロセスに 1 つ）──────
-    _FREEZE_BEAT[0] = _time.monotonic()
-
     def _heartbeat():
         _FREEZE_BEAT[0] = _time.monotonic()
         if _FREEZE_REARM is not None:
             _FREEZE_REARM()
 
-    t = QTimer(window)
+    token = t.token
+    t.destroyed.connect(lambda *_a: _FREEZE_WINDOWS.discard(token))
+    app = QtCore.QCoreApplication.instance()
+    if app is not None:
+        app.aboutToQuit.connect(t.finish)      # t が消えれば接続も外れる
     t.setInterval(200)
     t.timeout.connect(_heartbeat)
     t.start()

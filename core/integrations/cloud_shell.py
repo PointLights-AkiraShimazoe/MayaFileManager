@@ -28,6 +28,8 @@ import queue
 import sys
 import threading
 
+from core import child_launch as _cl
+
 _IS_WIN = os.name == "nt"
 
 
@@ -244,8 +246,9 @@ class ShellMenuSession(object):
         info.hwnd = self._hwnd or None
         info.lpVerb = item.cmd                 # MAKEINTRESOURCE(ずれ)
         info.nShow = 1                         # SW_SHOWNORMAL
-        hr = _method(self._cm, 4, _HRESULT, ctypes.POINTER(_CMINVOKECOMMANDINFO))(
-            self._cm, ctypes.byref(info))
+        with _cl.external_launch():       # 拡張が起動するアプリへ展開先を渡さない
+            hr = _method(self._cm, 4, _HRESULT, ctypes.POINTER(_CMINVOKECOMMANDINFO))(
+                self._cm, ctypes.byref(info))
         _log("実行 %r hr=0x%08X" % (item.text, hr & 0xFFFFFFFF))
         return hr == 0
 

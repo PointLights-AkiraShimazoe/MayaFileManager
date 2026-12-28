@@ -39,12 +39,15 @@ from core.diag import diag_off as _diag_off  # r146 切り分け用（MFM_DIAG=n
 
 from core.compat import (
     Qt, QObject, QTimer, QWidget, QHBoxLayout, QToolButton, QSize, QRect,
-    QPoint, QApplication, QPainter, QColor, QCursor, QDialog,
+    QPoint, QApplication, QLabel, QPainter, QColor, QCursor, QDialog,
 )
 from core.compat import QtCore as _QtCore
 QEvent = _QtCore.QEvent
 import os
 from core.i18n import tr
+from core.own_theme import qss_vars
+from ui.own_windows import child_windows
+from core.ui_scale import Dpx, dcss, dpx
 
 
 def _compact_log(msg: str):
@@ -80,7 +83,7 @@ def _caller_chain(depth: int = 6) -> str:
 class _Grip(QWidget):
     """パックを掴んで動かすためのつまみ。ここではウィンドウを開かない。"""
 
-    WIDTH = 14
+    WIDTH = Dpx(14)
 
     def __init__(self, puck):
         super().__init__(puck)
@@ -92,7 +95,6 @@ class _Grip(QWidget):
         self._from = None
 
     def paintEvent(self, e):
-        from core.theme_engine import qss_vars
         p = QPainter(self)
         try:
             c = QColor(qss_vars()["on_surface_dim"])
@@ -101,8 +103,8 @@ class _Grip(QWidget):
             w, h = self.width(), self.height()
             for row in range(3):
                 for col in range(2):
-                    p.drawRect(w // 2 - 3 + col * 4,
-                               h // 2 - 5 + row * 4, 2, 2)
+                    p.drawRect(w // 2 - dpx(3) + col * dpx(4),
+                               h // 2 - dpx(5) + row * dpx(4), dpx(2), dpx(2))
         finally:
             p.end()
 
@@ -187,7 +189,7 @@ class _OpenButton(QToolButton):
 class _Puck(QWidget):
     """コンパクト状態で表示する小さな的。"""
 
-    HEIGHT = 30
+    HEIGHT = Dpx(30)
 
     def __init__(self, controller):
         # r146（ユーザー指示 2026-10-11）:
@@ -228,21 +230,27 @@ class _Puck(QWidget):
         # ドラッグ用のイベントを自分で受ける必要がある。
         self.setAcceptDrops(True)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(2)
+        lay.setContentsMargins(dpx(2), dpx(2), dpx(2), dpx(2))
+        lay.setSpacing(dpx(2))
 
         from ui.dcc_header import _lead_icon
-        from core.theme_engine import qss_vars
         v = qss_vars()
 
         self.grip = _Grip(self)
         lay.addWidget(self.grip, 0)
 
+        self.mark = QLabel(self)             # 裏起動の印（オンの間だけ。負荷と秒数は説明に出す）
+        self.mark.setAlignment(Qt.AlignCenter)
+        self.mark.setFixedSize(dpx(16), self.HEIGHT - dpx(4))
+        self.mark.hide()
+        self._mark_view = None
+        lay.addWidget(self.mark, 0)
+
         self.btn = _OpenButton(self)
         self.btn.setObjectName("mfmCompactRestore")
         self.btn.setIcon(_lead_icon("expand", v["on_surface"], 18))
-        self.btn.setIconSize(QSize(18, 18))
-        self.btn.setFixedSize(26, self.HEIGHT - 4)
+        self.btn.setIconSize(QSize(dpx(18), dpx(18)))
+        self.btn.setFixedSize(dpx(26), self.HEIGHT - dpx(4))
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.setToolTip(tr(
             "乗せる／クリックで開く / 右クリックでメニュー（通常表示に戻す）",
@@ -258,7 +266,7 @@ class _Puck(QWidget):
 
         self._lay = lay
         self._mirrored = False
-        self.setFixedSize(_Grip.WIDTH + 26 + 6, self.HEIGHT)
+        self.setFixedSize(_Grip.WIDTH + dpx(26 + 6), self.HEIGHT)
         # r146 後半（ユーザー報告 2026-10-14）:
         #   「タスクバーも、コンパクトと通常が切り替わる度に消えて出てを
         #     繰り返していてみっともないです。」
@@ -275,7 +283,7 @@ class _Puck(QWidget):
         # 線は «もう少し目立つ様に»（ユーザー指示 2026-10-15）。2px にして
         # 呼びかけ（flash）の時はオレンジへ変える。
         self._qss_v = v
-        self.setStyleSheet(self._qss(False))
+        self.setStyleSheet(dcss(self._qss(False)))
 
 
     # r146 後半（ユーザー報告 2026-10-14）:
@@ -394,13 +402,13 @@ class _Puck(QWidget):
 
         def _step():
             self._flash_left -= 1
-            self.setStyleSheet(self._qss(self._flash_left % 2 == 1))
+            self.setStyleSheet(dcss(self._qss(self._flash_left % 2 == 1)))
             if self._flash_left <= 0:
                 t.stop()
-                self.setStyleSheet(self._qss(False))
+                self.setStyleSheet(dcss(self._qss(False)))
         t.timeout.connect(_step)
         self._flash_timer = t
-        self.setStyleSheet(self._qss(True))
+        self.setStyleSheet(dcss(self._qss(True)))
         t.start()
 
     def showEvent(self, e):
@@ -410,6 +418,19 @@ class _Puck(QWidget):
             QTimer.singleShot(0, self.btn.arm_if_hovered)
         except Exception as _e:
             _swallow(_e, "ui/compact_mode.py _Puck.showEvent")
+
+    def show_standby(self, now):
+        """裏起動の印を合わせる。now は ui/maya_standby.py の _told（None = オフ）。"""
+        view = now["view"] if now else None
+        if view != self._mark_view:
+            from ui.maya_standby import mark_icon
+            self._mark_view = view
+            self.mark.setVisible(view is not None)
+            if view is not None:
+                self.mark.setPixmap(mark_icon(view).pixmap(dpx(14), dpx(14)))
+            self.setFixedSize(_Grip.WIDTH + dpx(26 + 6) + (dpx(16 + 2) if view else 0), self.HEIGHT)
+        if now:
+            self.mark.setToolTip("\n".join(now["tip"]))
 
     def set_mirrored(self, on: bool):
         """左右を入れ替える（r145、指示 2026-10-09）。
@@ -424,7 +445,7 @@ class _Puck(QWidget):
         lay = self._lay
         while lay.count():
             lay.takeAt(0)
-        order = (self.btn, self.grip) if on else (self.grip, self.btn)
+        order = (self.btn, self.mark, self.grip) if on else (self.grip, self.mark, self.btn)
         for wdg in order:
             lay.addWidget(wdg, 0)
         lay.activate()
@@ -487,11 +508,8 @@ class CompactController(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(self.POLL_MS)
         self._timer.timeout.connect(self._tick)
-        try:
-            self._centerer = _DialogCentrer(self)
-            QApplication.instance().installEventFilter(self._centerer)
-        except Exception as _e:
-            _swallow(_e, "ui/compact_mode.py install centrer")
+        self._centerer = _DialogCentrer(self)
+        self._centering = False
 
     # ── 状態 ─────────────────────────────────────────────────────
     def window_widget(self):
@@ -520,6 +538,15 @@ class CompactController(QObject):
 
     def wants_recentre(self) -> bool:
         return bool(self._active and not self._expanded)
+
+    def watch_dialogs(self, on: bool):
+        """ダイアログの置き場所の見張り。アプリ全体の出来事が Python を通るので、
+        コンパクトを使っている間だけ掛ける（Maya の中では Maya の部品も通る）。"""
+        app = QApplication.instance()
+        if app is None or on == self._centering:
+            return
+        self._centering = on
+        (app.installEventFilter if on else app.removeEventFilter)(self._centerer)
 
     def centre_dialog(self, dlg):
         """畳んでいる間に出たダイアログを、開いた時の本体の中央へ（画面からはみ出さない）。"""
@@ -556,6 +583,7 @@ class CompactController(QObject):
         # 「誰が切ったか」がログで分かるようにする。
         _compact_log("set_active(%s) reason=%s" % (on, reason or _caller_chain()))
         self._active = on
+        self.watch_dialogs(on)
         try:
             self._sm.set(self.ACTIVE_KEY, on)
         except Exception as _e:
@@ -634,6 +662,25 @@ class CompactController(QObject):
         self._park_window()
         self.notice()
 
+    def show_standby(self, now):
+        if self._puck is not None:
+            self._puck.show_standby(now)
+
+    def sleep(self):
+        """本体が通知領域へしまわれる。道具窓とパックも引っ込め、見張りを止める。"""
+        self._timer.stop()
+        if not self._tool_windows:           # 畳んであれば、もう隠してある
+            self._hide_tool_windows()
+        if self._puck is not None:
+            self._puck.hide()
+
+    def wake(self):
+        """通知領域から戻る。コンパクトなら、この後の expand() が開く。"""
+        if self._active:
+            self._timer.start()
+        if not self._active or self._expanded:
+            QTimer.singleShot(0, self._show_tool_windows)
+
     def close_puck(self):
         """パックを閉じて手放す（r146 後半）。
 
@@ -703,6 +750,8 @@ class CompactController(QObject):
             self._puck = _Puck(self)
             self._puck_topmost = None
             self._puck.set_mirrored(self._dir in ("dl", "ul"))
+            ctl = getattr(self._win, "_standby", None)
+            self._puck.show_standby(ctl.now if ctl is not None else None)
             self.sync_topmost()
             pos = self._sm.get(self.PUCK_POS_KEY, None)
             if isinstance(pos, (list, tuple)) and len(pos) == 2:
@@ -1416,11 +1465,7 @@ class CompactController(QObject):
         """本体から開いた、今見えている道具窓。"""
         out = []
         try:
-            for w in QApplication.topLevelWidgets():
-                if w is self._win or w is self._puck:
-                    continue
-                if w.isVisible() and self._owned_by_win(w):
-                    out.append(w)
+            out = [w for w in child_windows(self._win) if w is not self._puck]
         except Exception as _e:
             _swallow(_e, "ui/compact_mode.py _tool_window_list")
         return out
@@ -1556,22 +1601,10 @@ class CompactController(QObject):
             self._mouse_busy_since = 0.0
         return False
 
-    def _owned_by_win(self, w) -> bool:
-        """本体から開いたツールウィンドウか（その上では畳まない）。"""
-        p = w.parent()
-        while p is not None:
-            if p is self._win:
-                return True
-            p = p.parent()
-        return False
-
     def _cursor_inside(self) -> bool:
         pos = QCursor.pos()
         m = self.MARGIN
-        wins = [self._win]
-        for x in QApplication.topLevelWidgets():
-            if x is not self._win and x.isVisible() and self._owned_by_win(x):
-                wins.append(x)
+        wins = [self._win] + child_windows(self._win)
         # r146（ユーザー報告 2026-10-16「ディスプレイを跨いでいると、別
         # ディスプレイにマウスが移動するとコンパクトに戻る」）: 画面ごとに
         # DPI が違うと Qt の論理座標は画面ごとに別物になり、跨いだ窓の

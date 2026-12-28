@@ -15,6 +15,8 @@
 import os
 
 from core.i18n import tr
+from core.own_theme import qss_vars
+from core.ui_scale import Dpx, dcss, dpx, fit_minimum, fit_resize
 from ui.dialog_util import apply_window_buttons
 from core.compat import (
     Qt, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
@@ -36,47 +38,13 @@ def verb_texts(kind):
 
 def _sel_icon(kind, size=18):
     """選択ボタンの絵（全選択＝チェック入りの箱／全解除＝空の箱／トグル＝半分の箱）。"""
-    from core.compat import QColor, QIcon
-    from core.theme_engine import qss_vars
-    v = qss_vars()
-    icon = QIcon()
-    for mode, role in ((QIcon.Normal, "on_surface"), (QIcon.Disabled, "on_surface_dim")):
-        icon.addPixmap(_sel_pixmap(kind, size, QColor(v[role])), mode)
-    return icon
-
-
-def _sel_pixmap(kind, size, col):
-    from core.compat import QPixmap, QPainter, QPen, QColor, QBrush
-    pm = QPixmap(size, size)
-    pm.fill(QColor(0, 0, 0, 0))
-    pt = QPainter(pm)
-    try:
-        pt.setRenderHint(QPainter.Antialiasing, True)
-        pen = QPen(col)
-        pen.setWidthF(1.6)
-        pt.setPen(pen)
-        m = 3
-        r = size - 2 * m
-        pt.drawRoundedRect(m, m, r, r, 3, 3)
-        if kind == "all":
-            pen.setWidthF(2.0)
-            pt.setPen(pen)
-            pt.drawLine(int(m + r * 0.22), int(m + r * 0.55), int(m + r * 0.42), int(m + r * 0.75))
-            pt.drawLine(int(m + r * 0.42), int(m + r * 0.75), int(m + r * 0.80), int(m + r * 0.28))
-        elif kind == "toggle":
-            pt.setBrush(QBrush(col))
-            from core.compat import QtCore as _QC, QtGui as _QG
-            pt.drawPolygon(_QG.QPolygonF([_QC.QPointF(x, y)
-                                          for x, y in ((m, m + r), (m + r, m), (m + r, m + r))]))
-    finally:
-        pt.end()
-    return pm
+    from core.line_icons import icon
+    return icon({"all": "box_all", "none": "box_none"}.get(kind, "box_toggle"), size)
 
 
 def _qss():
     """この窓の見た目（テーマの色だけを使う）。カード・見出しの帯・交互の行。"""
     try:
-        from core.theme_engine import qss_vars
         v = qss_vars()
     except Exception:
         return ""
@@ -121,8 +89,8 @@ def _strip(name, margins=(8, 3, 8, 3)):
     fr = QFrame()
     fr.setObjectName(name)
     hl = QHBoxLayout(fr)
-    hl.setContentsMargins(*margins)
-    hl.setSpacing(10)
+    hl.setContentsMargins(*[dpx(m) for m in margins])
+    hl.setSpacing(dpx(10))
     return fr, hl
 
 
@@ -168,8 +136,8 @@ class StalePluginDialog(QDialog):
       * 参照先は別の枠。直上の «参照先も修正» が OFF の間は操作不能
       * 全選択などで窓が広がらないこと"""
 
-    INDENT = 30
-    ROW_H = 26
+    INDENT = Dpx(30)
+    ROW_H = Dpx(26)
 
     def __init__(self, info, kind="open", parent=None, rules=None, preset=""):
         super().__init__(parent)
@@ -181,10 +149,10 @@ class StalePluginDialog(QDialog):
                                "Maya File Manager — Scene cleanup"))
         self.setObjectName("mfmStalePlugins")
         apply_window_buttons(self)
-        self.setStyleSheet(_qss())
+        self.setStyleSheet(dcss(_qss()))
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(dpx(12), dpx(12), dpx(12), dpx(12))
+        lay.setSpacing(dpx(8))
 
         path = info["path"]
         top = list(info.get("top") or [])
@@ -227,7 +195,7 @@ class StalePluginDialog(QDialog):
         hv.addWidget(mine_card)
         hv.addStretch(1)
         mine_area.setWidget(holder)
-        mine_area.setMinimumHeight(min(holder.sizeHint().height() + 4, 380))
+        mine_area.setMinimumHeight(min(holder.sizeHint().height() + dpx(4), dpx(380)))
         lay.addWidget(mine_area, 1 if not self.has_refs else 2)
 
         # ── 参照先（別の枠。直上に «参照先も修正»）──
@@ -240,7 +208,7 @@ class StalePluginDialog(QDialog):
             line = QFrame()
             line.setFrameShape(QFrame.HLine)
             line.setFrameShadow(QFrame.Sunken)
-            lay.addSpacing(4)
+            lay.addSpacing(dpx(4))
             lay.addWidget(line)
             row = QHBoxLayout()
             row.addWidget(self.refs_cb)
@@ -262,8 +230,8 @@ class StalePluginDialog(QDialog):
             inner = QWidget()
             inner.setObjectName("mfmStaleInner")
             il = QVBoxLayout(inner)
-            il.setContentsMargins(0, 6, 0, 0)
-            il.setSpacing(8)
+            il.setContentsMargins(0, dpx(6), 0, 0)
+            il.setSpacing(dpx(8))
             for p in self.ref_files:
                 il.addWidget(self._card(p, os.path.basename(p),
                                         ", ".join(ns.get(p) or []) or "-", per_ref[p], collapsible=True))
@@ -272,7 +240,7 @@ class StalePluginDialog(QDialog):
             area.setWidgetResizable(True)
             area.setFrameShape(QFrame.NoFrame)
             area.setWidget(inner)
-            area.setMinimumHeight(200)
+            area.setMinimumHeight(dpx(200))
             rl.addWidget(area)
             lay.addWidget(self.refs_frame, 3)
             # OFF の間は内容（スイッチ・選択ボタン）だけ変えられない。開閉と見ることはできる
@@ -304,8 +272,8 @@ class StalePluginDialog(QDialog):
         for b in (self.run_btn, self.skip_btn, cancel):
             btns.addWidget(b)
         lay.addLayout(btns)
-        self.setMinimumWidth(680)
-        self.resize(860, 780 if self.has_refs else 460)
+        fit_minimum(self, 680)
+        fit_resize(self, 860, 780 if self.has_refs else 460)
 
     # ── 列の幅（ファイルが変わっても列が揃うよう、全体で決める）──
     def _measure(self, path, top, per_ref, ns):
@@ -314,22 +282,22 @@ class StalePluginDialog(QDialog):
         bf.setBold(True)
         bfm = QFontMetrics(bf)
         files = [path] + self.ref_files
-        self._w_arrow = 22
-        self._w_file = min(320, max([_adv(bfm, os.path.basename(f)) for f in files]
-                                    + [_adv(fm, tr("ファイル", "File"))]) + 16)
+        self._w_arrow = dpx(22)
+        self._w_file = min(dpx(320), max([_adv(bfm, os.path.basename(f)) for f in files]
+                                    + [_adv(fm, tr("ファイル", "File"))]) + dpx(16))
         nss = [", ".join(ns.get(p) or []) or "-" for p in self.ref_files]
-        self._w_ns = min(220, max([_adv(fm, t) for t in nss] + [_adv(fm, "namespace")]) + 16)
-        self._w_count = _adv(fm, tr("削除 99 / 99", "Remove 99 / 99")) + 8
+        self._w_ns = min(dpx(220), max([_adv(fm, t) for t in nss] + [_adv(fm, "namespace")]) + dpx(16))
+        self._w_count = _adv(fm, tr("削除 99 / 99", "Remove 99 / 99")) + dpx(8)
         names = list(top) + [n for v in per_ref.values() for n in v]
-        self._w_sw = max(_adv(fm, tr("削除", "Remove")) + 8, 30)     # スイッチだけの幅
-        self._w_plug = min(320, max([_adv(fm, n) for n in names] + [_adv(fm, tr("プラグイン", "Plug-in"))]) + 20)
+        self._w_sw = max(_adv(fm, tr("削除", "Remove")) + dpx(8), dpx(42))     # スイッチだけの幅
+        self._w_plug = min(dpx(320), max([_adv(fm, n) for n in names] + [_adv(fm, tr("プラグイン", "Plug-in"))]) + dpx(20))
         self._w_stat = max(_adv(fm, t) for t in (tr("登録", "Saved"), tr("未判別", "Undecided"),
                                                  tr("削除", "Remove"), tr("残す", "Keep"),
                                                  tr("A: ノードを消す", "A: Delete node"),
-                                                 tr("B: mayaUsd を読み込む", "B: Load mayaUsd"))) + 16
-        self._w_ctl = max(_adv(fm, tr("B: mayaUsd を読み込む", "B: Load mayaUsd")) + 40, 120)
-        self._w_item = min(380, _adv(fm, tr("dx11Shader の参照編集（techniqueEnum）  999 件",
-                                            "dx11Shader reference edits (techniqueEnum)  999")) + 24)
+                                                 tr("B: mayaUsd を読み込む", "B: Load mayaUsd"))) + dpx(16)
+        self._w_ctl = max(_adv(fm, tr("B: mayaUsd を読み込む", "B: Load mayaUsd")) + dpx(40), dpx(120))
+        self._w_item = min(dpx(380), _adv(fm, tr("dx11Shader の参照編集（techniqueEnum）  999 件",
+                                            "dx11Shader reference edits (techniqueEnum)  999")) + dpx(24))
 
     def _file_colhead(self, with_ns):
         fr, hl = _strip("mfmStaleColHead")
@@ -352,8 +320,8 @@ class StalePluginDialog(QDialog):
         head = _ClickHead(None)
         head.setObjectName("mfmStaleCardHead")
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(8, 4, 8, 4)
-        hl.setSpacing(10)
+        hl.setContentsMargins(dpx(8), dpx(4), dpx(8), dpx(4))
+        hl.setSpacing(dpx(10))
         arrow = None
         if collapsible:
             arrow = QToolButton()
@@ -370,7 +338,7 @@ class StalePluginDialog(QDialog):
         full = _lab(fpath, role="mfmStaleDim", tip=fpath)
         full.setTextInteractionFlags(Qt.TextSelectableByMouse)
         full.setSizePolicy(_QtW.QSizePolicy.Ignored, _QtW.QSizePolicy.Preferred)
-        full.setMinimumWidth(40)
+        full.setMinimumWidth(dpx(40))
         hl.addWidget(full, 1)
         count = _lab("", self._w_count, "mfmStaleCount",
                      tip=tr("このファイルで消す記述の数 / 見つからないプラグインの数",
@@ -407,14 +375,14 @@ class StalePluginDialog(QDialog):
         body = QWidget()
         body.setObjectName("mfmStaleBody")
         v = QVBoxLayout(body)
-        v.setContentsMargins(0, 0, 0, 4)
+        v.setContentsMargins(0, 0, 0, dpx(4))
         v.setSpacing(0)
         # 選択ボタンは見出しの帯の一行上、スイッチの列の真上から（ユーザー指示 2026-12-04:
         # «削除の列がスイッチだけなのに、ヘッダーのせいで無駄に広い»）
         sw = QWidget()
         sw.setObjectName("mfmStaleSel")
         sl = QHBoxLayout(sw)
-        sl.setContentsMargins(self.INDENT - 4, 2, 8, 0)
+        sl.setContentsMargins(self.INDENT - dpx(4), dpx(2), dpx(8), 0)
         sl.setSpacing(0)
         for kind_, tip in (("all", tr("全選択", "Select all")),
                            ("none", tr("全解除", "Clear all")),
@@ -446,8 +414,8 @@ class StalePluginDialog(QDialog):
             row.setProperty("alt", i % 2 == 1)
             row.setFixedHeight(self.ROW_H)
             rl = QHBoxLayout(row)
-            rl.setContentsMargins(self.INDENT, 0, 8, 0)
-            rl.setSpacing(10)
+            rl.setContentsMargins(self.INDENT, 0, dpx(8), 0)
+            rl.setSpacing(dpx(10))
             cb.setFixedWidth(self._w_sw)
             rl.addWidget(cb)
             rl.addWidget(_lab(n, self._w_plug))
@@ -513,7 +481,7 @@ class StalePluginDialog(QDialog):
         body = QWidget()
         body.setObjectName("mfmStaleBody")
         v = QVBoxLayout(body)
-        v.setContentsMargins(0, 0, 0, 4)
+        v.setContentsMargins(0, 0, 0, dpx(4))
         v.setSpacing(0)
         colh, hl = _strip("mfmStaleColHead", (self.INDENT, 2, 8, 2))
         hl.addWidget(_lab(tr("対応", "Action"), self._w_ctl, "mfmStaleHead"))
@@ -526,10 +494,10 @@ class StalePluginDialog(QDialog):
             row = QFrame()
             row.setObjectName("mfmStaleRow")
             row.setProperty("alt", i % 2 == 1)
-            row.setFixedHeight(self.ROW_H + 4)
+            row.setFixedHeight(self.ROW_H + dpx(4))
             rl = QHBoxLayout(row)
-            rl.setContentsMargins(self.INDENT, 0, 8, 0)
-            rl.setSpacing(10)
+            rl.setContentsMargins(self.INDENT, 0, dpx(8), 0)
+            rl.setSpacing(dpx(10))
             saved = cl_rules.get(item)
             if item == "fps":
                 ctl = _lab(tr("情報", "Info"), self._w_ctl, "mfmStaleDim")
@@ -733,10 +701,10 @@ class StaleRegisterDialog(QDialog):
         self.setWindowTitle(tr("Maya File Manager — 判別の保存", "Maya File Manager — Save choices"))
         self.setObjectName("mfmStaleRegister")
         apply_window_buttons(self)
-        self.setStyleSheet(_qss())
+        self.setStyleSheet(dcss(_qss()))
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 12)
-        lay.setSpacing(10)
+        lay.setContentsMargins(dpx(14), dpx(14), dpx(14), dpx(12))
+        lay.setSpacing(dpx(10))
         self.message = QLabel(tr("今回の「削除／残す」の判別をプリセット «%s» に保存しますか？",
                                  "Save this time's remove/keep choices to preset \"%s\"?") % preset)
         self.message.setWordWrap(True)
@@ -773,10 +741,10 @@ class StaleRegisterDialog(QDialog):
             row = QFrame()
             row.setObjectName("mfmStaleRow")
             row.setProperty("alt", i % 2 == 1)
-            row.setFixedHeight(24)
+            row.setFixedHeight(dpx(24))
             rl = QHBoxLayout(row)
-            rl.setContentsMargins(8, 0, 8, 0)
-            rl.setSpacing(10)
+            rl.setContentsMargins(dpx(8), 0, dpx(8), 0)
+            rl.setSpacing(dpx(10))
             rl.addWidget(_lab(name, w_name))
             old_t, new_t = _choice_texts(old, new, item)
             rl.addWidget(_lab(old_t, w_st, "mfmStaleNew" if old is None else "mfmStaleDim"))
@@ -789,7 +757,7 @@ class StaleRegisterDialog(QDialog):
         area.setWidgetResizable(True)
         area.setFrameShape(QFrame.NoFrame)
         area.setWidget(inner)
-        area.setMinimumHeight(min(len(rows), 12) * 24 + 4)
+        area.setMinimumHeight(min(len(rows), 12) * dpx(24) + dpx(4))
         tl.addWidget(area)
         lay.addWidget(table, 1)
 
@@ -803,7 +771,7 @@ class StaleRegisterDialog(QDialog):
         btns.addWidget(self.save_btn)
         btns.addWidget(no)
         lay.addLayout(btns)
-        self.setMinimumWidth(max(420, w_name + 2 * w_st + 80))
+        self.setMinimumWidth(max(dpx(420), w_name + 2 * w_st + dpx(80)))
 
 
 class StaleProgressDialog(QDialog):
@@ -818,15 +786,15 @@ class StaleProgressDialog(QDialog):
         self.setWindowTitle(tr("Maya File Manager — シーンクリーンアップ中",
                                "Maya File Manager — Scene cleanup in progress"))
         self.setObjectName("mfmStaleProgress")
-        self.setStyleSheet(_qss())
+        self.setStyleSheet(dcss(_qss()))
         self.setWindowModality(Qt.ApplicationModal)
         self.setWindowFlags((self.windowFlags() | Qt.CustomizeWindowHint | Qt.WindowTitleHint)
                             & ~Qt.WindowCloseButtonHint)
         self._total = max(1, int(total))
         self._running = True
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(6)
+        lay.setContentsMargins(dpx(16), dpx(14), dpx(16), dpx(14))
+        lay.setSpacing(dpx(6))
         self.step = QLabel("")
         f = self.step.font()
         f.setBold(True)
@@ -849,7 +817,7 @@ class StaleProgressDialog(QDialog):
         self.note = _lab(tr("終わると Maya で%sします" % verb_texts(kind)[0],
                             "%s in Maya when done" % verb_texts(kind)[0]), role="mfmStaleDim")
         lay.addWidget(self.note)
-        self.setMinimumWidth(520)
+        fit_minimum(self, 520)
 
     def on_file(self, i, n, fpath, is_top):
         self.step.setText((tr("開くファイル", "File to open") if is_top else tr("参照先", "Reference"))
@@ -887,13 +855,13 @@ class StaleBusyDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(title or tr("Maya File Manager — シーンクリーンアップ", "Maya File Manager — Scene cleanup"))
         self.setObjectName("mfmStaleBusy")
-        self.setStyleSheet(_qss())
+        self.setStyleSheet(dcss(_qss()))
         self.setWindowFlags((self.windowFlags() | Qt.CustomizeWindowHint | Qt.WindowTitleHint)
                             & ~Qt.WindowCloseButtonHint)
         self._running = True
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(6)
+        lay.setContentsMargins(dpx(16), dpx(14), dpx(16), dpx(14))
+        lay.setSpacing(dpx(6))
         head = QLabel(message or tr("シーンを点検しています…", "Checking the scene…"))
         f = head.font()
         f.setBold(True)
@@ -922,7 +890,7 @@ class StaleBusyDialog(QDialog):
         lay.addLayout(row)
         self.skip_btn.hide()
         self.cancel_btn.hide()
-        self.setMinimumWidth(420)
+        fit_minimum(self, 420)
 
     def offer_exit(self, on_skip, on_cancel, after_ms=2000):
         """after_ms 後に «スキップ»«キャンセル» を出す（点検がすぐ終われば出ない）。"""

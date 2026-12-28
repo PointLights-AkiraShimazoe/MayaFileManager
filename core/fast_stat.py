@@ -26,6 +26,7 @@ from core.diag import diag_off as _diag_off
 WAIT_SEC = 0.05          # UI スレッドが待つ上限
 TTL_SEC = 2.0            # 答えを信じる時間（その後は裏で取り直す）
 MAX_WORKERS = 4
+IDLE_SEC = 30.0          # 仕事が無ければスレッドを終える（Maya の中で入れ直しても増えない）
 
 _lock = threading.Lock()
 _cache = {}              # key -> (kind, monotonic)
@@ -64,7 +65,9 @@ def _worker():
     while True:
         with _cv:
             while not _queue:
-                _cv.wait()
+                if not _cv.wait(IDLE_SEC) and not _queue:
+                    _workers.remove(threading.current_thread())
+                    return
             key, path = _queue.pop(0)
         kind = _stat_kind(path)
         with _cv:
@@ -77,16 +80,12 @@ def _worker():
 
 
 def _ensure_workers():
-    if _workers:
-        return
-    with _lock:
-        if _workers:
-            return
-        for i in range(MAX_WORKERS):
-            t = threading.Thread(target=_worker, daemon=True,
-                                 name="mfm-fast-stat-%d" % i)
-            t.start()
-            _workers.append(t)
+    """_lock を持って呼ぶ。足りない分だけ起こす。"""
+    for i in range(len(_workers), MAX_WORKERS):
+        t = threading.Thread(target=_worker, daemon=True,
+                             name="mfm-fast-stat-%d" % i)
+        _workers.append(t)
+        t.start()
 
 
 def kind(path, wait=WAIT_SEC):
@@ -95,7 +94,6 @@ def kind(path, wait=WAIT_SEC):
         return "missing"
     if _diag_off("no_fast_stat"):
         return _stat_kind(path)
-    _ensure_workers()
     key = _key(path)
     now = time.monotonic()
     with _cv:
@@ -108,6 +106,7 @@ def kind(path, wait=WAIT_SEC):
                 ev.started = now
                 _inflight[key] = ev
                 _queue.append((key, path))
+                _ensure_workers()
                 _cv.notify()
             elif now - getattr(ev, "started", now) > wait:
                 # 既に猶予を使い切った問い合わせ。同じパスを連打されても

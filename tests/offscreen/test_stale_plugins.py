@@ -268,7 +268,9 @@ def s1():
     check(pos["click"][0] == pos["dnd"][0] == 0 and pos["cleanup"][0] == 1,
           "クリック動作と D&D 動作は 1 段目に並び、2 段目にスイッチ（%r）" % pos)
     rl = cb.parentWidget().layout()
-    check(rl.indexOf(cb) == rl.count() - 1 and rl.indexOf(w._action_blk.cleanup_label) == rl.count() - 2,
+    row = [rl.itemAt(i).widget() for i in range(rl.count())]
+    row = [x for x in row if x is not None and not x.isHidden()]        # Update は新しい版がある時だけ出る
+    check(row[-2:] == [w._action_blk.cleanup_label, cb],
           "スイッチは右端、そのすぐ左がラベル（2026-12-05 の指摘）")
     cb.setChecked(True)
     check(sm.get("stale_plugin_check") is True, "スイッチで ON にすると設定に入る")
@@ -459,6 +461,8 @@ def s1():
         # _dcc_open が関所を通る
         seen = []
         w._stale_gate = lambda p, k, go: seen.append((os.path.basename(p), k))
+        # つながっている Maya がある時（いない時は、起動した Maya に聞いてから点検する。test_standby が見る）
+        w._maya_answers = lambda: True
         w._dcc_open(shot, "maya")
         w._dcc_import(shot, "maya")
         w._dcc_reference(shot, "maya", ask_ns=False)

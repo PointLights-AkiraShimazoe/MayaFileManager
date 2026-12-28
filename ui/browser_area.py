@@ -23,6 +23,9 @@ from core.compat import (
     QPixmap, QIcon, QSizePolicy, QPen,
 )
 from core.i18n import tr
+from core.line_icons import face
+from core.own_theme import area_accents, qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum
 
 
 class _VerticalLabel(QLabel):
@@ -79,8 +82,8 @@ class _AreaTab(QFrame):
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(label)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
-        self.setMinimumHeight(34)
-        self.setFixedWidth(22)
+        fit_minimum(self, h=34)
+        self.setFixedWidth(dpx(22))
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -98,9 +101,9 @@ class _AreaTab(QFrame):
                 col.setAlphaF(max(0.0, min(1.0, col.alphaF() * 0.55)))
             painter.setPen(Qt.NoPen)
             painter.setBrush(col)
-            painter.drawRoundedRect(r, 3, 3)
+            painter.drawRoundedRect(r, dpx(3), dpx(3))
             # 左のアクセント線（選択中は太く）
-            w = 3 if self._active else 2
+            w = dpx(3 if self._active else 2)
             painter.setBrush(QColor(self._line))
             painter.drawRect(QRect(r.left(), r.top(), w, r.height()))
             if self._label:
@@ -124,52 +127,16 @@ class _AreaTab(QFrame):
 
 
 def _view_mode_icon(shows: str, color: str) -> QIcon:
-    """モード切替ボタンのアイコンを描く（r130）。
-
-    shows=\"tabs\"  … タブらしい絵（左に縦の短冊が 3 枚、右に 1 枚の板）。
-                      **並列表示中**に出して «押すとタブになる» ことを示す。
-    shows=\"split\" … 並列らしい絵（板を横線で 3 段に割った形）。
-                      **タブ表示中**に出して «押すと並列になる» ことを示す。
-    """
-    pm = QPixmap(16, 16)
-    pm.fill(QColor(0, 0, 0, 0))
-    pt = QPainter(pm)
-    try:
-        pt.setRenderHint(QPainter.Antialiasing, False)
-        c = QColor(color)
-        pen = QPen(c)
-        pen.setWidth(1)
-        pt.setPen(pen)
-        if shows == "tabs":
-            # 左: 縦に積んだタブ 3 枚 / 右: 中身 1 枚
-            for i in range(3):
-                y = 2 + i * 4
-                rr = QRect(2, y, 4, 3)
-                if i == 1:
-                    pt.fillRect(rr, c)      # 選択中のタブ
-                else:
-                    pt.drawRect(rr)
-            pt.drawRect(QRect(8, 2, 6, 11))
-        else:
-            # 板を横線で 3 段に割る（縦積み＝並列）
-            pt.drawRect(QRect(2, 2, 12, 11))
-            pt.drawLine(2, 6, 14, 6)
-            pt.drawLine(2, 10, 14, 10)
-    finally:
-        pt.end()
-    return QIcon(pm)
+    """モード切替ボタンの絵。shows は «押すとなる方»（"tabs" / "split"）。"""
+    from core.line_icons import icon
+    return icon(shows, 16, color)
 
 
-def _with_alpha(rgba: str, factor: float) -> str:
-    """"rgba(r, g, b, a)" の a を factor 倍した色を返す（0..1 にクランプ）。
-    エリアのアクセント罫線から hover/pressed の面色を作るのに使う。"""
-    try:
-        body = rgba[rgba.index("(") + 1:rgba.rindex(")")]
-        r, g, b, a = [x.strip() for x in body.split(",")]
-        a = max(0.0, min(1.0, float(a) * factor))
-        return "rgba(%s, %s, %s, %.3f)" % (r, g, b, a)
-    except Exception:
-        return rgba
+def _mix(a: str, b: str, t: float) -> str:
+    """a に b を t だけ混ぜた色。面は透けさせない決まりなので、透明度の代わりに使う。"""
+    ca, cb = QColor(a), QColor(b)
+    return QColor(*[int(round(x + (y - x) * t)) for x, y in
+                    zip(ca.getRgb()[:3], cb.getRgb()[:3])]).name()
 
 
 class BrowserArea(QWidget):
@@ -206,17 +173,17 @@ class BrowserArea(QWidget):
         # ── 左端: エリア操作の縦ストリップ ──────────────────────────
         strip = QFrame(self)
         strip.setObjectName("mfmAreaStrip")
-        strip.setFixedWidth(30)
+        strip.setFixedWidth(dpx(30))
         self._strip = strip
         sl = QVBoxLayout(strip)
-        sl.setContentsMargins(2, 4, 2, 6)
-        sl.setSpacing(4)
+        sl.setContentsMargins(dpx(2), dpx(4), dpx(2), dpx(6))
+        sl.setSpacing(dpx(4))
 
         def _btn(text, tip, slot):
             b = QToolButton(strip)
-            b.setText(text)
+            face(b, text, 16)
             b.setToolTip(tip)
-            b.setFixedSize(24, 22)
+            b.setFixedSize(dpx(26), dpx(26))
             b.clicked.connect(slot)
             return b
 
@@ -241,14 +208,14 @@ class BrowserArea(QWidget):
         self._tab_box = QWidget(strip)
         self._tab_lay = QVBoxLayout(self._tab_box)
         self._tab_lay.setContentsMargins(0, 0, 0, 0)
-        self._tab_lay.setSpacing(3)
+        self._tab_lay.setSpacing(dpx(3))
         self._tab_box.hide()
         sl.addWidget(self._tab_box, 8, Qt.AlignHCenter)
         self._tabs = []
 
         # r130: 表示方式の切替（タブ列の真下）。ユーザー指示 2026-10-08。
         self._mode_btn = QToolButton(strip)
-        self._mode_btn.setFixedSize(24, 22)
+        self._mode_btn.setFixedSize(dpx(24), dpx(22))
         self._mode_btn.setAutoRaise(False)
         self._mode_btn.clicked.connect(
             lambda _c=False: self.view_mode_toggle_requested.emit())
@@ -265,7 +232,7 @@ class BrowserArea(QWidget):
         body = QVBoxLayout()
         # 縦ストリップ（Area表示）との間の余白は body 全体で確保する。
         # プリセット行だけに付けると下のパネル群と左端が揃わず見辛い。
-        body.setContentsMargins(6, 0, 0, 0)
+        body.setContentsMargins(dpx(6), 0, 0, 0)
         body.setSpacing(0)
 
         self.quick_nav = QuickNavBar(self._sm, parent=self)
@@ -273,7 +240,7 @@ class BrowserArea(QWidget):
 
         self._split = QSplitter(Qt.Horizontal, self)
         self._split.setChildrenCollapsible(False)
-        self._split.setHandleWidth(3)
+        self._split.setHandleWidth(dpx(3))
 
         self._side = QSplitter(Qt.Vertical, self._split)
         # r133: フォルダの開閉を覚えるために設定を渡す
@@ -282,29 +249,29 @@ class BrowserArea(QWidget):
         self.history_panel = HistoryPanel(self._sm, parent=self)
         self._side.addWidget(self.bookmark_panel)
         self._side.addWidget(self.history_panel)
-        self._side.setMinimumWidth(160)
+        self._side.setMinimumWidth(dpx(160))
         # r144: 縦に積んだエリアが «ある高さから縮まない» のは、ここの
         # 子ウィジェットの最小高が積み上がるため。縮めても壊れない下限を
         # 明示して、ウィンドウを小さくできるようにする。
-        self._side.setMinimumHeight(60)
-        self.bookmark_panel.setMinimumHeight(24)
-        self.history_panel.setMinimumHeight(24)
+        self._side.setMinimumHeight(dpx(60))
+        self.bookmark_panel.setMinimumHeight(dpx(24))
+        self.history_panel.setMinimumHeight(dpx(24))
         self._side.setChildrenCollapsible(True)
 
         self.browser = BrowserPanel(self._sm, thumb_mgr, parent=self)
 
-        self.browser.setMinimumHeight(80)
+        self.browser.setMinimumHeight(dpx(80))
         self._split.addWidget(self._side)
         self._split.addWidget(self.browser)
         self._split.setStretchFactor(0, 0)
         self._split.setStretchFactor(1, 1)
-        self._split.setSizes([260, 1200])
+        self._split.setSizes([dpx(260), dpx(1200)])
         body.addWidget(self._split, 1)
         outer.addLayout(body, 1)
         # r144: エリア自身の下限。_areas_split は collapsible=False なので、
         # ここを明示しないと «エリアの数 × 自然な最小高» がウィンドウの
         # 下限になってしまう。
-        self.setMinimumHeight(120)
+        fit_minimum(self, h=120)
 
         # ── エリア内配線（操作は自エリアに閉じる） ─────────────────────
         # r95: プリセット毎に «最後に表示していたディレクトリ» を覚え、
@@ -327,41 +294,37 @@ class BrowserArea(QWidget):
     # 表示・状態
     # ------------------------------------------------------------------
 
-    # エリアごとの色味は design_tokens.json の area_accents（Mercury: 低彩度で
+    # エリアごとの色味は design_tokens.json の area_accents（低彩度で
     # 同じトーンの色相違いに揃える）。(背景, 文字色, アクセント線)
 
     def _apply_accent(self, i: int):
-        from core.theme_engine import area_accents, qss_vars
         accents = area_accents()
         bg, fg, line = accents[i % len(accents)]
-        hover = _with_alpha(line, 0.5)     # 罫線より薄い面
-        pressed = _with_alpha(line, 1.3)   # 罫線より濃い面
+        hover = _mix(bg, line, 0.4)     # 罫線より薄い面
+        pressed = _mix(bg, line, 0.8)   # 罫線に近い面
         v = dict(qss_vars(), bg=bg, fg=fg, line=line, hover=hover, pressed=pressed)
         # 縦ストリップ（エリア操作）
         self._strip.setStyleSheet(
-            "#mfmAreaStrip{background:%(bg)s;border-right:1px solid %(line)s;}"
+            dcss("#mfmAreaStrip{background:%(bg)s;border-right:1px solid %(line)s;}"
             "QToolButton{background:%(fill_subtle)s;color:%(on_surface)s;"
             "border:1px solid %(hairline)s;border-radius:%(r_s)spx;}"
             "QToolButton:hover{background:%(hover)s;}"
-            % v
+            % v)
         )
         self._title.set_pen_color(fg)
         if getattr(self, "_mode_btn", None) is not None:
             self._update_mode_btn()
         # プリセット行: 視認性の階層では «脇役»（r56）。太字・塗りを廃し、
-        # エリアのアクセントは文字色とヘアラインにだけ乗せる（Mercury のピル）。
+        # エリアのアクセントは文字色とヘアラインにだけ乗せる。
         # 🔗リンクボタンは状態表示のため自前スタイル（#mfmPresetLink）を優先。
         self.quick_nav.setStyleSheet(
-            "QLabel{color:%(on_surface_dim)s;font-size:%(label_px)spx;}"
+            dcss("QLabel{color:%(on_surface_dim)s;font-size:%(label_px)spx;}"
             "QToolButton{background:%(fill_subtle)s;color:%(fg)s;"
-            "border:1px solid %(hairline)s;border-radius:%(r_pill)spx;"
-            "padding:1px 12px;min-height:18px;font-size:%(label_px)spx;}"
+            "border:1px solid %(hairline)s;padding:1px 10px;min-height:21px;}"
             "QToolButton:hover{background:%(hover)s;border-color:%(line)s;}"
             "QToolButton:pressed{background:%(pressed)s;}"
-            "QComboBox{background:transparent;color:%(fg)s;font-size:%(label_px)spx;"
-            "border:1px solid %(hairline)s;border-radius:%(r_pill)spx;"
-            "padding:1px 8px;min-height:22px;}"
-            % v
+            "QComboBox{color:%(fg)s;}"
+            % v)
         )
         # 🔗 のスタイルは QuickNavBar 側で objectName 指定済み（親のQSSより優先）
 
@@ -395,7 +358,6 @@ class BrowserArea(QWidget):
     # ------------------------------------------------------------------
 
     def _mode_colors(self):
-        from core.theme_engine import qss_vars
         v = qss_vars()
         return v.get("on_surface", "#ddd"), v
 
@@ -407,7 +369,7 @@ class BrowserArea(QWidget):
         fg, _v = self._mode_colors()
         try:
             self._mode_btn.setIcon(_view_mode_icon(shows, fg))
-            self._mode_btn.setIconSize(QSize(16, 16))
+            self._mode_btn.setIconSize(QSize(dpx(16), dpx(16)))
         except Exception as _e:
             _swallow(_e, "ui/browser_area.py _update_mode_btn")
         self._mode_btn.setToolTip(
@@ -437,7 +399,6 @@ class BrowserArea(QWidget):
 
     def set_tabs(self, labels, active: int):
         """タブ列を作り直す。labels は全エリア分の表示名。"""
-        from core.theme_engine import area_accents
         accents = area_accents()
         for t in self._tabs:
             try:

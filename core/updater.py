@@ -24,7 +24,9 @@
 インストール済みの Manager があれば押した時に本当に入れ替える）。
 起動し直しは /MFMRELAUNCH に対応したインストーラ（v0.9.34 以降）だけが行う。
 """
+from core import child_launch as _cl
 from core.diag import swallow as _swallow
+from core.i18n import tr
 
 import hashlib
 import json
@@ -207,7 +209,7 @@ def download(info, progress=None, cancelled=None, timeout=30):
         with _get(info["sums_url"], timeout) as r:
             expect = parse_sums(r.read().decode("utf-8", "replace")).get(name, "")
     if not expect:
-        raise RuntimeError("SHA256SUMS に %s がありません" % name)
+        raise RuntimeError(tr("SHA256SUMS に %s がありません", "%s is not listed in SHA256SUMS") % name)
     h = hashlib.sha256()
     part = dst + ".part"
     with _get(info["setup_url"], timeout) as r, open(part, "wb") as f:
@@ -229,7 +231,8 @@ def download(info, progress=None, cancelled=None, timeout=30):
             os.remove(part)
         except OSError:
             pass
-        raise RuntimeError("ダウンロードしたファイルが SHA256SUMS と一致しません")
+        raise RuntimeError(tr("ダウンロードしたファイルが SHA256SUMS と一致しません",
+                              "The downloaded file does not match SHA256SUMS"))
     os.replace(part, dst)
     _log("ダウンロード済み %s" % dst)
     return dst
@@ -256,7 +259,7 @@ def run_installer(setup):
     flags = 0
     for n in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP"):
         flags |= getattr(subprocess, n, 0)
-    subprocess.Popen([setup] + INSTALLER_ARGS, cwd=os.path.dirname(setup), env=env,
+    _cl.popen([setup] + INSTALLER_ARGS, cwd=os.path.dirname(setup), env=env,
                      creationflags=flags, close_fds=True)
     _log("インストーラを起動 %s %s" % (setup, " ".join(INSTALLER_ARGS)))
 

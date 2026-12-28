@@ -21,6 +21,8 @@ from core.compat import (
 )
 from core.diag import swallow as _swallow
 from core.i18n import tr, current_lang
+from core.own_theme import qss_vars as _qv
+from core.ui_scale import dcss, dpx, fit_minimum
 from core import dcc_save
 
 _DEFAULT_EXT = {"maya": ".ma", "blender": ".blend"}
@@ -62,7 +64,7 @@ class SaveDialog(QDialog):
         self.setWindowTitle("%s: %s" % (
             app, tr("選択を書き出し", "Export Selection") if self._mode == "export"
             else tr("シーンを保存", "Save Scene")))
-        self.setMinimumWidth(560)
+        fit_minimum(self, 560)
         from ui.dialog_util import apply_window_buttons as _awb
         _awb(self)   # r146: ✕ を必ず押せる状態にする
         self._build(initial_name)
@@ -70,12 +72,12 @@ class SaveDialog(QDialog):
     # ── UI ─────────────────────────────────────────────────────────────
     def _build(self, initial_name: str):
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(dpx(12), dpx(10), dpx(12), dpx(10))
+        root.setSpacing(dpx(8))
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(6)
+        grid.setHorizontalSpacing(dpx(8))
+        grid.setVerticalSpacing(dpx(6))
         grid.addWidget(QLabel(tr("保存先:", "Folder:")), 0, 0)
         folder_lbl = QLabel(self._folder)
         folder_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -91,7 +93,7 @@ class SaveDialog(QDialog):
         self._ext_combo.addItem(tr("Optional（任意）", "Optional (auto)"), dcc_save.AUTO_EXT)
         for e in self._exts:
             self._ext_combo.addItem(e, e)
-        self._ext_combo.setMinimumWidth(150)
+        self._ext_combo.setMinimumWidth(dpx(150))
         grid.addWidget(self._ext_combo, 1, 2)
         grid.setColumnStretch(1, 1)
         root.addLayout(grid)
@@ -101,10 +103,9 @@ class SaveDialog(QDialog):
         self._auto_lbl.setObjectName("mfmSaveAutoRule")
         self._auto_lbl.setWordWrap(True)
         try:
-            from core.theme_engine import qss_vars as _qv
             v = _qv()
             self._auto_lbl.setStyleSheet(
-                "color:%s;font-size:%spx;" % (v["on_surface_dim"], v["label_px"]))
+                dcss("color:%s;font-size:%spx;" % (v["on_surface_dim"], v["label_px"])))
         except Exception as _e:
             _swallow(_e, "ui/save_dialog.py _build(auto label style)")
         root.addWidget(self._auto_lbl)
@@ -123,8 +124,8 @@ class SaveDialog(QDialog):
 
         self._opt_box = QGroupBox(tr("オプション", "Options"))
         self._opt_layout = QGridLayout(self._opt_box)
-        self._opt_layout.setHorizontalSpacing(8)
-        self._opt_layout.setVerticalSpacing(4)
+        self._opt_layout.setHorizontalSpacing(dpx(8))
+        self._opt_layout.setVerticalSpacing(dpx(4))
         root.addWidget(self._opt_box)
 
         self._preview = QLabel()

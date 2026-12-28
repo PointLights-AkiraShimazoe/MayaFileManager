@@ -76,6 +76,9 @@ def s1():
             k = norm(d)
             added.append((k, mgr._dir_providers.get(k)))
             mgr._dir_providers[k] = [(fake, root, d)]
+    # 裏の検出が後から終わると、上で入れた分が «連携先なし» に戻る。答える側で固定する
+    real_for, faked = mgr.providers_for, {k for k, _v in added}
+    mgr.providers_for = lambda x: [(fake, root, x)] if norm(x) in faked else real_for(x)
     try:
         t1 = b._auto_refresh_targets()
         check(len(t1) == 3, "現在地＋連携先のある親 2 つが対象（%d 件）" % len(t1))

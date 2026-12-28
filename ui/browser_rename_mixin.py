@@ -48,11 +48,11 @@ class RenameMixin:
             return
         try:
             if kind == "folder":
-                name = self._unique_new_name(folder, "新しいフォルダ")
+                name = self._unique_new_name(folder, tr("新しいフォルダ", "New folder"))
                 path = os.path.join(folder, name)
                 os.mkdir(path)
             else:
-                name = self._unique_new_name(folder, "新しいテキスト ドキュメント", ".txt")
+                name = self._unique_new_name(folder, tr("新しいテキスト ドキュメント", "New Text Document"), ".txt")
                 path = os.path.join(folder, name)
                 with open(path, "x", encoding="utf-8"):
                     pass
@@ -146,14 +146,19 @@ class RenameMixin:
     def _rename_error_text(src: str, err) -> str:
         werr = getattr(err, "winerror", None)
         if werr in (5, 32):
-            return ("名前を変更できませんでした（アクセスが拒否されました）。\n\n"
+            return tr("名前を変更できませんでした（アクセスが拒否されました）。\n\n"
                     "%s\n\n"
                     "このフォルダ／ファイルを他のプログラムが使用中の可能性が"
                     "あります。よくある原因:\n"
                     "・OneDrive が同期中（同期の完了を待つ／一時停止する）\n"
                     "・中のファイルをアプリ（Maya 等）が開いている\n"
-                    "・エクスプローラーや端末が同じフォルダを開いている"
-                    % (err,))
+                    "・エクスプローラーや端末が同じフォルダを開いている",
+                    "Could not rename (access denied).\n\n"
+                    "%s\n\n"
+                    "Another program may be using this folder or file. Common causes:\n"
+                    "- OneDrive is syncing (wait for it to finish, or pause it)\n"
+                    "- An app such as Maya has a file inside it open\n"
+                    "- Explorer or a terminal has the same folder open") % (err,)
         return str(err)
 
     def _rename_inline(self, path: str = None) -> bool:
@@ -496,7 +501,7 @@ class RenameMixin:
             return
         old = Path(paths[0])
         new_name, ok = QInputDialog.getText(
-            self, "名前変更", "新しい名前:", text=old.name
+            self, tr("名前変更", "Rename"), tr("新しい名前:", "New name:"), text=old.name
         )
         if ok and new_name:
             new_path = old.parent / new_name

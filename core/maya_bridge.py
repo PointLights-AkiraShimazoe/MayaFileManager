@@ -17,6 +17,7 @@ Maya Bridge — スタンドアロン版マネージャーと起動済みMayaの
 を実行すれば同じポートに接続できる。
 """
 from core.diag import swallow as _swallow  # r112
+from core.i18n import tr
 
 import os
 import os as _os          # 旧コード互換（関数内で import os しているものがある）
@@ -44,9 +45,12 @@ def bridge_log(msg: str):
     except OSError:
         pass
 
-DEFAULT_PORT = 20261
+# 試験はずらした番号で動かす（MFM_PORT_SHIFT）。ずらさないと、試験が起動中の本物の Maya を見つけて
+# 保存の見張りなどを送ってしまう（2026-12-26）
+_SHIFT = int(os.environ.get("MFM_PORT_SHIFT") or 0)
+DEFAULT_PORT = 20261 + _SHIFT
 # 複数Mayaの同時起動に対応するポートレンジ（起動ごとに空きを割り当てる）
-PORT_RANGE = tuple(range(20261, 20270))
+PORT_RANGE = tuple(range(20261 + _SHIFT, 20270 + _SHIFT))
 
 
 def listening_ports():
@@ -154,17 +158,30 @@ def find_free_port(host: str = "127.0.0.1") -> int:
     return free_port_and_present(host)[0]
 
 
-def free_port_and_present(host: str = "127.0.0.1"):
+def free_port_and_present(host: str = "127.0.0.1", reserved=()):
     """(空きポート, 今使われているポートの集合) を 1 回の走査で返す（r152 2026-11-21）。
 
     使われているポート＝ «起動する前からいた Maya» 。起動した当人の見分けに使う
-    （ui/main_window_dcc.py _claim_launched_port）。"""
+    （ui/main_window_dcc.py _claim_launched_port）。
+    reserved: 起動の途中でまだ開いていないが、渡す先が決まっているポート（裏起動）。"""
     open_, busy = scan_ports(host)
-    used = set(open_) | set(busy)
+    used = set(open_) | set(busy) | set(reserved)
     for p in PORT_RANGE:
         if p not in used:
             return p, used
     return PORT_RANGE[-1], used
+
+
+def quick_free_port(reserved=()):
+    """free_port_and_present と同じ物を、接続を試さずに OS の LISTEN 表だけで返す。
+
+    この PC では閉じたポートへの接続も時間切れまで待つため、走査は 1 秒を超える。待機中の
+    Maya を «押した瞬間に» 出すには遅い。表が取れない環境では走査に戻る。"""
+    table = listening_ports()
+    if table is None:
+        return free_port_and_present(reserved=reserved)
+    used = {p for p in PORT_RANGE if p in table} | set(reserved)
+    return next((p for p in PORT_RANGE if p not in used), PORT_RANGE[-1]), used
 
 
 # Maya識別用: バージョン・シーン名・PIDをセンチネル付きで返すコード。
@@ -267,7 +284,12 @@ def _mfm_open_bridge_port():
 # 古い版が入ったままだと 「入れたのに効かない」 が起きるので、Manager が
 # 検出して更新を促せるようにする（r119b）。
 #   v5 (r146): userSetup.py 書き込み方式 → Maya モジュール方式へ。
-SNIPPET_VERSION = 5
+#   v6 (2026-12-26): 裏起動（plsstandby）の口を足した。環境変数 PLSSTANDBY_AGENT が無い
+#     普段の起動では v5 と同じ動き。だから v5 は «古い» と知らせず、裏起動をオンにする時だけ
+#     更新を確認する（core/standby.py）。
+SNIPPET_VERSION = 6
+OLDEST_OK_SNIPPET = 5
+STANDBY_SNIPPET = 6
 
 # 旧方式（〜v4）: 他人の userSetup.py に挟んでいたブロックの目印。
 # r146 以降は **検出と除去にだけ** 使う。書き込むことは二度と無い。
@@ -319,7 +341,23 @@ MODULE_SNIPPET = (
     + "\n"
     "    _mfm_trace(\"module userSetup bridge reached\")\n"
     "    import maya.utils as _mu\n"
-    "    _mu.executeDeferred(_mfm_open_bridge_port)\n"
+    "    import os as _os\n"
+    "    _agent = _os.environ.get(\"PLSSTANDBY_AGENT\")\n"
+    "    _held = False\n"
+    "    if _agent:\n"
+    "        # This Maya was started hidden by the Manager. The agent keeps it\n"
+    "        # waiting; the bridge port opens when the window is shown.\n"
+    "        try:\n"
+    "            _ns = {\"__name__\": \"plsstandby_agent\"}\n"
+    "            with open(_agent, \"rb\") as _f:\n"
+    "                exec(compile(_f.read(), _agent, \"exec\"), _ns)\n"
+    "            _ns[\"on_show\"](_mfm_open_bridge_port)\n"
+    "            _held = True\n"
+    "        except Exception:\n"
+    "            pass\n"
+    "        _mfm_trace(\"standby agent: %s\" % (\"ok\" if _held else \"FAILED\"))\n"
+    "    if not _held:\n"
+    "        _mu.executeDeferred(_mfm_open_bridge_port)\n"
     "except Exception:\n"
     "    pass\n")
 assert MODULE_SNIPPET.isascii(), "module userSetup.py must be ASCII only"
@@ -577,6 +615,43 @@ def module_snippet_version(version=None):
     return int(m.group(1)) if m else 0
 
 
+#: これまで Manager が書いた専用 userSetup.py の中身（改行を LF にした sha256）。書き換えてよいかの判断に使う。
+#: SNIPPET_VERSION を上げる時は、上げる前の中身をここへ足す。
+KNOWN_SNIPPETS = {"c03833e17a3718abe1b66206596ca97e058e47843f7c24ef0826eedb70c1e8d0",
+                  "535ecfab8b8b2379c3cdacbea176dce569475687534e314ce4ffab6aae3c89dc",
+                  "c6391fe78236b2d32b6217b51238eacd5035b852bd8d30b5623370d75249208b"}
+
+
+def module_untouched(version=None) -> bool:
+    """入っている連携が、Manager の書いたままか（人やほかのツールの手が入っていないか）。"""
+    import hashlib
+    try:
+        with open(bridge_mod_path(version), "rb") as f:
+            mod = f.read().replace(b"\r\n", b"\n")
+        with open(bridge_module_usersetup(version), "rb") as f:
+            us = f.read().replace(b"\r\n", b"\n")
+    except OSError:
+        return False
+    return mod == MOD_FILE_TEXT.encode("ascii") and (
+        us == MODULE_SNIPPET.encode("ascii") or hashlib.sha256(us).hexdigest() in KNOWN_SNIPPETS)
+
+
+def module_in_use(version):
+    """その版の Maya が実際に読む連携の場所。"2024" / None（共通）。どこにも無ければ False。
+
+    同じ名前のモジュールが両方にあると、Maya は版別の方だけを読む（2026-12-28 の実機の記録。
+    共通だけを新しくしたため、2024 と 2026 で裏の Maya が合図を受け取れなかった）。"""
+    return next((v for v in (str(version), None) if os.path.isfile(bridge_mod_path(v))), False)
+
+
+def _write_ascii(path, text):
+    """書きかけを Maya に読ませないよう、隣に書いてから入れ替える。"""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="ascii", newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
 def install_bridge(version=None) -> str:
     """連携をモジュール方式で入れる。書いた .mod のパスを返す。
 
@@ -585,11 +660,9 @@ def install_bridge(version=None) -> str:
     root = bridge_module_root(version)
     os.makedirs(os.path.join(root, "scripts"), exist_ok=True)
     us = bridge_module_usersetup(version)
-    with open(us, "w", encoding="ascii", newline="\n") as f:
-        f.write(MODULE_SNIPPET)
+    _write_ascii(us, MODULE_SNIPPET)
     mod = bridge_mod_path(version)
-    with open(mod, "w", encoding="ascii", newline="\n") as f:
-        f.write(MOD_FILE_TEXT)
+    _write_ascii(mod, MOD_FILE_TEXT)
     bridge_log("install_bridge: wrote %r and %r (module, snippet v%d)"
                % (mod, us, SNIPPET_VERSION))
     return mod
@@ -667,7 +740,8 @@ def remove_legacy_block(version=None):
     if enc is None:
         bridge_log("remove_legacy_block: %r は utf-8 でも cp932 でも読めないので触らない" % (p,))
         raise ValueError(
-            "userSetup.py の文字コードが判別できないため書き換えません: %s" % p)
+            tr("userSetup.py の文字コードが判別できないため書き換えません: %s",
+               "The encoding of userSetup.py is unknown, so it was left as is: %s") % p)
     text = raw.decode(enc)
     if "\ufffd" in text:
         bridge_log("remove_legacy_block: %r には置換文字 U+FFFD が含まれる（旧版の"
@@ -743,7 +817,7 @@ def usersetup_is_outdated(version=None) -> bool:
     if legacy_block_present(version):
         return True
     v = module_snippet_version(version)
-    return v is not None and v < SNIPPET_VERSION
+    return v is not None and v < OLDEST_OK_SNIPPET
 
 
 def outdated_targets():
@@ -807,15 +881,32 @@ class MayaBridge:
     def __init__(self, port: int = DEFAULT_PORT, host: str = "127.0.0.1"):
         self.host = host
         self.port = int(port)
+        # 送り先の決まり（2026-12-26）: strict の時は、番号の持ち主が who（pid, 起動時刻）の
+        # 時だけつなぐ。違えばつながらない扱いで、何も送らない（core/dcc_target.py）
+        self.strict = False
+        self.who = None
 
-    def set_port(self, port: int):
-        """接続先Maya（ポート）を切り替える。"""
+    def set_port(self, port: int, who=None):
+        """接続先Maya（ポートと、その番号を開いているプロセス）を切り替える。"""
         self.port = int(port)
+        self.who = who
+
+    def is_same(self) -> bool:
+        """番号の持ち主が、選んだ Maya のままか。"""
+        if not self.strict:
+            return True
+        from core.dcc_target import owner
+        return self.who is not None and owner(self.port) == self.who
 
     def _connect(self, timeout: float) -> socket.socket:
+        if not self.is_same():
+            raise ConnectionRefusedError(tr("選んだ相手は閉じています", "The selected app is closed"))
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(timeout)
         s.connect((self.host, self.port))
+        if not self.is_same():           # つなぐ間に入れ替わった
+            s.close()
+            raise ConnectionRefusedError(tr("選んだ相手は閉じています", "The selected app is closed"))
         return s
 
     def is_connected(self, timeout: float = 0.6) -> bool:
@@ -871,7 +962,7 @@ class MayaBridge:
             s = self._connect(1.5)
         except OSError as e:
             bridge_log("send port=%s FAILED connect: %s" % (self.port, e))
-            return False, f"Mayaに接続できません: {e}"
+            return False, tr("Mayaに接続できません: %s", "Cannot connect to Maya: %s") % e
         try:
             s.settimeout(timeout)
             s.sendall(code.encode("utf-8") + b"\n")
@@ -883,7 +974,7 @@ class MayaBridge:
                 reply = None   # シーンオープン等の長時間処理は待たない
             return True, reply
         except OSError as e:
-            return False, f"送信に失敗しました: {e}"
+            return False, tr("送信に失敗しました: %s", "Could not send: %s") % e
         finally:
             try:
                 s.close()

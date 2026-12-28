@@ -52,7 +52,7 @@ ACTIONS = [
         "probe": "callable(getattr(__import__('mgear.shifter.io', fromlist=['io']), 'export_guide_template', None))",
         "run": ("import maya.cmds as _c\n"
                 "if not (_c.ls(selection=True) or []):\n"
-                "    raise RuntimeError('mGear のガイドを選んでから書き出してください')\n"
+                "    raise RuntimeError('@@NEED_GUIDE@@')\n"
                 "from mgear.shifter import io as _mg_io\n_mg_io.export_guide_template(filePath=PATH)\n"),
     },
     {
@@ -69,7 +69,7 @@ ACTIONS = [
         "probe": "callable(getattr(__import__('mgear.shifter.io', fromlist=['io']), 'export_guide_template', None))",
         "run": ("import maya.cmds as _c\n"
                 "if not (_c.ls(selection=True) or []):\n"
-                "    raise RuntimeError('mGear のガイドを選んでから書き出してください')\n"
+                "    raise RuntimeError('@@NEED_GUIDE@@')\n"
                 "from mgear.shifter import io as _mg_io\n_mg_io.export_guide_template(filePath=PATH)\n"),
     },
 ]
@@ -140,7 +140,10 @@ def export_action(ext, actions=None):
 def run_code(action, paths):
     """実行する Python（commandPort へ送る単一式）。"""
     pre = "PATHS = %r\nPATH = PATHS[0] if PATHS else ''\n" % ([p.replace("\\\\", "/") for p in paths],)
-    body = pre + action["run"]
+    from core.i18n import tr
+    body = pre + action["run"].replace(
+        "'@@NEED_GUIDE@@'", repr(tr("mGear のガイドを選んでから書き出してください",
+                                      "Select an mGear guide, then export again")))
     src = ("try:\n" + "".join("    " + l + "\n" for l in body.splitlines())
            + "except Exception as _e:\n"
            "    import traceback as _tb\n"

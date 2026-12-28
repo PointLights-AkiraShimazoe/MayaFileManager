@@ -30,7 +30,7 @@ def _settle(ms=300):
 
 def _view_btn():
     for btn in fc.findChildren(QToolButton):
-        if btn.text() == "▦":
+        if btn.property("mfmIcon") == "grid":
             return btn
     raise AssertionError("平坦カラムに ▦ ボタンが無い")
 

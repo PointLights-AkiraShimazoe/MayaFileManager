@@ -378,8 +378,9 @@ class FileOpsMixin:
             return True
         names = []
         for raw, label in bad[:5]:
-            names.append("  %s（%s）" % (os.path.basename(raw.rstrip("/\\")) or raw,
-                                        label or tr("処理中", "in progress")))
+            names.append(tr("  %s（%s）", "  %s (%s)")
+                         % (os.path.basename(raw.rstrip("/\\")) or raw,
+                            label or tr("処理中", "in progress")))
         QMessageBox.information(
             self, verb,
             tr("この項目は処理中のため、いま %s できません。\n\n%s\n\n"
@@ -453,7 +454,7 @@ class FileOpsMixin:
         # «回り続ける印» を出し、**止まったら止まっていると分かる** ようにする。
         # 回しているのは UI スレッドのタイマーなので、UI が固まれば止まる
         # ＝ユーザーの意図どおりの合図になる。
-        SPIN = "◐◓◑◒"
+        SPIN = (".  ", ".. ", "...", "   ")   # 動いている合図
         state["spin"] = 0
         state["label"] = title
 
@@ -577,10 +578,10 @@ class FileOpsMixin:
         names = [os.path.basename(p.rstrip("/\\")) or p for p in paths]
         shown = "\n".join("  " + n for n in names[:10])
         if len(names) > 10:
-            shown += "\n  …他 %d 件" % (len(names) - 10)
+            shown += tr("\n  …他 %d 件", "\n  … and %d more") % (len(names) - 10)
         if not self._busy_guard(paths, tr("削除", "Delete")):
             return
-        msg = f"{len(paths)} 件を削除しますか？\n\n{shown}"
+        msg = tr("%d 件を削除しますか？\n\n%s", "Delete %d item(s)?\n\n%s") % (len(paths), shown)
         ret = QMessageBox.warning(self, tr("削除の確認", "Confirm delete"), msg,
                                   QMessageBox.Yes | QMessageBox.Cancel)
         if ret != QMessageBox.Yes:
@@ -632,20 +633,20 @@ class FileOpsMixin:
                     QMessageBox.critical(self, tr("削除", "Delete"), err)
                 elif failed:
                     QMessageBox.warning(self, tr("削除エラー", "Delete Error"),
-                                        tr("%d 件の削除に失敗しました:\n",
-                                           "Failed to delete %d item(s):\n") % len(failed) +
-                                        "\n".join(failed))
+                                        tr("%d 件の削除に失敗しました:\n%s",
+                                           "Failed to delete %d item(s):\n%s")
+                                        % (len(failed), "\n".join(failed)))
                 elif cancelled:
                     self.status_message.emit(
                         tr("削除をキャンセルしました（完了 %d 件）",
                            "Delete cancelled (%d done)") % (len(pairs) + len(done_direct)))
                 else:
-                    hint = "（Ctrl+Z で元に戻せます）" if op is not None else ""
                     self.status_message.emit(
-                        tr("%d 件を削除しました%s", "Deleted %d item(s)%s")
-                        % (len(paths), hint))
+                        (tr("%d 件を削除しました（Ctrl+Z で元に戻せます）",
+                            "Deleted %d item(s) (Ctrl+Z to undo)") if op is not None
+                         else tr("%d 件を削除しました", "Deleted %d item(s)")) % len(paths))
                 self._check_current_gone_async()
-            self._run_file_op("削除", work, done, total=len(targets),
+            self._run_file_op(tr("削除", "Delete"), work, done, total=len(targets),
                               busy_paths=list(targets))
 
         _run(list(paths), False)
@@ -685,8 +686,8 @@ class FileOpsMixin:
                                 tr("元に戻せませんでした:\n%s",
                                    "Could not undo:\n%s") % err)
             else:
-                self.status_message.emit(tr("元に戻しました: ", "Undone: ") + label)
-        self._run_file_op("元に戻す: " + label, lambda cb: st.undo(), done,
+                self.status_message.emit(tr("元に戻しました: %s", "Undone: %s") % label)
+        self._run_file_op(tr("元に戻す: %s", "Undo: %s") % label, lambda cb: st.undo(), done,
                           cancel_midfile=False)
 
     def _redo_op(self):
@@ -702,8 +703,8 @@ class FileOpsMixin:
                                 tr("やり直せませんでした:\n%s",
                                    "Could not redo:\n%s") % err)
             else:
-                self.status_message.emit(tr("やり直しました: ", "Redone: ") + label)
-        self._run_file_op("やり直す: " + label, lambda cb: st.redo(), done,
+                self.status_message.emit(tr("やり直しました: %s", "Redone: %s") % label)
+        self._run_file_op(tr("やり直す: %s", "Redo: %s") % label, lambda cb: st.redo(), done,
                           cancel_midfile=False)
 
     def _ask_drop_action(self, gpos, n: int):
@@ -971,7 +972,7 @@ class FileOpsMixin:
                        "Duplicated %d item(s) (Ctrl+Z to undo)") % len(results))
         # r146（ユーザー報告 2026-10-15「複製先をリネーム出来てしまいました」）:
         # 走っている間は **複製元も複製先も** 触らせない。
-        self._run_file_op("複製", work, done, total=len(specs),
+        self._run_file_op(tr("複製", "Duplicate"), work, done, total=len(specs),
                           busy_paths=([s for s, _d in specs]
                                       + [d for _s, d in specs]))
 
@@ -1058,7 +1059,7 @@ class FileOpsMixin:
         if move:
             QApplication.clipboard().clear()  # 切り取りは1回限り
         self._transfer_with_progress(paths, target, move,
-                                     "移動" if move else "貼り付け")
+                                     tr("移動", "Move") if move else tr("貼り付け", "Paste"))
 
     def _ask_conflicts(self, srcs: List[str], dest_dir: str, copy: bool):
         """«行き先に同じ名前がある» 項目ごとに、上書き／名前を変えて／スキップを聞く（r87、
@@ -1178,13 +1179,13 @@ class FileOpsMixin:
         dst = pick_directory(self, tr("コピー先を選択", "Select a destination"), self._current_path,
                                                self._DIR_DLG_OPTS)
         if dst:
-            self._transfer_with_progress(paths, dst, False, "コピー")
+            self._transfer_with_progress(paths, dst, False, tr("コピー", "Copy"))
 
     def _move_dialog(self, paths: List[str]):
         dst = pick_directory(self, tr("移動先を選択", "Select a destination"), self._current_path,
                                                self._DIR_DLG_OPTS)
         if dst:
-            self._transfer_with_progress(paths, dst, True, "移動")
+            self._transfer_with_progress(paths, dst, True, tr("移動", "Move"))
 
     def _set_clipboard(self, paths: List[str], move: bool):
         """選択ファイルをクリップボードへ。Explorer と相互にペースト可能な形式で格納。"""
@@ -1198,7 +1199,8 @@ class FileOpsMixin:
                      _QtCore.QByteArray(struct.pack("<I", effect)))
         QApplication.clipboard().setMimeData(mime)
         self.status_message.emit(
-            ("切り取り" if move else "コピー") + f": {len(paths)} 件")
+            (tr("切り取り: %d 件", "Cut: %d item(s)") if move
+             else tr("コピー: %d 件", "Copied: %d item(s)")) % len(paths))
 
     def _install_clipboard_actions(self):
         """子ビューにフォーカスがあっても効くショートカットを登録する。"""

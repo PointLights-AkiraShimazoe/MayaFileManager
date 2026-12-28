@@ -24,17 +24,20 @@ from core.compat import is_alive as _is_alive  # r146
 from typing import List
 
 from core.compat import (
-    Qt, Signal, QObject, QWidget, QHBoxLayout, QLabel, QComboBox, QToolButton,
-    QScrollArea, QFrame, QSizePolicy,
+    Qt, Signal, QObject, QWidget, QHBoxLayout, QLabel, QToolButton,
+    QScrollArea, QFrame, QSizePolicy, QSize, QtCore,
 )
+from core.own_theme import qss_vars
 from core.settings_manager import SettingsManager
 from core.i18n import tr
+from core.line_icons import face
+from core.ui_scale import dcss, dpx
+from ui.elide_combo import ElideCombo
 def _tv():
     """テーマトークン（色・形状・書体）。**遅延 import** すること。
     トップレベルで core.theme_engine から名前を取り込むと、Maya 内の
     ホットリロードや部分再読込で «partially initialized module» に当たり
     ImportError（cannot import name 'qss_vars'）になる（r82 で実害）。"""
-    from core.theme_engine import qss_vars
     return qss_vars()
 
 
@@ -59,8 +62,8 @@ class HistoryPanel(QWidget):
         layout.setSpacing(0)
 
         header = QHBoxLayout()
-        header.setContentsMargins(4, 4, 4, 4)
-        header.addWidget(QLabel(tr("🕐 履歴", "🕐 History")))
+        header.setContentsMargins(dpx(4), dpx(4), dpx(4), dpx(4))
+        header.addWidget(QLabel(tr("履歴", "History")))
         header.addStretch()
         clr_btn = QToolButton()
         clr_btn.setText(tr("クリア", "Clear"))
@@ -94,6 +97,55 @@ class HistoryPanel(QWidget):
 # ---------------------------------------------------------------------------
 # Quick-nav toolbar area
 # ---------------------------------------------------------------------------
+
+class _NavRow(QWidget):
+    """ナビボタンの並び。文字が入る幅より狭くはならない。
+
+    全体の QSS が QToolButton の最小の幅を 0 にしているので、並びの側で幅を
+    守らないと、横スクロールになる前にボタンが潰れて名前が切れる（2026-12-26）。"""
+
+    def minimumSizeHint(self):
+        return self.layout().sizeHint()
+
+    def event(self, e):
+        r = super().event(e)
+        if e.type() == QtCore.QEvent.LayoutRequest:
+            sc = self.parentWidget() and self.parentWidget().parentWidget()
+            if isinstance(sc, _NavScroll):
+                sc.updateGeometry()
+        return r
+
+
+class _NavScroll(QScrollArea):
+    """入り切らない時は横に流す。スクロールバーの分だけ高くして、ボタンに重ねない。"""
+
+    _over = False
+
+    def _height(self):
+        row = self.widget().minimumSizeHint()
+        self._over = row.width() > self.width()
+        return row.height() + (self.horizontalScrollBar().sizeHint().height() if self._over else 0)
+
+    def sizeHint(self):
+        return QSize(super().sizeHint().width(), self._height())
+
+    def minimumSizeHint(self):
+        return QSize(dpx(80), self._height())
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.widget() and (self.widget().minimumSizeHint().width() > self.width()) != self._over:
+            self.updateGeometry()
+
+    def wheelEvent(self, e):
+        d = e.angleDelta()
+        bar = self.horizontalScrollBar()
+        if bar.maximum() > 0:
+            bar.setValue(bar.value() - (d.y() or d.x()))
+            e.accept()
+        else:
+            e.ignore()
+
 
 class QuickNavBar(QWidget):
     """Row of quick-navigation buttons loaded from settings presets."""
@@ -150,22 +202,22 @@ class QuickNavBar(QWidget):
         layout = QHBoxLayout(self)
         # 左余白は BrowserArea の body 側で一括確保する（プリセット行と
         # 下のパネル群の左端が揃うように、ここでは最小限にする）
-        layout.setContentsMargins(4, 3, 4, 3)
-        layout.setSpacing(4)
+        layout.setContentsMargins(dpx(4), dpx(3), dpx(4), dpx(3))
+        layout.setSpacing(dpx(4))
 
         # プリセット選択＋編集アイコンを最左に配置
         from core.i18n import tr as _tr
         layout.addWidget(QLabel(_tr("プリセット:", "Preset:")))
-        self._preset_combo = QComboBox()
+        self._preset_combo = ElideCombo()
         # r144: 上限つきの可変幅（狭い時は詰まる）
-        self._preset_combo.setMinimumWidth(84)
-        self._preset_combo.setMaximumWidth(120)
+        self._preset_combo.setMinimumWidth(dpx(84))
+        self._preset_combo.setMaximumWidth(dpx(120))
         self._preset_combo.currentTextChanged.connect(self._on_preset_changed)
         layout.addWidget(self._preset_combo)
 
         # エリア間リンク（ON=明るい: プリセット変更を全エリアへ適用）
         self._link_btn = QToolButton()
-        self._link_btn.setText("🔗")
+        face(self._link_btn, "🔗")
         self._link_btn.setCheckable(True)
         self._link_btn.setChecked(
             bool(self._sm.get("quick_nav_link_areas", False)))
@@ -176,41 +228,41 @@ class QuickNavBar(QWidget):
         # ON/OFF は「明るい/暗い」だけでは判別しづらいとの指摘により、
         # ON = Violet塗り＋白文字＋"🔗 ON" / OFF = 暗い文字＋"🔗 OFF" で明示
         self._link_btn.setStyleSheet(
-            "#mfmPresetLink{color:%(on_surface_dim)s;"
+            dcss("#mfmPresetLink{color:%(on_surface_dim)s;"
             "background:transparent;border:1px solid %(hairline)s;"
             "border-radius:%(r_pill)spx;padding:2px 12px;font-weight:%(w_strong)s;}"
             "#mfmPresetLink:checked{color:%(on_primary)s;background:%(primary)s;"
-            "border-color:%(primary)s;}" % _tv())
+            "border-color:%(primary)s;}" % _tv()))
         self._link_btn.toggled.connect(self._on_link_toggled)
         self._update_link_look()
         layout.addWidget(self._link_btn)
 
         edit_btn = QToolButton()
-        edit_btn.setText("⚙")
+        face(edit_btn, "✏")
         edit_btn.setToolTip(tr("クイックナビを編集", "Edit Quick Nav"))
         edit_btn.clicked.connect(self._edit_presets)
         layout.addWidget(edit_btn)
 
         # その横にナビボタンを並べる
-        self._container = QWidget()
+        self._container = _NavRow()
         self._btn_layout = QHBoxLayout(self._container)
         self._btn_layout.setContentsMargins(0, 0, 0, 0)
-        self._btn_layout.setSpacing(4)
+        self._btn_layout.setSpacing(dpx(4))
         # r144: ナビボタンを «そのまま» 並べると、ボタンの合計幅がそのまま
         # ウィンドウ幅の下限になる（ユーザー指摘 2026-10-08: 細くできない）。
         # 横スクロールに入れて、狭い時は溢れた分をスクロールで出す。
-        self._btn_scroll = QScrollArea()
+        self._btn_scroll = _NavScroll()
         self._btn_scroll.setObjectName("mfmPresetScroll")
         self._btn_scroll.setWidget(self._container)
         self._btn_scroll.setWidgetResizable(True)
         self._btn_scroll.setFrameShape(QFrame.NoFrame)
         self._btn_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._btn_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self._btn_scroll.setMinimumWidth(80)
+        self._btn_scroll.setMinimumWidth(dpx(80))
         self._btn_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._btn_scroll.setStyleSheet(
-            "#mfmPresetScroll{background:transparent;border:none;}"
-            "#mfmPresetScroll > QWidget > QWidget{background:transparent;}")
+            dcss("#mfmPresetScroll{background:transparent;border:none;}"
+            "#mfmPresetScroll > QWidget > QWidget{background:transparent;}"))
         layout.addWidget(self._btn_scroll, 1)
 
         self.refresh()
@@ -262,7 +314,7 @@ class QuickNavBar(QWidget):
             _qss = button_qss(nav.get("color", ""))
             if _qss:
                 btn.setObjectName("mfmNavBtnColored")
-                btn.setStyleSheet(_qss)
+                btn.setStyleSheet(dcss(_qss))
             path = nav.get("path", "")
             btn.clicked.connect(lambda checked=False, p=path: self.navigate_requested.emit(p))
             self._btn_layout.addWidget(btn)
@@ -305,7 +357,7 @@ class QuickNavBar(QWidget):
     def _update_link_look(self):
         """🔗ボタンの表記（ON/OFF）を状態に合わせる。"""
         on = self._link_btn.isChecked()
-        self._link_btn.setText("🔗 ON" if on else "🔗 OFF")
+        face(self._link_btn, "🔗 ON" if on else "🔗 OFF")
 
     def _on_link_toggled(self, on: bool):
         self._sm.set("quick_nav_link_areas", bool(on))
@@ -353,6 +405,7 @@ class _BridgeNotifier(QObject):
     # 送り先ごとに落とすために要る（done は送り先を運ばない）。
     done_at = Signal(int, bool, bool)  # (port, ok, has_reply)
     installs = Signal(object, object, str)   # (maya, blender, reason) r146: PC のインストール状況の再走査
+    app_dir = Signal(str)              # Maya が答えた設定フォルダ（裏の走査 → 画面側で照合）
 
 
 # ---------------------------------------------------------------------------

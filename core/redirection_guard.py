@@ -99,9 +99,9 @@ def relaunch_via_explorer_if_needed(argv=None, log=None, enforced=None,
         pass
     try:
         if popen is None:
-            import subprocess
-            popen = subprocess.Popen
-        popen([explorer, exe], close_fds=True)
+            from core.child_launch import popen
+        from core.child_launch import independent_env
+        popen([explorer, exe], close_fds=True, env=independent_env())
     except Exception as e:
         say("redirection-guard: 有効。起動し直しに失敗 %r" % (e,))
         return False

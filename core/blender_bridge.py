@@ -18,8 +18,9 @@ from core.maya_bridge import (  # noqa: F401
     MayaBridge, bridge_log, parse_identify,
 )
 
-PORT_RANGE = tuple(range(20271, 20280))
-DEFAULT_PORT = 20271
+_SHIFT = int(os.environ.get("MFM_PORT_SHIFT") or 0)      # 試験用（core/maya_bridge.py と同じ）
+PORT_RANGE = tuple(range(20271 + _SHIFT, 20280 + _SHIFT))
+DEFAULT_PORT = 20271 + _SHIFT
 
 _BRIDGE_SRC = Path(__file__).resolve().parent.parent / "resources" / "blender_bridge.py"
 _STARTUP_NAME = "mfm_bridge.py"

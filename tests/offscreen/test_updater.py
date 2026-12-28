@@ -138,25 +138,28 @@ mb = QMenuBar(win)
 for t in ("ファイル", "編集", "ヘルプ"):
     mb.addMenu(t)
 win.setMenuBar(mb)
+from ui.dcc_header import ActionBlock
+blk = ActionBlock()
+blk.setParent(win)
+blk.resize(blk.sizeHint())
 win.resize(800, 300)
 win.show()
-ctl = UpdateController(win, mb)
+ctl = UpdateController(win, blk, relayout=lambda: blk.resize(blk.sizeHint()))
 pump()
 check(not ctl.btn.isVisible(), "新しい版が無い間はボタンを出さない")
-_w0 = mb.sizeHint().width()
-check(mb.cornerWidget(Qt.TopRightCorner) is None,
-      "出していない間はメニューバーの幅に数えない（ヘッダの中央寄せを変えない）")
+_w0 = blk.sizeHint().width()
+check(_w0 == ActionBlock().sizeHint().width(),
+      "出していない間は幅に数えない（ヘッダの中央寄せを変えない）")
 ctl._on_found(info)
 pump()
 check(ctl.btn.isVisible() and ctl.btn.text() == "Update" and "v0.9.34" in ctl.btn.toolTip(),
       "新しい版があれば Update ボタン（%r）" % (ctl.btn.toolTip(),))
-help_act = mb.actions()[-1]
-check(mb.cornerWidget(Qt.TopRightCorner) is ctl.btn
-      and ctl.btn.geometry().left() >= mb.actionGeometry(help_act).right(),
-      "ボタンは «ヘルプ» の右")
+_right = ctl.btn.mapTo(blk, ctl.btn.rect().topRight()).x()
+check(0 < blk.cleanup_label.mapTo(blk, blk.cleanup_label.rect().topLeft()).x() - _right < 20,
+      "ボタンはシーンクリーンアップのすぐ左")
 ctl._on_found(None)
 pump()
-check(not ctl.btn.isVisible() and mb.sizeHint().width() == _w0, "無くなれば隠し、幅も元に戻る")
+check(not ctl.btn.isVisible() and blk.sizeHint().width() == _w0, "無くなれば隠し、幅も元に戻る")
 ctl._on_found(info)
 
 opened = []
@@ -191,7 +194,7 @@ finally:
     QApplication.quit = orig_quit
 check(calls == [("installer", r"C:\Temp\u\Setup.exe")],
       "インストール版は落とした Setup でインストーラを起動（%r）" % (calls,))
-check(closed == ["close"] and uu_quit == ["quit"], "インストーラに任せて Manager を終了する")
+check(closed == ["close"] and uu_quit == ["quit"], "インストーラに任せて Manager を終了する（%r %r）" % (closed, uu_quit))
 check(got == ["v0.9.99"], "押した時に聞き直した最新を落とす（%r）" % (got,))
 
 # 見つけた版が取り下げられ、今が最新なら落とさずに知らせる
@@ -211,12 +214,12 @@ finally:
 check(got == [] and infos and not ctl.btn.isVisible(), "取り下げで最新なら落とさず、ボタンを消す（%r）" % (infos,))
 
 # ── 6) 確認に行かない時 ────────────────────────────────────────────
-ctl2 = UpdateController(win, mb)
+ctl2 = UpdateController(win, blk)
 ctl2.start(first_delay_ms=10)
 check(not ctl2._timer.isActive(), "試験（MFM_NO_UPDATE_CHECK）では確認に行かない")
 
 # ── 7) 窓を前に出した時の確かめ直し（r156）────────────────────────
-ctl3 = UpdateController(win, mb)
+ctl3 = UpdateController(win, blk)
 calls3 = []
 _orig_ca = up.check_async
 up.check_async = lambda cb: calls3.append(1)

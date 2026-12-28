@@ -1,0 +1,33 @@
+{
+  "package": "MayaFileManager 起動処理",
+  "root": "",
+  "copy_mode": "relative",
+  "editor": "none",
+  "files": [
+    "core/maya_version.py",
+    "ui/main_window_dcc.py",
+    "tests/offscreen/test_maya_launch_path_resolve.py"
+  ],
+  "nodes": {
+    "launch_ui": {
+      "file": "ui/main_window_dcc.py",
+      "symbol": "_launch_maya()"
+    },
+    "launch": {
+      "file": "core/maya_version.py",
+      "symbol": "launch_maya()"
+    },
+    "clean": {
+      "file": "core/maya_version.py",
+      "symbol": "_clean_launch_env() → _resolve_local_path_entries()"
+    },
+    "spawn": {
+      "file": "core/maya_version.py",
+      "symbol": "subprocess.Popen()"
+    },
+    "maya_exe": {
+      "file": "",
+      "symbol": "外部 (Maya / Arnold)"
+    }
+  }
+}

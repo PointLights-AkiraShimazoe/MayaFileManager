@@ -31,12 +31,14 @@ from core.compat import (
 )
 from core.diag import swallow as _swallow
 from core.i18n import tr
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum
 from core import maya_bridge as mb
+from ui.settings_dialog import _ElideLabel
 from ui.dialog_util import pick_directory  # r145
 
 
 def _tv():
-    from core.theme_engine import qss_vars
     return qss_vars()
 
 
@@ -60,7 +62,7 @@ class MayaBridgeDialog(QDialog):
         from ui.dialog_util import apply_window_buttons as _awb
         _awb(self)   # r146: ✕ を必ず押せる状態にする
         self.setWindowTitle(tr("Maya連携のセットアップ", "Set Up Maya Bridge"))
-        self.setMinimumWidth(620)
+        fit_minimum(self, 620)
         self._targets = []          # [(version or None, QCheckBox)]
         self._apply_theme()
         self._build_ui()
@@ -69,28 +71,19 @@ class MayaBridgeDialog(QDialog):
     # ------------------------------------------------------------------
     def _apply_theme(self):
         self.setStyleSheet(
-            "QDialog{background:%(surface)s;}"
+            dcss("QDialog{background:%(surface)s;}"
             "QLabel{color:%(on_surface)s;}"
             "QLabel#hint{color:%(on_surface_dim)s;font-size:%(label_px)spx;}"
             "QLabel#warn{color:%(warning)s;font-size:%(label_px)spx;}"
             "QLabel#path{color:%(on_surface_variant)s;}"
-            "QLineEdit{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:%(r_s)spx;"
-            "min-height:24px;padding:0 8px;}"
-            "QCheckBox{color:%(on_surface)s;}"
-            "QPushButton{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:%(r_s)spx;"
-            "min-height:26px;padding:0 14px;}"
-            "QPushButton:hover{background:%(fill_subtle_hover)s;}"
-            "QPushButton#primary{background:%(primary)s;color:%(on_primary)s;"
-            "border:none;}" % _tv())
+            "" % _tv()))
 
     def _build_ui(self):
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(8)
+        lay.setContentsMargins(dpx(14), dpx(14), dpx(14), dpx(14))
+        lay.setSpacing(dpx(8))
 
-        lay.addWidget(QLabel(tr(
+        about = tr(
             "Maya の起動時に連携ポートを開くための設定を書き込みます。\n"
             "これにより、マネージャー以外から起動した Maya も「接続:」リストに出ます。\n"
             "書き込むのはマネージャー専用のモジュール（.mod ＋ 専用フォルダ）だけで、\n"
@@ -98,7 +91,7 @@ class MayaBridgeDialog(QDialog):
             "Writes the setting that opens a bridge port when Maya starts, so\n"
             "Mayas launched outside this manager also appear in the Connect list.\n"
             "Only the manager's own module (.mod + its folder) is written;\n"
-            "Maya's userSetup.py is left alone.")))
+            "Maya's userSetup.py is left alone.")
 
         row = QHBoxLayout()
         row.addWidget(QLabel(tr("Maya の設定フォルダ:", "Maya user folder:")), 0)
@@ -119,19 +112,21 @@ class MayaBridgeDialog(QDialog):
         self._src_label.setWordWrap(True)
         lay.addWidget(self._src_label)
 
-        lay.addWidget(QLabel(tr("書き込み先", "Install to")))
+        head = QLabel(tr("書き込み先", "Install to"))
+        head.setObjectName("heading")
+        lay.addWidget(head)
         body = QWidget(self)
         self._body_lay = QVBoxLayout(body)
         self._body_lay.setContentsMargins(0, 0, 0, 0)
-        self._body_lay.setSpacing(4)
+        self._body_lay.setSpacing(dpx(4))
         scroll = QScrollArea(self)
         scroll.setWidget(body)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
-        scroll.setMinimumHeight(140)
+        scroll.setMinimumHeight(dpx(140))
         lay.addWidget(scroll, 1)
 
-        note = QLabel(tr(
+        head.setToolTip(tr(
             "「全バージョン共通」は 1 つ書くだけで全ての Maya に効きます。\n"
             "特定のバージョンだけに効かせたい時はバージョン別を選んでください。\n"
             "（反映は次回の Maya 起動から。作業中の Maya は\n"
@@ -140,9 +135,6 @@ class MayaBridgeDialog(QDialog):
             "Pick a version to limit it to that one.\n"
             "(Takes effect from the next Maya launch; for a Maya that is\n"
             "　already running, use “Connect a running Maya now...”)"))
-        note.setObjectName("hint")
-        note.setWordWrap(True)
-        lay.addWidget(note)
 
         btns = QHBoxLayout()
         btns.addStretch(1)
@@ -152,6 +144,7 @@ class MayaBridgeDialog(QDialog):
         btns.addWidget(cancel)
         self._ok = QPushButton(tr("書き込む", "Write"), self)
         self._ok.setObjectName("primary")
+        self._ok.setToolTip(about)
         self._ok.setAutoDefault(False)
         self._ok.clicked.connect(self.accept)
         btns.addWidget(self._ok)
@@ -230,10 +223,10 @@ class MayaBridgeDialog(QDialog):
             cb.setChecked(bool(want))
             cb.setToolTip(p)
             self._body_lay.addWidget(cb)
-            lb = QLabel(p, self)
+            lb = _ElideLabel(p, self)
             lb.setObjectName("path")
-            lb.setWordWrap(True)
-            lb.setIndent(22)
+            lb.setToolTip(p)
+            lb.setContentsMargins(dpx(22), 0, 0, 0)
             self._body_lay.addWidget(lb)
             self._targets.append((ver, cb))
 

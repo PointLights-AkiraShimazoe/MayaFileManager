@@ -59,6 +59,9 @@ def dblclick_case(click_action, expect_dcc, expect_ext, label):
     del dcc_opened[:]
     sm.set("single_click_action", click_action, save=False)
     b._last_click_action = None
+    # 項目の位置は毎回取り直す。前の操作で一覧が並べ直されると、持っていた位置は無効になり、
+    # 別の物を指すか Qt の中で落ちる（実機では Qt が毎回新しい位置を渡す）
+    idx = find_item_wait(b, "chr_A.ma")[2]
     # 実機のダブルクリックと同じ順で: clicked → activated
     b._on_item_clicked(idx)
     b._on_item_activated(idx)

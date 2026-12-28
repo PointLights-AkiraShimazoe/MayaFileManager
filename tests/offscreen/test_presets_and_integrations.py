@@ -42,6 +42,9 @@ def s1():
     for dcc, combo in (("maya", w._conn_combo), ("blender", w._bl_conn_combo)):
         w._on_conn_list([(20261, "%s A (:20261)" % dcc, True, 111, dcc),
                          (20262, "%s B (:20262)" % dcc, True, 222, dcc)], dcc)
+        if combo.count() == 3:      # 選んでいない相手は選ばれた形にしない（先頭に «選択» が出る）
+            assert combo.currentData() is None, combo.currentText()
+            combo.blockSignals(True); combo.removeItem(0); combo.blockSignals(False)
         assert combo.count() == 2, (dcc, combo.count())
         assert combo.isEnabled(), "%s: 接続があるのにコンボが無効" % dcc
         assert combo.itemData(0) == 20261 and combo.itemData(1) == 20262, dcc
@@ -66,6 +69,9 @@ def s1():
     import ui.main_window_dcc as _mwd
     # r146: スキャンは (open, busy) を返す scan_ports になった
     orig_scan, orig_send = _mwd.scan_ports, _mb.MayaBridge.send_python
+    from core import dcc_target as _dt
+    orig_ports, orig_born = _mb.listening_ports, _dt.born
+    _mb.listening_ports, _dt.born = lambda: {20261: 123}, lambda pid: 1 if pid else 0
     _mwd.scan_ports = lambda *a, **k: ([20261], [])
     _mb.MayaBridge.send_python = fake_send
     got = []
@@ -93,6 +99,7 @@ def s1():
         w._refresh_maya_connections(); _wait(3)
     finally:
         _mwd.scan_ports, _mb.MayaBridge.send_python = orig_scan, orig_send
+        _mb.listening_ports, _dt.born = orig_ports, orig_born
     maya_lists = [it for it, d in got if d == "maya"]
     assert len(maya_lists) >= 3, got
     first, second, third = maya_lists[0], maya_lists[1], maya_lists[2]

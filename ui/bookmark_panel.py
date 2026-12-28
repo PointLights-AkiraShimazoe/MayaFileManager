@@ -14,6 +14,9 @@ Features
 """
 from core.diag import swallow as _swallow  # r112
 from core.i18n import tr
+from core.line_icons import face
+from core.own_theme import qss_vars
+from core.ui_scale import dpx
 from ui.dcc_header import glyph_icon  # r142: アイコン列を揃える
 
 from pathlib import Path
@@ -25,7 +28,7 @@ from core.compat import (
     QLabel, QToolButton, QLineEdit,
     QTreeWidget, QTreeWidgetItem, QAbstractItemView,
     QMenu, QInputDialog, QMessageBox,
-    QColor, QFont, QSize, QPixmap, QPainter,
+    QColor, QFont, QSize, QSizePolicy, QPixmap, QPainter,
     QPoint
 )
 from core.bookmark_manager import BookmarkManager, BookmarkNode
@@ -60,18 +63,9 @@ def _icon_for(node: BookmarkNode) -> str:
 
 def _make_text_icon(text: str, color: str = None) -> QPixmap:
     if color is None:
-        from core.theme_engine import qss_vars
         color = qss_vars()["on_surface_dim"]
-    pm = QPixmap(20, 20)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setPen(QColor(color))
-    f = QFont()
-    f.setPointSize(12)
-    p.setFont(f)
-    p.drawText(pm.rect(), Qt.AlignCenter, text)
-    p.end()
-    return pm
+    from core.line_icons import GLYPHS, pixmap
+    return pixmap(GLYPHS[text], dpx(16), color, 2.0)
 
 
 # ---------------------------------------------------------------------------
@@ -93,7 +87,7 @@ class BookmarkTree(QTreeWidget):
         self.setDropIndicatorShown(True)
         self.setDragDropMode(QAbstractItemView.InternalMove)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.setIconSize(QSize(18, 18))
+        self.setIconSize(QSize(dpx(18), dpx(18)))
 
     def dropEvent(self, event):
         md = event.mimeData()
@@ -213,13 +207,13 @@ class BookmarkPanel(QWidget):
         # Header bar
         header = QWidget()
         h_layout = QHBoxLayout(header)
-        h_layout.setContentsMargins(4, 4, 4, 4)
-        h_layout.setSpacing(4)
-        h_layout.addWidget(QLabel(tr("⭐ ブックマーク", "⭐ Bookmarks")))
+        h_layout.setContentsMargins(dpx(4), dpx(4), dpx(4), dpx(4))
+        h_layout.setSpacing(dpx(4))
+        h_layout.addWidget(QLabel(tr("ブックマーク", "Bookmarks")))
         h_layout.addStretch()
 
         add_folder_btn = QToolButton()
-        add_folder_btn.setText("📁+")
+        face(add_folder_btn, "📁+")
         add_folder_btn.setToolTip(tr("フォルダを追加", "Add folder"))
         add_folder_btn.clicked.connect(self._add_folder)
         h_layout.addWidget(add_folder_btn)
@@ -229,18 +223,20 @@ class BookmarkPanel(QWidget):
         # ── Filter / Sort バー ───────────────────────────────────────
         tools = QWidget()
         t_layout = QHBoxLayout(tools)
-        t_layout.setContentsMargins(4, 0, 4, 4)
-        t_layout.setSpacing(4)
+        t_layout.setContentsMargins(dpx(4), 0, dpx(4), dpx(4))
+        t_layout.setSpacing(dpx(4))
 
         self._filter_edit = QLineEdit()
-        self._filter_edit.setPlaceholderText(tr("🔍 フィルター...", "🔍 Filter..."))
+        self._filter_edit.setPlaceholderText(tr("フィルター...", "Filter..."))
         self._filter_edit.setClearButtonEnabled(True)
         self._filter_edit.textChanged.connect(self._on_filter_changed)
+        self._filter_edit.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._filter_edit.setMinimumWidth(dpx(48))
         t_layout.addWidget(self._filter_edit, 1)
 
         # ソート On/Off（元の並びは保持。Offで元順に戻る）
         self._sort_btn = QToolButton()
-        self._sort_btn.setText(tr("↕ ソート", "↕ Sort"))
+        face(self._sort_btn, tr("↕ ソート", "↕ Sort"))
         self._sort_btn.setToolTip(tr("名前順で表示（元の並びは保持。OFFで元の順序に戻る）",
                                      "Sort by name (original order kept; OFF restores it)"))
         self._sort_btn.setCheckable(True)
@@ -257,13 +253,14 @@ class BookmarkPanel(QWidget):
 
         # ソート順を本来の並びとして確定（確定後ソートはOFF）
         self._apply_sort_btn = QToolButton()
-        self._apply_sort_btn.setText(tr("✓ 確定", "✓ Apply"))
+        face(self._apply_sort_btn, tr("✓ 確定", "✓ Apply"))
         self._apply_sort_btn.setToolTip(tr(
             "現在のソート順を本来の並び順として保存します（適用後ソートはOFF）",
             "Save the current sort order as the stored order (sort turns OFF after applying)"))
         self._apply_sort_btn.setEnabled(False)
         self._apply_sort_btn.clicked.connect(self._apply_sort_to_order)
         t_layout.addWidget(self._apply_sort_btn)
+        self._tools = tools
 
         layout.addWidget(tools)
 
@@ -406,6 +403,20 @@ class BookmarkPanel(QWidget):
         self._update_drag_state()
         self._populate()
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_tools()
+
+    def _fit_tools(self):
+        """幅が足りない時は、並べ替えと確定を絵だけにする（«…» だけになって読めなかった。2026-12-26）。"""
+        btns = (self._sort_btn, self._apply_sort_btn)
+        for b in btns:
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        need = sum(b.sizeHint().width() for b in btns + (self._sort_dir_btn,)) + dpx(48 + 20)    # 検索欄と余白
+        if need > self.width():
+            for b in btns:
+                b.setToolButtonStyle(Qt.ToolButtonIconOnly)
+
     def _on_sort_dir_toggled(self):
         self._sort_desc = not self._sort_desc
         self._sort_dir_btn.setText("Z→A" if self._sort_desc else "A→Z")
@@ -430,7 +441,7 @@ class BookmarkPanel(QWidget):
         # ソートOFFへ（確定後の本来順 = ソート順 になる）
         self._sort_on = False
         self._sort_btn.setChecked(False)   # toggled→_on_sort_toggled が populate も実行
-        self.status_message_safe("ブックマークの並び順を確定しました")
+        self.status_message_safe(tr("ブックマークの並び順を確定しました", "Bookmark order fixed"))
 
     def _persist_order(self, parent_id: Optional[str], nodes: List[BookmarkNode]):
         """ソート済みツリーの順序を reorder_in_place で各階層へ反映（再帰）。"""
@@ -555,7 +566,7 @@ class BookmarkPanel(QWidget):
             ren_act = menu.addAction(glyph_icon("✏"), tr("名前変更...", "Rename..."))
             ren_act.triggered.connect(lambda: self._rename_item(item, bid))
 
-            color_menu = menu.addMenu(tr("🎨  色を設定", "🎨  Set color"))
+            color_menu = menu.addMenu(tr("色を設定", "Set color"))
             for name, hex_color in [
                 (tr("赤", "Red"), "#E87070"), (tr("オレンジ", "Orange"), "#E8A070"),
                 (tr("黄", "Yellow"), "#E8E070"), (tr("緑", "Green"), "#70E870"),

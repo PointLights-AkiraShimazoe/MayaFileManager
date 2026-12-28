@@ -33,6 +33,8 @@ from core.compat import (
     QSplitter,
 )
 from core.i18n import tr
+from core.line_icons import face
+from core.ui_scale import Dpx, dcss, dpx
 
 
 class AddressBar(QWidget):
@@ -42,8 +44,8 @@ class AddressBar(QWidget):
     copied = Signal(str)          # コピーしたフルパス（ステータス表示用）
     splitChanged = Signal(list)   # [ディレクトリ幅, ファイル名幅]
 
-    DIR_MIN_W = 120               # これ以下には縮めない（パスが読めなくなる）
-    FILE_MIN_W = 80
+    DIR_MIN_W = Dpx(120)               # これ以下には縮めない（パスが読めなくなる）
+    FILE_MIN_W = Dpx(80)
     DEFAULT_SPLIT = (3, 1)        # 既定の比率（ディレクトリ : ファイル名）
     SETTINGS_KEY = "address_bar_split"
 
@@ -52,7 +54,7 @@ class AddressBar(QWidget):
         self.setObjectName("mfmAddressBar")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
+        lay.setSpacing(dpx(4))
         self._raw = None              # 最後に setText された原文
         self._raw_parts = (None, None)
         self._sm = settings_manager
@@ -70,7 +72,7 @@ class AddressBar(QWidget):
         self.split = QSplitter(Qt.Horizontal)
         self.split.setObjectName("mfmAddressSplit")
         self.split.setChildrenCollapsible(False)
-        self.split.setHandleWidth(6)      # 1px の線では掴めない（当たり判定）
+        self.split.setHandleWidth(dpx(6))      # 1px の線では掴めない（当たり判定）
 
         self.dir_edit = QLineEdit()
         self.dir_edit.setPlaceholderText(tr("パスを入力...", "Enter a path..."))
@@ -105,13 +107,10 @@ class AddressBar(QWidget):
         self.copy_btn.setObjectName("mfmAddrCopy")
         self.copy_btn.setCursor(Qt.PointingHandCursor)
         self.copy_btn.setToolTip(tr("フルパスをコピー", "Copy the full path"))
-        try:
-            from ui.dcc_header import glyph_icon
-            self.copy_btn.setIcon(glyph_icon("📋"))
-        except Exception as _e:
-            _swallow(_e, "ui/address_bar.py AddressBar(icon)")
-            self.copy_btn.setText("📋")
+        face(self.copy_btn, "📋", 18)
         self.copy_btn.clicked.connect(lambda _c=False: self.copy_full_path())
+        from ui.dcc_header import keep_width
+        keep_width(self.copy_btn, 28)      # 狭い時に潰れて見えなくなっていた
         lay.addWidget(self.copy_btn, 0)
 
     def _on_dir_return(self):
@@ -134,7 +133,7 @@ class AddressBar(QWidget):
             from core.compat import QtGui as _QG
             col = self.palette().color(_QG.QPalette.BrightText).name()
             for ed in (self.dir_edit, self.file_edit):
-                ed.setStyleSheet("QLineEdit{border:1px solid %s;}" % col)
+                ed.setStyleSheet(dcss("QLineEdit{border:1px solid %s;}" % col))
             if bad_path:
                 self.dir_edit.setToolTip(
                     tr("見つかりません: %s", "Not found: %s") % bad_path)

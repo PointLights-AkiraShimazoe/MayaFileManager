@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Maya 起動時の DLL 検索パス",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1390,
+      520
+    ]
+  },
+  "components": [
+    {
+      "id": "launch_ui",
+      "type": "backend",
+      "label": "_launch_maya()",
+      "sublabel": "起動設定を渡す",
+      "pos": [
+        35,
+        160
+      ],
+      "size": [
+        230,
+        80
+      ]
+    },
+    {
+      "id": "launch",
+      "type": "backend",
+      "label": "launch_maya()",
+      "sublabel": "起動引数を組み立てる",
+      "pos": [
+        310,
+        160
+      ],
+      "size": [
+        230,
+        80
+      ]
+    },
+    {
+      "id": "clean",
+      "type": "backend",
+      "label": "_clean_launch_env()",
+      "sublabel": "ローカルPATHのリンクを解決",
+      "pos": [
+        585,
+        160
+      ],
+      "size": [
+        230,
+        80
+      ]
+    },
+    {
+      "id": "spawn",
+      "type": "backend",
+      "label": "subprocess.Popen()",
+      "sublabel": "子プロセスへ環境を渡す",
+      "pos": [
+        860,
+        160
+      ],
+      "size": [
+        230,
+        80
+      ]
+    },
+    {
+      "id": "maya_exe",
+      "type": "external",
+      "label": "Maya / mtoa",
+      "sublabel": "起動後にプラグインをロード",
+      "pos": [
+        1135,
+        160
+      ],
+      "size": [
+        230,
+        80
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "from": "launch_ui",
+      "to": "launch"
+    },
+    {
+      "from": "launch",
+      "to": "clean"
+    },
+    {
+      "from": "clean",
+      "to": "spawn"
+    },
+    {
+      "from": "spawn",
+      "to": "maya_exe"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "恒久修正の範囲",
+      "items": [
+        "Windows 全体・親プロセスの PATH は変更しない",
+        "Windows ではローカル固定ディスクの絶対パスだけを起動前に解決",
+        "ネットワーク・UNC・リムーバブル・相対パス・空項目・解決不能項目は維持",
+        "起動ごとにリンク先を再解決する"
+      ]
+    }
+  ]
+}

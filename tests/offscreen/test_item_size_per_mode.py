@@ -27,7 +27,7 @@ def _settle(ms=350):
 def _view_btn(view):
     hdr = getattr(view, "_mfm_header", None)
     for btn in hdr.findChildren(QToolButton):
-        if btn.text() == "▦":
+        if btn.property("mfmIcon") == "grid":
             return btn
     raise AssertionError("▦ ボタンが無い")
 

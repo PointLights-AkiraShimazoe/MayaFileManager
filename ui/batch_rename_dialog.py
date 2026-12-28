@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import List, Tuple, Optional
 
 from core.i18n import tr  # r118
+from core.line_icons import face
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum, fit_resize, undpx
 
 from core.compat import (
     Signal, QDialog, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
@@ -35,7 +38,6 @@ def _tv():
     トップレベルで core.theme_engine から名前を取り込むと、Maya 内の
     ホットリロードや部分再読込で «partially initialized module» に当たり
     ImportError（cannot import name 'qss_vars'）になる（r82 で実害）。"""
-    from core.theme_engine import qss_vars
     return qss_vars()
 
 
@@ -49,10 +51,11 @@ class PreviewTable(QTableWidget):
         self.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self.setColumnWidth(2, 80)
+        self.setColumnWidth(2, dpx(80))
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.verticalHeader().hide()
+        self.verticalHeader().setDefaultSectionSize(dpx(28))
         self.setAlternatingRowColors(True)
 
     def update_preview(self, results: List[Tuple[str, str, Optional[str]]]):
@@ -65,7 +68,7 @@ class PreviewTable(QTableWidget):
             new_item = QTableWidgetItem(new_name)
 
             if err:
-                status = QTableWidgetItem(tr("⚠ エラー", "⚠ Error"))
+                status = QTableWidgetItem(tr("エラー", "Error"))
                 status.setForeground(QColor(_tv()["error"]))
                 new_item.setForeground(QColor(_tv()["error"]))
             elif old_name == new_name:
@@ -75,11 +78,11 @@ class PreviewTable(QTableWidget):
                 # Check if new file already exists
                 new_path = Path(new)
                 if new_path.exists() and new_path != Path(old):
-                    status = QTableWidgetItem(tr("⚠ 競合", "⚠ Conflict"))
+                    status = QTableWidgetItem(tr("競合", "Conflict"))
                     status.setForeground(QColor(_tv()["warning"]))
                     new_item.setForeground(QColor(_tv()["warning"]))
                 else:
-                    status = QTableWidgetItem("✓ OK")
+                    status = QTableWidgetItem("OK")
                     status.setForeground(QColor(_tv()["success"]))
                     new_item.setForeground(QColor(_tv()["success"]))
 
@@ -110,7 +113,7 @@ class _RuleRow(QWidget):
         super().__init__(parent)
         head = QGridLayout(self)
         head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(8)
+        head.setSpacing(dpx(8))
 
         head.addWidget(QLabel(tr("モード:", "Mode:")), 0, 0)
         self._mode_combo = QComboBox()
@@ -121,21 +124,23 @@ class _RuleRow(QWidget):
             tr("連番", "Numbering"),
             tr("正規表現", "Regular Expression"),
         ])
-        self._mode_combo.setFixedWidth(160)
+        self._mode_combo.setFixedWidth(dpx(160))
         self._mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         head.addWidget(self._mode_combo, 0, 1)
         head.setColumnStretch(2, 1)
 
         self._del_btn = QToolButton()
-        self._del_btn.setText("\u2715")
+        face(self._del_btn, "\u2715")
         self._del_btn.setToolTip(tr("このルールを削除", "Remove this rule"))
         self._del_btn.clicked.connect(lambda: self.remove_requested.emit(self))
         head.addWidget(self._del_btn, 0, 3)
 
         self._params_widget = QWidget()
+        self.setObjectName("mfmClear")               # カードの面をそのまま見せる
+        self._params_widget.setObjectName("mfmClear")
         self._params_layout = QGridLayout(self._params_widget)
         self._params_layout.setContentsMargins(0, 0, 0, 0)
-        self._params_layout.setSpacing(6)
+        self._params_layout.setSpacing(dpx(6))
         head.addWidget(self._params_widget, 1, 0, 1, 4)
 
         self._replace_find_edit = QLineEdit()
@@ -151,7 +156,7 @@ class _RuleRow(QWidget):
         self._suffix_edit.setPlaceholderText(tr("追加するサフィックス", "Suffix to add"))
         self._suffix_edit.textChanged.connect(lambda _t: self.changed.emit())
         self._seq_token_edit = QLineEdit("{n}")
-        self._seq_token_edit.setFixedWidth(60)
+        self._seq_token_edit.setFixedWidth(dpx(60))
         self._seq_token_edit.textChanged.connect(lambda _t: self.changed.emit())
         self._seq_start_spin = QSpinBox()
         self._seq_start_spin.setRange(0, 99999)
@@ -222,6 +227,22 @@ class _RuleRow(QWidget):
     # Preview
     # ------------------------------------------------------------------
 
+    # 窓の作り直しをまたぐ «書きかけ»（ui/relaunch_carry.py）
+    _TEXTS = ("_replace_find_edit", "_replace_repl_edit", "_prefix_edit", "_suffix_edit",
+              "_seq_token_edit", "_regex_pattern_edit", "_regex_replace_edit")
+
+    def carry_state(self) -> dict:
+        return {"mode": self._mode_combo.currentIndex(),
+                "texts": [getattr(self, n).text() for n in self._TEXTS],
+                "seq": (self._seq_start_spin.value(), self._seq_pad_spin.value())}
+
+    def apply_carry(self, st: dict):
+        self._mode_combo.setCurrentIndex(st["mode"])
+        for n, t in zip(self._TEXTS, st["texts"]):
+            getattr(self, n).setText(t)
+        self._seq_start_spin.setValue(st["seq"][0])
+        self._seq_pad_spin.setValue(st["seq"][1])
+
     def rule(self) -> RenameRule:
         idx = self._mode_combo.currentIndex()
         if idx == 0:
@@ -258,7 +279,7 @@ class BatchRenameDialog(QDialog):
         self._has_dirs = any(os.path.isdir(p) for p in self._paths)
 
         self.setWindowTitle(tr("バッチリネーム", "Batch Rename"))
-        self.setMinimumSize(720, 560)
+        fit_minimum(self, 720, 560)
         from ui.dialog_util import apply_window_buttons as _awb
         _awb(self)   # r146: ✕ を必ず押せる状態にする
 
@@ -271,24 +292,25 @@ class BatchRenameDialog(QDialog):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(dpx(12), dpx(12), dpx(12), dpx(12))
+        root.setSpacing(dpx(10))
 
         # ── Rule area ─────────────────────────────────────────────────
         # r146（ユーザー指示 2026-10-15）: ルールは **複数** 持てる。
         # ＋ で増やし、**上から順に** 当てた結果をプレビューに出す。
         rule_group = QGroupBox(tr("変換ルール", "Rename Rules"))
         rule_layout = QVBoxLayout(rule_group)
-        rule_layout.setSpacing(8)
+        rule_layout.setSpacing(dpx(8))
 
         self._rules_box = QWidget()
+        self._rules_box.setObjectName("mfmClear")
         self._rules_layout = QVBoxLayout(self._rules_box)
         self._rules_layout.setContentsMargins(0, 0, 0, 0)
-        self._rules_layout.setSpacing(6)
+        self._rules_layout.setSpacing(dpx(6))
         rule_layout.addWidget(self._rules_box)
 
         add_row = QHBoxLayout()
-        self._add_rule_btn = QPushButton(tr("＋ ルールを追加", "+ Add rule"))
+        self._add_rule_btn = face(QPushButton(), tr("＋ ルールを追加", "+ Add rule"))
         self._add_rule_btn.setAutoDefault(False)
         self._add_rule_btn.setToolTip(tr(
             "ルールは上から順に当たります（1 つ目の結果に 2 つ目を当てる）。",
@@ -312,7 +334,7 @@ class BatchRenameDialog(QDialog):
         self._case_combo.currentIndexChanged.connect(self._update_preview)
         case_row.addWidget(QLabel(tr("大文字小文字:", "Letter case:")))
         case_row.addWidget(self._case_combo)
-        case_row.addSpacing(16)
+        case_row.addSpacing(dpx(16))
 
         # r146: 選択にフォルダが含まれている時だけ出す。
         from core.compat import QCheckBox
@@ -340,24 +362,16 @@ class BatchRenameDialog(QDialog):
         btn_row = QHBoxLayout()
         self._status_label = QLabel("")
         self._status_label.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
+            dcss("color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv()))
         btn_row.addWidget(self._status_label)
         btn_row.addStretch()
 
         cancel_btn = QPushButton(tr("キャンセル", "Cancel"))
+        cancel_btn.setAutoDefault(False)
         cancel_btn.clicked.connect(self.reject)
         btn_row.addWidget(cancel_btn)
 
-        self._apply_btn = QPushButton(tr("▶  実行", "▶  Apply"))
-        self._apply_btn.setStyleSheet(
-            "QPushButton { background:%(primary)s; color:%(on_primary)s;"
-            " font-weight:%(w_strong)s; border:1px solid %(primary)s;"
-            " border-radius:%(r_pill)spx; padding:4px 20px; }"
-            "QPushButton:hover { background:%(cta_tint_hover)s; }"
-            "QPushButton:disabled { background:%(fill_subtle)s;"
-            " color:%(on_surface_dim)s; border-color:%(hairline)s; }"
-            % _tv()
-        )
+        self._apply_btn = face(QPushButton(), tr("▶  実行", "▶  Apply"), primary=True)
         self._apply_btn.clicked.connect(self._apply_rename)
         btn_row.addWidget(self._apply_btn)
 
@@ -366,6 +380,18 @@ class BatchRenameDialog(QDialog):
     # ------------------------------------------------------------------
     # Mode switching
     # ------------------------------------------------------------------
+
+    def carry_state(self) -> dict:
+        return {"paths": list(self._paths), "rules": [r.carry_state() for r in self._rule_rows],
+                "case": self._case_combo.currentIndex(), "sub": self._recursive_cb.isChecked(),
+                "size": (undpx(self.width()), undpx(self.height()))}
+
+    def apply_carry(self, st: dict):
+        for i, rs in enumerate(st["rules"]):
+            (self._rule_rows[i] if i < len(self._rule_rows) else self._add_rule()).apply_carry(rs)
+        self._case_combo.setCurrentIndex(st["case"])
+        self._recursive_cb.setChecked(st["sub"])
+        fit_resize(self, *st["size"])
 
     def _add_rule(self):
         row = _RuleRow()
@@ -476,7 +502,7 @@ class BatchRenameDialog(QDialog):
         self._status_label.setText(
             tr("%d 件変換可能  /  %d 件  ", "%d of %d can be renamed  ")
             % (ok_count, len(case_results))
-            + ((tr("⚠ %d 件エラー", "⚠ %d error(s)") % err_count) if err_count else "")
+            + ((tr("%d 件エラー", "%d error(s)") % err_count) if err_count else "")
         )
         self._apply_btn.setEnabled(ok_count > 0 and err_count == 0)
 

@@ -20,6 +20,9 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from core.i18n import tr
+from core.line_icons import face
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx
 from ui.dcc_header import glyph_icon  # r142  # r118
 
 from core.compat import (
@@ -42,7 +45,6 @@ def _tv():
     トップレベルで core.theme_engine から名前を取り込むと、Maya 内の
     ホットリロードや部分再読込で «partially initialized module» に当たり
     ImportError（cannot import name 'qss_vars'）になる（r82 で実害）。"""
-    from core.theme_engine import qss_vars
     return qss_vars()
 
 
@@ -130,7 +132,7 @@ class DuplicateFolderPanel(QWidget):
     def _build_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(dpx(4))
 
         # ── Toolbar ───────────────────────────────────────────────────
         tb = QHBoxLayout()
@@ -141,7 +143,7 @@ class DuplicateFolderPanel(QWidget):
         tb.addWidget(self._root_edit)
 
         browse_btn = QToolButton()
-        browse_btn.setText("…")
+        face(browse_btn, "…")
         browse_btn.clicked.connect(self._browse_root)
         tb.addWidget(browse_btn)
 
@@ -149,25 +151,25 @@ class DuplicateFolderPanel(QWidget):
         self._depth_spin = QSpinBox()
         self._depth_spin.setRange(1, 20)
         self._depth_spin.setValue(6)
-        self._depth_spin.setFixedWidth(55)
+        self._depth_spin.setFixedWidth(dpx(55))
         tb.addWidget(self._depth_spin)
 
         tb.addWidget(QLabel(tr("最低重複数:", "Min duplicates:")))
         self._min_spin = QSpinBox()
         self._min_spin.setRange(2, 99)
         self._min_spin.setValue(2)
-        self._min_spin.setFixedWidth(50)
+        self._min_spin.setFixedWidth(dpx(50))
         tb.addWidget(self._min_spin)
 
-        self._scan_btn = QPushButton(tr("🔍 スキャン", "🔍 Scan"))
+        self._scan_btn = face(QPushButton(), tr("🔍 スキャン", "🔍 Scan"))
         self._scan_btn.setStyleSheet(
-            "QPushButton { background:%(primary)s; color:%(on_primary)s;"
+            dcss("QPushButton { background:%(primary)s; color:%(on_primary)s;"
             " font-weight:%(w_strong)s; border:1px solid %(primary)s;"
             " border-radius:%(r_pill)spx; padding:4px 16px; }"
             "QPushButton:hover { background:%(cta_tint_hover)s; }"
             "QPushButton:disabled { background:%(fill_subtle)s;"
             " color:%(on_surface_dim)s; border-color:%(hairline)s; }"
-            % _tv()
+            % _tv())
         )
         self._scan_btn.clicked.connect(self._start_scan)
         tb.addWidget(self._scan_btn)
@@ -184,14 +186,15 @@ class DuplicateFolderPanel(QWidget):
 
         self._count_label = QLabel(tr("0 件", "0 items"))
         self._count_label.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
+            dcss("color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv()))
         filter_row.addWidget(self._count_label)
         layout.addLayout(filter_row)
 
         # ── Tree ──────────────────────────────────────────────────────
         self._tree = QTreeWidget()
         self._tree.setColumnCount(3)
-        self._tree.setHeaderLabels(["フォルダ名 / パス", "ファイル数", "サイズ"])
+        self._tree.setHeaderLabels([tr("フォルダ名 / パス", "Folder name / path"),
+                                    tr("ファイル数", "Files"), tr("サイズ", "Size")])
         self._tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self._tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self._tree.customContextMenuRequested.connect(self._show_context_menu)
@@ -209,7 +212,7 @@ class DuplicateFolderPanel(QWidget):
         self._status_label = QLabel(tr("スキャンするディレクトリを指定してください",
                                        "Choose a directory to scan"))
         self._status_label.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;padding:2px;" % _tv())
+            dcss("color:%(on_surface_dim)s;font-size:%(label_px)spx;padding:2px;" % _tv()))
         layout.addWidget(self._status_label)
 
     # ------------------------------------------------------------------
@@ -257,7 +260,8 @@ class DuplicateFolderPanel(QWidget):
         self._scan_btn.setEnabled(True)
         self._populate_tree(data)
         self._status_label.setText(
-            f"スキャン完了: {len(data)} 件の重複フォルダ名を検出"
+            tr("スキャン完了: %d 件の重複フォルダ名を検出",
+               "Scan finished: %d duplicate folder names found") % len(data)
         )
 
     # ------------------------------------------------------------------

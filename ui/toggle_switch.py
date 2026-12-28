@@ -10,6 +10,8 @@ API は QCheckBox に寄せる: isChecked() / setChecked() / toggled(bool)。
 """
 from core.compat import Qt, QWidget, QPainter, QColor, Signal
 from core.i18n import tr
+from core.own_theme import qss_vars, switch_colors
+from core.ui_scale import dpx
 
 
 class ToggleSwitch(QWidget):
@@ -18,11 +20,10 @@ class ToggleSwitch(QWidget):
     def __init__(self, checked=False, parent=None):
         super().__init__(parent)
         self._checked = bool(checked)
-        self.setFixedSize(40, 20)
+        self.setFixedSize(dpx(40), dpx(20))
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         try:
-            from core.theme_engine import switch_colors, qss_vars
             c = switch_colors()
             v = qss_vars()
             self._colors = {"track_off": c["track"], "border": c["border"],
@@ -82,10 +83,10 @@ class ToggleSwitch(QWidget):
             p.setPen(border)
             p.setBrush(track)
             p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-            d = r.height() - 4
-            x = (r.right() - d - 1) if on else (r.left() + 2)
+            d = r.height() - dpx(4)
+            x = (r.right() - d - dpx(2) + 1) if on else (r.left() + dpx(2))
             p.setPen(Qt.NoPen)
             p.setBrush(knob)
-            p.drawEllipse(x, r.top() + 2, d, d)
+            p.drawEllipse(x, r.top() + dpx(2), d, d)
         finally:
             p.end()

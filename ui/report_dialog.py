@@ -5,6 +5,7 @@
   （同じ本文を貼り付けさせるのは無駄）。本文が入らなかった時のために «本文をコピー» は控えめに残す
 * 開けなかった時: 本文を見せて «コピー» で写せるようにする"""
 from core.i18n import tr
+from core.ui_scale import dpx, fit_minimum
 from ui.dialog_util import apply_window_buttons
 from core.compat import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QApplication, Qt,
@@ -21,8 +22,8 @@ class ReportMailDialog(QDialog):
         self._text = text
         self.opened = bool(opened)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(dpx(14), dpx(14), dpx(14), dpx(12))
+        lay.setSpacing(dpx(8))
         self.message = QLabel(
             tr("メールアプリを開きました。内容を確かめ、分かる範囲で記入し、zip を添付して送信してください。",
                "Your mail app is open. Check it, fill in what you can, attach the zip and send it.")
@@ -38,7 +39,7 @@ class ReportMailDialog(QDialog):
         self.body = _QtW.QPlainTextEdit()
         self.body.setPlainText(text)
         self.body.setReadOnly(True)
-        self.body.setMinimumSize(520, 300)
+        self.body.setMinimumSize(dpx(520), dpx(300))
         self.body.setVisible(not self.opened)
         lay.addWidget(self.body, 1)
         row = QHBoxLayout()
@@ -57,7 +58,7 @@ class ReportMailDialog(QDialog):
         row.addWidget(close)
         lay.addLayout(row)
         if self.opened:
-            self.setMinimumWidth(480)
+            fit_minimum(self, 480)
 
     def copy(self):
         QApplication.clipboard().setText(self._text)

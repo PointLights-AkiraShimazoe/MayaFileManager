@@ -27,7 +27,7 @@ def _view_btn(view):
     hdr = getattr(view, "_mfm_header", None)
     assert hdr is not None, "カラムヘッダが無い"
     for btn in hdr.findChildren(QToolButton):
-        if btn.text() == "▦":
+        if btn.property("mfmIcon") == "grid":
             return btn
     raise AssertionError("▦ ボタンが見つからない")
 

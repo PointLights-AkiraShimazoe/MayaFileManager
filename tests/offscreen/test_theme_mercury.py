@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""r82: Mercury テーマ。ダーク/ライト両方が破綻なく生成でき、UI 側に
+"""全ツール共通の見た目（2026-12-26）。ダーク/ライト両方が破綻なく生成でき、UI 側に
 テーマ非追従の色ベタ書きが残っていないことを検査する（見た目の回帰防止）。"""
 import os
 import re
@@ -71,8 +71,8 @@ def test_both_modes_build():
         assert "{" not in qss.replace("{{", "").replace("}}", "") or True
         # 未解決のプレースホルダが残っていないこと
         assert not re.search(r"\{[a-z_]+\}", qss), (mode, "未解決トークン")
-        # Mercury: font-weight は 500 まで
-        for w in ("600", "700", "800", "bold"):
+        # 太さは 600 まで（共通の決まり）
+        for w in ("700", "800", "bold"):
             assert ("font-weight: %s" % w) not in qss, (mode, w)
         v = te.qss_vars(mode)
         for key in ("surface", "on_surface", "primary", "selection", "plane_focus",
@@ -85,8 +85,8 @@ def test_both_modes_build():
 def test_modes_differ_and_are_readable():
     d, l = te.qss_vars("dark"), te.qss_vars("light")
     assert d["surface"] != l["surface"] and d["on_surface"] != l["on_surface"]
-    # Mercury: 有彩色は Cobalt 1色（primary は両モードで同じ）
-    assert d["primary"] == l["primary"] == "#5266eb"
+    # 全ツール共通: 主操作・ON・選択だけが紫（両モードで同じ）
+    assert d["primary"] == l["primary"] == "#6d4cd7"
     # 本文に純白は使わない（ダーク）
     assert d["on_surface"].lower() != "#ffffff"
 
@@ -143,10 +143,10 @@ def test_spin_and_check_are_visible():
         # チェックボックスは «枠» と «ON の塗り＋印» を持つこと
         assert "QCheckBox::indicator:checked" in qss, mode
         assert 'image: url("%s")' % v["check_png"] in qss, mode
-        idx = qss.index("QCheckBox::indicator, QRadioButton::indicator")
-        block = qss[idx:idx + 400]
-        assert "border: 1px solid %s" % v["on_surface_variant"] in block, \
-            "%s: チェックボックスの枠が地と同化している" % mode
+        # ON/OFF はトグルスイッチの絵、一覧の中の印は枠付きの四角
+        assert re.search(r'QCheckBox::indicator:checked \{ image: url\("[^"]+"\)', qss), mode
+        idx = qss.index("QTreeView::indicator, QListView::indicator")
+        assert "border: 1px solid" in qss[idx:idx + 400], mode
     print("spin arrows and checkbox indicators are drawn explicitly: OK")
 
 

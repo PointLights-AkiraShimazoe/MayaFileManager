@@ -104,13 +104,13 @@ def test_run_script_like_maya():
 
 def test_routing_and_notify():
     calls = []
-    b._dnd_callback = lambda action, paths, app: calls.append((action, [os.path.basename(p) for p in paths], app))
+    b._dnd_callback = lambda action, paths, app, pid=None: calls.append((action, [os.path.basename(p) for p in paths], app))
     sm.set("dnd_action", "open")
     b._handle_maya_drop([PY, MA], "maya")
     assert ("run_script", ["install.py"], "maya") in calls and ("open", ["chr_A.ma"], "maya") in calls, calls
     # ネイティブに処理させた（実ファイルを渡した）場合は Manager から送らない
     fired = []
-    cv._maya_drop_cb = lambda paths, app: fired.append(app)
+    cv._maya_drop_cb = lambda paths, app, pid=None: fired.append(app)
     # r118: _notify_drag_finished は ui.browser_column_view にある。
     # bp 側だけ差し替えても効かない（r110 の分割で実装が移った）。
     orig_w, orig_c = bcv.QApplication.widgetAt, bcv._cursor_over_dcc_window

@@ -21,7 +21,8 @@ print("dcc_for_path: OK")
 # 2) 送信コード（パスのエスケープ）
 assert bb.code_open("C:\\x\\it's.blend") == "mfm_open('C:/x/it\\'s.blend')"
 assert bb.code_link("/a/b.blend").startswith("mfm_link(")
-assert bb.PORT_RANGE[0] == 20271 and not (set(bb.PORT_RANGE) & set(range(20261, 20270)))
+_shift = int(os.environ["MFM_PORT_SHIFT"])        # 試験では本物に届かない番号へずらしてある
+assert bb.PORT_RANGE[0] == 20271 + _shift and not (set(bb.PORT_RANGE) & set(range(20261 + _shift, 20270 + _shift)))
 assert "MFMID<" in bb.IDENTIFY_CODE and "bpy.app.version_string" in bb.IDENTIFY_CODE
 print("bridge codes / port range: OK")
 

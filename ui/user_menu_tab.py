@@ -3,6 +3,8 @@
 拡張子・メニュー名・実行先・Python を登録する。右クリックの «ユーザー» の下に出る。
 説明は文章で並べず、各欄のツールチップに置く（UI 方針: 単語だけ）。"""
 from core.i18n import tr
+from core.line_icons import face
+from core.ui_scale import dpx
 from core import user_menus as um
 from core.compat import (
     Qt, QWidget, QHBoxLayout, QVBoxLayout, QFormLayout, QListWidget, QToolButton,
@@ -16,18 +18,18 @@ class UserMenuTab(QWidget):
         self._items = []
         self._cur = -1
         root = QHBoxLayout(self)
-        root.setContentsMargins(6, 6, 6, 6)
-        root.setSpacing(6)
+        root.setContentsMargins(dpx(6), dpx(6), dpx(6), dpx(6))
+        root.setSpacing(dpx(6))
 
         left = QVBoxLayout()
-        left.setSpacing(4)
+        left.setSpacing(dpx(4))
         self._list = QListWidget()
-        self._list.setMinimumWidth(120)
-        self._list.setMaximumWidth(200)
+        self._list.setMinimumWidth(dpx(120))
+        self._list.setMaximumWidth(dpx(200))
         self._list.currentRowChanged.connect(self._on_row)
         left.addWidget(self._list, 1)
         bar = QHBoxLayout()
-        bar.setSpacing(2)
+        bar.setSpacing(dpx(2))
         self._add_btn = self._tool("＋", tr("追加", "Add"), self._add)
         self._dup_btn = self._tool("⧉", tr("複製", "Duplicate"), self._dup)
         self._up_btn = self._tool("▲", tr("上へ", "Move up"), lambda: self._move(-1))
@@ -40,7 +42,7 @@ class UserMenuTab(QWidget):
         root.addLayout(left)
 
         form = QFormLayout()
-        form.setSpacing(6)
+        form.setSpacing(dpx(6))
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self._name = QLineEdit()
         self._name.setToolTip(tr("右クリック › ユーザー の下に出る名前",
@@ -75,7 +77,7 @@ class UserMenuTab(QWidget):
     @staticmethod
     def _tool(text, tip, cb):
         b = QToolButton()
-        b.setText(text)
+        face(b, text)
         b.setToolTip(tip)
         b.setAutoRaise(True)
         b.clicked.connect(cb)
@@ -142,7 +144,7 @@ class UserMenuTab(QWidget):
     def _dup(self):
         if 0 <= self._cur < len(self._items):
             it = dict(self._items[self._cur])
-            it["name"] = it["name"] + tr(" のコピー", " copy")
+            it["name"] = tr("%s のコピー", "%s copy") % it["name"]
             self._items.insert(self._cur + 1, it)
             self._list.insertItem(self._cur + 1, it["name"])
             self._list.setCurrentRow(self._cur + 1)

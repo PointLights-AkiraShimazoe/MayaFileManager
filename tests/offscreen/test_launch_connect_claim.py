@@ -51,6 +51,16 @@ def s1():
     # 20261 の行が見つからず落ちていた（Linux で間欠）。走行中の印を
     # 立てておけばスキャンは始まらない（本体の重複防止ガードを使う）。
     w._scan_running["maya"] = True
+    # 一覧に出した顔ぶれが、その番号を開いている事にする
+    from core import dcc_target as _dt, maya_bridge as _tmb
+    _dt.born = lambda pid: 1 if pid else 0          # 動いていない pid で一覧を組むため
+    show = w._on_conn_list
+
+    def listed(items, dcc=None):
+        if dcc == "maya":
+            _tmb.listening_ports = lambda: {it[0]: it[3] for it in items}
+        show(items, dcc)
+    w._on_conn_list = listed
     _settle(250)
     combo = w._conn_combo
 
@@ -97,11 +107,11 @@ def s1():
     check(w._launch_claim("maya") is None, "予約は片付く")
     check(not w._launch_watch_timer.isActive(), "様子見のタイマーも止まる")
 
-    # ── 4) 予約が無ければ従来どおり（一覧に無ければ乗り換える）────────
+    # ── 4) つないでいた Maya が消えても、別の Maya へ乗り換えない（2026-12-26）────
     w._on_conn_list(_items([20261]), "maya")
     _settle()
-    check(w._bridge.port == 20261,
-          "予約が無い時は従来どおり生きている方へ繋ぐ（%r）" % w._bridge.port)
+    check(w._bridge.who is None and combo.currentData() is None,
+          "選んでいない Maya へは切り替えない（%r）" % combo.currentText())
 
     # ── 5) 手で選び直したら、予約よりユーザーの意思が勝つ ─────────────
     w._bridge.set_port(20299)

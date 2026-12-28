@@ -16,6 +16,9 @@ Common Folder Column
 
 import os
 
+from core.line_icons import icon, icon_only
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum
 from core.compat import (
     Qt, Signal, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QListView,
     QAbstractItemView, QToolButton, QSizePolicy,
@@ -39,23 +42,21 @@ class CommonFolderColumn(QWidget):
     def __init__(self, level: int, parent=None):
         super().__init__(parent)
         self.level = level
-        self.setMinimumWidth(160)
+        fit_minimum(self, 160)
         self.setObjectName("mfmCommonCol")
         # 色はトークンから（共通フォルダ列だけ緑寄りの面で種別を示す。r82）
-        from core.theme_engine import qss_vars
         self.setStyleSheet(
-            "#mfmCommonCol{background:%(plane_common)s;}"
+            dcss("#mfmCommonCol{background:%(plane_common)s;}"
             "QWidget#cchdrbar{background:%(plane_common_header)s;"
             "border-bottom:1px solid %(hairline)s;}"
             "QLabel#cchdr{background:transparent;color:%(on_plane_common)s;"
             "padding:3px 6px;font-weight:%(w_strong)s;}"
             "QToolButton#depthsw{background:%(fill_subtle)s;color:%(on_plane_common)s;"
-            "border:1px solid %(hairline_strong)s;border-radius:9px;"
-            "padding:0px 4px;min-height:16px;max-height:20px;font-weight:%(w_strong)s;}"
+            "border:1px solid %(hairline_strong)s;}"
             "QToolButton#depthsw:checked{background:%(primary)s;color:%(on_primary)s;"
             "border-color:%(primary)s;}"
             "QListView{background:%(plane_common)s;color:%(on_surface)s;border:none;}"
-            % qss_vars()
+            % qss_vars())
         )
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -65,9 +66,9 @@ class CommonFolderColumn(QWidget):
         bar = QWidget(self)
         bar.setObjectName("cchdrbar")
         bl = QHBoxLayout(bar)
-        bl.setContentsMargins(0, 0, 4, 0)
-        bl.setSpacing(4)
-        self._hdr = QLabel(tr("⊞ 子フォルダ", "⊞ Subfolders"), bar)
+        bl.setContentsMargins(0, 0, dpx(4), 0)
+        bl.setSpacing(dpx(4))
+        self._hdr = QLabel(tr("子フォルダ", "Subfolders"), bar)
         self._hdr.setObjectName("cchdr")
         # タイトル側を縮小可能にして、スイッチの文言が省略されないようにする
         self._hdr.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -99,47 +100,22 @@ class CommonFolderColumn(QWidget):
         """entries: [(表示名, [ソース実パス...]), ...]（共通名のみ渡す想定）。"""
         self._model.clear()
         for name, sources in entries:
-            it = QStandardItem("📁 %s  (%d)" % (name, len(sources)))
+            it = QStandardItem(icon("folder", 16), "%s  (%d)" % (name, len(sources)))
             it.setEditable(False)
             it.setData(list(sources), _SOURCES_ROLE)
             it.setToolTip("\n".join(sources))
             self._model.appendRow(it)
         from core.i18n import tr
-        self._hdr.setText(tr("⊞ 子フォルダ  L%d", "⊞ Subfolders  L%d")
+        self._hdr.setText(tr("子フォルダ  L%d", "Subfolders  L%d")
                           % (self.level + 1))
 
     # --- 深さ切替 --------------------------------------------------------
-    _ICON_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                             "resources", "icons")
-
     def _update_depth_look(self):
-        """ON=全階層 / OFF=直下のみ をアイコンで表現（resources/icons のSVG）。
-        SVGが読めない環境ではテキストにフォールバック。"""
+        """ON=全階層 / OFF=直下のみ をアイコンで表す。"""
         from core.i18n import tr
         on = self._depth_btn.isChecked()
-        # ChatGPT でデザインした PNG（透明背景・フロスト色）を優先、無ければ SVG
-        stem = "flat_all_levels" if on else "flat_direct_only"
-        icon = None
-        try:
-            from core.compat import QIcon
-            for ext in (".png", ".svg"):
-                cand = QIcon(os.path.join(self._ICON_DIR, stem + ext))
-                if not cand.isNull() and not cand.pixmap(16, 16).isNull():
-                    icon = cand
-                    break
-        except Exception:
-            icon = None
-        if icon is not None:
-            from core.compat import QSize
-            self._depth_btn.setIcon(icon)
-            self._depth_btn.setIconSize(QSize(18, 18))
-            self._depth_btn.setText("")
-            self._depth_btn.setFixedSize(30, 22)
-        else:
-            self._depth_btn.setText(tr("⇊ 全階層", "⇊ All levels") if on
-                                    else tr("⇣ 直下のみ", "⇣ Direct only"))
-            self._depth_btn.adjustSize()
-            self._depth_btn.setMinimumWidth(self._depth_btn.sizeHint().width())
+        icon_only(self._depth_btn, "levels" if on else "level", size=16)
+        self._depth_btn.setFixedSize(dpx(26), dpx(25))
         self._depth_btn.setToolTip(
             tr("平坦表示の深さ: 現在「%s」（クリックで切替）",
                "Flat depth: now \"%s\" (click to toggle)")

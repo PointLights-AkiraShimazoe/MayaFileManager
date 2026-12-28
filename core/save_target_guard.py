@@ -176,13 +176,22 @@ def p4_run(base, args, path, timeout=8):
     日本語の名前とジャンクション先のパスを扱う（上の 1・2）。失敗しても例外は出さない。"""
     import os, re, subprocess, tempfile
 
+    # Manager の配布版だけ共通の入口（core/child_launch.py）を通す。Maya の中では subprocess のまま
+    _run = subprocess.run
+    import sys
+    if getattr(sys, "frozen", False):
+        try:
+            from core.child_launch import run as _run
+        except ImportError:
+            pass
+
     def _call(argv):
         kw = {}
         if os.name == "nt":
             kw["creationflags"] = 0x08000000            # 黒い窓を出さない
         try:
             cwd = os.path.dirname(path)
-            r = subprocess.run(argv, cwd=cwd if cwd and os.path.isdir(cwd) else None,
+            r = _run(argv, cwd=cwd if cwd and os.path.isdir(cwd) else None,
                                capture_output=True, timeout=timeout, **kw)
         except Exception as e:
             return "p4 failed: %s" % e

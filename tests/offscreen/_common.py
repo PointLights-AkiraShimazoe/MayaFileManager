@@ -62,7 +62,17 @@ os.environ["MFM_LOG_DIR"] = _mk_tmp("mfm_test_logs_")
 os.environ["MFM_NO_SHELL_EXT"] = "1"
 # 2026-12-12: 試験では GitHub へ更新の確認に行かない（Update ボタンの試験は自分で外す）
 os.environ["MFM_NO_UPDATE_CHECK"] = "1"
+# 2026-12-26: 起動中の本物の Maya・Blender に届かないよう、連携のポートを試験ごとにずらす。
+# 以前は、窓を作る試験が本物を見つけて «保存の見張り» を入れていた。
+os.environ["MFM_PORT_SHIFT"] = str(20000 + os.getpid() % 400 * 20)
 os.environ.pop("MFM_UPDATE_TEST", None)
+# 番号をずらすだけでは、設定に残った番号などで届く道が残る。つなぐ相手はこのプロセスだけ許し、
+# ほかへは送らずに止めて、その試験を FAIL にする（_maya_guard.py。finish() が見る）
+from _maya_guard import Guard as _Guard  # noqa: E402
+_GUARD = _Guard(range(20261 + int(os.environ["MFM_PORT_SHIFT"]), 20280 + int(os.environ["MFM_PORT_SHIFT"])))
+if sys.platform == "win32":
+    _GUARD.allow(os.getpid())
+    _GUARD.install()
 
 # r146: ACCESS_VIOLATION（0xC0000005）で «出力なし» のまま落ちるテストが
 # 間欠的に出る（2026-10-14）。素の mayapy は落ちた場所を何も残さないので、
@@ -393,7 +403,7 @@ def tmpdir(prefix="mfm_tmp_", parent=None):
 
 
 def finish(ok=True):
-    ok = _report_shell_calls() and ok
+    ok = _report_shell_calls() and ok and not _GUARD.stopped
     del _SHELL_CALLS[:]          # atexit で同じ報告を二重に出さない
     print("ALL OK" if ok else "FAILED")
     app.quit()
@@ -402,7 +412,7 @@ def finish(ok=True):
 def run(first_step, delay=3000, timeout=40000):
     QTimer.singleShot(delay, first_step)
     QTimer.singleShot(timeout, lambda: (print("TIMEOUT"), app.quit()))
-    app.exec()
+    (app.exec if hasattr(app, "exec") else app.exec_)()      # PySide2（Maya 2024 まで）は exec_
 
 
 # r146: BrowserPanel は責務ごとの Mixin に分かれた（ui/browser_*_mixin.py）。

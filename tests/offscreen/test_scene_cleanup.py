@@ -132,6 +132,15 @@ check(r["techenum"] == 3 and '"te" " -e' not in t and '"myAttr"' in t and '"tech
       "techniqueEnum の addAttr だけを消し、値の編集（種類 2）と他の addAttr は残す")
 g = groups(t)
 check(g == [["chrRN", 2, 2], ["chrRN", 0, 0]], "参照編集のグループの件数を直す（%r）" % g)
+# r167: 名前が長いと Maya は 1 件を 2 行（ノード名の後でも）に分けて書く。取りこぼさない
+w = shot + ".w.ma"
+WRAP = (SHOT % {"ref": ref}).replace('"chr:matA" "techniqueEnum" "te" " -e', '"chr:matA" "techniqueEnum" "te" \n\t\t" -e') \
+    .replace('"chr:matB" "techniqueEnum" "te" " -e', '"chr:matB" \n\t\t"techniqueEnum" "te" " -e')
+io.open(w, "w", encoding="utf-8", newline="\n").write(WRAP)
+check(sc.scan_ma(w)["techenum"] == 3, "2 行に分かれた techniqueEnum も数える（%r）" % sc.scan_ma(w))
+r = sc.apply(w, {"usd": "remove", "techenum": True})
+tw = io.open(w, encoding="utf-8").read()
+check(r["techenum"] == 3 and tw == t, "2 行に分かれていても、1 行の時とまったく同じ結果になる")
 b = shot + ".b.ma"
 shutil.copy(shot, b)
 r = sc.apply(b, {"usd": "require", "plugins": []})

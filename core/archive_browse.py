@@ -27,6 +27,9 @@ import tarfile
 import tempfile
 import zipfile
 
+from core import child_launch as _cl
+from core.i18n import tr
+
 # 拡張子（長いものから判定する。.tar.gz を .gz と誤判定しないため）
 ZIP_EXTS = (".zip",)
 TAR_EXTS = (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".tar")
@@ -102,7 +105,7 @@ def _run_tar(args, timeout=600):
             del args[i:i + 2]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)       # 配布版で黒い窓を出さない
     try:
-        return subprocess.run([bsdtar_path()] + args, capture_output=stdin is None, stdin=stdin,
+        return _cl.run([bsdtar_path()] + args, capture_output=stdin is None, stdin=stdin,
                               stdout=subprocess.PIPE if stdin is not None else None,
                               stderr=subprocess.PIPE if stdin is not None else None,
                               cwd=cwd, timeout=timeout, creationflags=flags)
@@ -125,7 +128,8 @@ def _tar_error(r) -> str:
     msg = msg[-1] if msg else "tar.exe rc=%s" % r.returncode
     low = msg.lower()
     if "passphrase" in low or "encrypt" in low or "password" in low:
-        return "パスワード付きの書庫は展開できません（%s）" % msg
+        return tr("パスワード付きの書庫は展開できません（%s）",
+                  "Password-protected archives cannot be extracted (%s)") % msg
     return msg
 
 
@@ -195,7 +199,7 @@ def _bsdtar_list(path):
             raise
         except Exception as e:
             if r.returncode != 0 and not lines:
-                raise ValueError("%s（%s）" % (_tar_error(r), e))
+                raise ValueError(tr("%s（%s）", "%s (%s)") % (_tar_error(r), e))
     _SHELL.discard(os.path.abspath(path))
     if r.returncode != 0 and not lines:
         raise ValueError(_tar_error(r))
@@ -260,7 +264,7 @@ def _bsdtar_extract(path, wanted, dest):
         try:
             _ws.extract(path, [w.rstrip("/") for w in (wanted or [])], dest)
         except Exception as e:
-            raise ValueError("展開できません: %s" % e)
+            raise ValueError(tr("展開できません: %s", "Cannot extract: %s") % e)
         made = []
         for w in (wanted or [""]):
             w = w.rstrip("/")
@@ -373,11 +377,11 @@ def list_entries(path):
         elif kind == "bsdtar":
             entries = _bsdtar_list(path)
         else:
-            raise ValueError("未対応の形式です: %s" % os.path.basename(path or ""))
+            raise ValueError(tr("未対応の形式です: %s", "Unsupported format: %s") % os.path.basename(path or ""))
     except ValueError:
         raise
     except Exception as e:
-        raise ValueError("書庫を読めません: %s" % (e,))
+        raise ValueError(tr("書庫を読めません: %s", "Cannot read the archive: %s") % (e,))
     return _with_implied_dirs(entries)
 
 
@@ -450,7 +454,7 @@ def _safe_join(dest, name) -> str:
     root = os.path.normpath(dest)
     if os.path.normcase(target) != os.path.normcase(root) and \
             not os.path.normcase(target).startswith(os.path.normcase(root) + os.sep):
-        raise ValueError("書庫内に不正なパスが含まれています: %s" % name)
+        raise ValueError(tr("書庫内に不正なパスが含まれています: %s", "The archive contains an unsafe path: %s") % name)
     return target
 
 
@@ -482,7 +486,7 @@ def extract_members(archive_path, names, dest):
                     os.makedirs(target, exist_ok=True)
                     continue
                 if info.file_size > MAX_EXTRACT_BYTES:
-                    raise ValueError("大きすぎて展開できません: %s" % n)
+                    raise ValueError(tr("大きすぎて展開できません: %s", "Too large to extract: %s") % n)
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 with zf.open(info) as src, open(target, "wb") as dst:
                     while True:
@@ -517,7 +521,7 @@ def extract_members(archive_path, names, dest):
     elif kind == "bsdtar":
         made = _bsdtar_extract(archive_path, wanted, dest)
     else:
-        raise ValueError("未対応の形式です")
+        raise ValueError(tr("未対応の形式です", "Unsupported format"))
     return made
 
 

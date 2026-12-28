@@ -321,6 +321,19 @@ def foreign_window_at_cursor():
         return 0
 
 
+def foreground_is_mine() -> bool:
+    """前面の窓がこのプロセスの物か。Qt の部品をたどらず、窓のプロセス番号で見る
+    （Maya の中で最上位の窓を数えると、Maya やほかのツールの部品に触れる、2026-12-26）。"""
+    fg = foreground_hwnd()
+    if not fg:
+        return False
+    import ctypes
+    from ctypes import wintypes
+    pid = wintypes.DWORD(0)
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(fg), ctypes.byref(pid))
+    return int(pid.value) == int(ctypes.windll.kernel32.GetCurrentProcessId())
+
+
 def app_is_foreground() -> bool:
     """**このアプリ** が今フォアグラウンドか（r146）。
 
@@ -330,29 +343,17 @@ def app_is_foreground() -> bool:
     （ユーザー報告 2026-10-13）。奪ってよいのは «もともとこのアプリが前に
     いた時» だけなので、その判定をここで持つ。
 
-    Qt の activeWindow() だけでは足りない（アプリが前にいてもフォーカスを
-    持つ widget が無ければ None になる）ので、Windows では
-    GetForegroundWindow() と自分の最上位ウィンドウを突き合わせる。
+    Qt だけでは足りない（アプリが前にいてもフォーカスを持つ widget が無ければ
+    «前にいない» になる）ので、Windows では GetForegroundWindow() の持ち主も見る。
     """
     try:
-        from core.compat import QApplication
+        from core.compat import QApplication, Qt
         app = QApplication.instance()
         if app is None:
             return False
-        if app.activeWindow() is not None:
+        if app.applicationState() == Qt.ApplicationActive:
             return True
-        if not is_windows():
-            return False
-        fg = foreground_hwnd()
-        if not fg:
-            return False
-        for w in app.topLevelWidgets():
-            try:
-                if w.isVisible() and int(w.winId()) == fg:
-                    return True
-            except Exception:
-                continue
-        return False
+        return foreground_is_mine()
     except Exception as _e:
         _swallow(_e, "core/win_topmost.py app_is_foreground")
         return False

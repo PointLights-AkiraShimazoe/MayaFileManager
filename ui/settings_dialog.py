@@ -15,7 +15,12 @@ Settings Dialog
 
 from typing import Dict, List
 
-from core.i18n import tr  # r118
+from core.i18n import lang_items, saved_mode, tr  # r118
+from core import autostart, ui_scale
+from core.line_icons import face
+from ui.segmented import SegmentedSwitch
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum, fit_resize, undpx
 
 from ui.dialog_util import pick_directory  # r145
 from core.compat import (
@@ -35,7 +40,6 @@ def _tv():
     トップレベルで core.theme_engine から名前を取り込むと、Maya 内の
     ホットリロードや部分再読込で «partially initialized module» に当たり
     ImportError（cannot import name 'qss_vars'）になる（r82 で実害）。"""
-    from core.theme_engine import qss_vars
     return qss_vars()
 
 
@@ -52,7 +56,7 @@ class _SectionLabel(QLabel):
         f = self.font()
         f.setBold(True)
         self.setFont(f)
-        self.setStyleSheet("color:%(primary)s;margin-top:8px;" % _tv())
+        self.setObjectName("heading")
 
 
 class ExtensionListWidget(QWidget):
@@ -63,10 +67,10 @@ class ExtensionListWidget(QWidget):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(dpx(4))
 
         self._list = QListWidget()
-        self._list.setMaximumHeight(160)
+        self._list.setMaximumHeight(dpx(160))
         for ext in extensions:
             item = QListWidgetItem(ext)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
@@ -77,7 +81,7 @@ class ExtensionListWidget(QWidget):
         add_row = QHBoxLayout()
         self._add_edit = QLineEdit()
         self._add_edit.setPlaceholderText(".usd")
-        self._add_edit.setFixedWidth(80)
+        self._add_edit.setFixedWidth(dpx(80))
         add_row.addWidget(self._add_edit)
         add_btn = QPushButton(tr("追加", "Add"))
         add_btn.clicked.connect(self._add_ext)
@@ -135,7 +139,7 @@ class _ElideLabel(QLabel):
 
     def sizeHint(self):
         sh = super().sizeHint()
-        sh.setWidth(min(sh.width(), 200))
+        sh.setWidth(min(sh.width(), dpx(200)))
         return sh
 
     def paintEvent(self, _ev):
@@ -152,37 +156,8 @@ class _ElideLabel(QLabel):
 def _rule_icon(kind, size=16):
     """見出しのボタンのアイコン（線で描く。フォントの記号は環境で欠けたり形が崩れる）。
     kind: "open"（▼ 開いている）/ "closed"（▶ 畳んでいる）/ "copy" / "close"。"""
-    from core.compat import QPixmap, QPainter, QPen, QColor, QIcon, QApplication, QPalette
-    try:
-        col = QColor(_tv()["on_surface"])           # テーマの文字色
-    except Exception:
-        col = QApplication.palette().color(QPalette.ButtonText)
-    dpr = 2
-    pm = QPixmap(size * dpr, size * dpr)
-    pm.fill(Qt.transparent)
-    pm.setDevicePixelRatio(dpr)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    pen = QPen(col, 1.6)
-    pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
-    p.setPen(pen)
-    s = float(size)
-    from core.compat import QPoint
-    from core.compat import QtCore as _QC
-    P = _QC.QPointF
-    if kind == "open":
-        p.drawPolyline([P(s * .28, s * .40), P(s * .50, s * .62), P(s * .72, s * .40)])
-    elif kind == "closed":
-        p.drawPolyline([P(s * .40, s * .28), P(s * .62, s * .50), P(s * .40, s * .72)])
-    elif kind == "copy":
-        p.drawRoundedRect(_QC.QRectF(s * .34, s * .34, s * .44, s * .44), 2, 2)
-        p.drawPolyline([P(s * .22, s * .62), P(s * .22, s * .22), P(s * .62, s * .22)])
-    elif kind == "close":
-        p.drawLine(P(s * .30, s * .30), P(s * .70, s * .70))
-        p.drawLine(P(s * .70, s * .30), P(s * .30, s * .70))
-    p.end()
-    return QIcon(pm)
+    from core.line_icons import icon
+    return icon({"open": "down", "closed": "chevron_right"}.get(kind, kind), size)
 
 
 
@@ -222,20 +197,20 @@ class AutoNamingRuleRow(QFrame):
         # 1 件が 6 行あるので、10 件も並ぶと目的のルールを探せない。
         # 見出しだけ残して畳めるようにし、見出しに «どこの規則か» を出す。
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 6, 6, 6)
-        outer.setSpacing(4)
+        outer.setContentsMargins(dpx(6), dpx(6), dpx(6), dpx(6))
+        outer.setSpacing(dpx(4))
 
         head = QWidget()
         hl = QHBoxLayout(head)
         hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(4)
+        hl.setSpacing(dpx(4))
         self._fold_btn = QToolButton()
         self._fold_btn.setObjectName("mfmNamingFold")
         self._fold_btn.setCheckable(True)
         self._fold_btn.setChecked(True)          # 既定は開いている
         self._fold_btn.setAutoRaise(True)
         self._fold_btn.setIcon(_rule_icon("open"))
-        self._fold_btn.setFixedSize(24, 24)
+        self._fold_btn.setFixedSize(dpx(24), dpx(24))
         self._fold_btn.setToolTip(tr("この規則を畳む／開く",
                                      "Collapse or expand this rule"))
         self._fold_btn.toggled.connect(self._on_fold_toggled)
@@ -249,7 +224,7 @@ class AutoNamingRuleRow(QFrame):
         head_dup = QToolButton()
         head_dup.setIcon(_rule_icon("copy"))
         head_dup.setAutoRaise(True)
-        head_dup.setFixedSize(24, 24)
+        head_dup.setFixedSize(dpx(24), dpx(24))
         head_dup.setToolTip(tr("この規則を複製（すぐ下に開く）",
                                "Duplicate this rule (opens below)"))
         head_dup.clicked.connect(lambda: self.duplicate_requested.emit(self))
@@ -258,7 +233,7 @@ class AutoNamingRuleRow(QFrame):
         head_del = QToolButton()
         head_del.setIcon(_rule_icon("close"))
         head_del.setAutoRaise(True)
-        head_del.setFixedSize(24, 24)
+        head_del.setFixedSize(dpx(24), dpx(24))
         head_del.setToolTip(tr("この規則を削除", "Remove this rule"))
         head_del.clicked.connect(lambda: self.remove_requested.emit(self))
         hl.addWidget(head_del, 0)
@@ -274,7 +249,7 @@ class AutoNamingRuleRow(QFrame):
         from core.compat import QCheckBox
         layout = QGridLayout(self._body)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(dpx(4))
 
         layout.addWidget(self._form_label(tr("ルート:", "Root:")), 0, 0)
         self._dir_edit = QLineEdit(directory)
@@ -286,12 +261,12 @@ class AutoNamingRuleRow(QFrame):
         layout.addWidget(self._dir_edit, 0, 1, 1, 3)
 
         browse_btn = QToolButton()
-        browse_btn.setText("\u2026")
+        face(browse_btn, "\u2026")
         browse_btn.clicked.connect(self._browse_dir)
         layout.addWidget(browse_btn, 0, 4)
 
         del_btn = QToolButton()
-        del_btn.setText("\u2715")
+        face(del_btn, "\u2715")
         del_btn.clicked.connect(lambda: self.remove_requested.emit(self))
         layout.addWidget(del_btn, 0, 5)
 
@@ -329,7 +304,7 @@ class AutoNamingRuleRow(QFrame):
         # ファイル名）のカーソル位置に入る。タグは押してもカーソルを奪わない。
         _vl = self._form_label(tr("変数:", "Variables:"))
         _vl.setAlignment(Qt.AlignRight | Qt.AlignTop)   # 折り返しても 1 行目の高さに付く
-        _vl.setContentsMargins(0, 3, 0, 0)
+        _vl.setContentsMargins(0, dpx(3), 0, 0)
         layout.addWidget(_vl, 3, 0)
         self._var_box = QWidget()
         from ui.flow_layout import FlowLayout
@@ -340,11 +315,11 @@ class AutoNamingRuleRow(QFrame):
             "The {Name} items from the levels above, plus {ver}.\n"
             "Click one to put it at the cursor of the field you are editing."))
         self._var_box.setStyleSheet(
-            "QToolButton#mfmVarTag{padding:2px 10px;border:1px solid %(hairline_strong)s;"
+            dcss("QToolButton#mfmVarTag{padding:2px 10px;border:1px solid %(hairline_strong)s;"
             "border-radius:11px;background:%(fill_subtle)s;color:%(on_surface)s;min-width:0px;}"
             "QToolButton#mfmVarTag:hover{background:%(fill_subtle_hover)s;"
             "border-color:%(primary)s;}"
-            "QToolButton#mfmVarTag:pressed{background:%(fill_subtle_pressed)s;}" % _tv())
+            "QToolButton#mfmVarTag:pressed{background:%(fill_subtle_pressed)s;}" % _tv()))
         from core.compat import QSizePolicy
         _sp = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         _sp.setHeightForWidth(True)            # 折り返した行の分だけ高くなり、余りは取らない
@@ -363,21 +338,21 @@ class AutoNamingRuleRow(QFrame):
         layout.addWidget(self._form_label(tr("最新表記:", "Latest label:")), 4, 0)
         ver_row = QHBoxLayout()
         ver_row.setContentsMargins(0, 0, 0, 0)
-        ver_row.setSpacing(6)
+        ver_row.setSpacing(dpx(6))
         self._latest_edit = QLineEdit(str(v.get("latest_label", "cur")))
-        self._latest_edit.setFixedWidth(70)
+        self._latest_edit.setFixedWidth(dpx(70))
         ver_row.addWidget(self._latest_edit)
-        ver_row.addSpacing(18)
+        ver_row.addSpacing(dpx(18))
         ver_row.addWidget(self._form_label(tr("接頭辞:", "Prefix:")))
         self._prefix_edit = QLineEdit(str(v.get("prefix", "v")))
-        self._prefix_edit.setFixedWidth(50)
+        self._prefix_edit.setFixedWidth(dpx(50))
         ver_row.addWidget(self._prefix_edit)
-        ver_row.addSpacing(18)
+        ver_row.addSpacing(dpx(18))
         ver_row.addWidget(self._form_label(tr("桁数:", "Digits:")))
         self._digits_spin = QSpinBox()
         self._digits_spin.setRange(1, 12)
         self._digits_spin.setValue(int(v.get("digits", 3)))
-        self._digits_spin.setFixedWidth(64)
+        self._digits_spin.setFixedWidth(dpx(64))
         ver_row.addWidget(self._digits_spin)
         ver_row.addStretch(1)
         layout.addLayout(ver_row, 4, 1, 1, 5)
@@ -398,7 +373,7 @@ class AutoNamingRuleRow(QFrame):
         self._hint = QLabel("")
         self._hint.setWordWrap(True)
         self._hint.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
+            dcss("color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv()))
         layout.addWidget(self._hint, 6, 0, 1, 6)
         self._dir_edit.textChanged.connect(self._refresh_title)
         self._refresh_hint()
@@ -519,8 +494,8 @@ class AutoNamingRuleRow(QFrame):
                             "Used on several levels: %s (same value)")
                          % ", ".join(dup))
         if miss:
-            parts.append(tr("⚠ 対象階層に無い変数: %s",
-                            "⚠ Not defined in the levels: %s") % ", ".join(miss))
+            parts.append(tr("対象階層に無い変数: %s",
+                            "Not defined in the levels: %s") % ", ".join(miss))
         self._hint.setText("\u3000/\u3000".join(parts) if parts else tr(
             "例: 対象階層 {Group}/n{Item} → ファイル名 {Group}_{Item}_{ver}（拡張子は保存時）",
             "e.g. levels {Group}/n{Item} \u2192 file name {Group}_{Item}_{ver} (extension comes from the save dialog)"))
@@ -559,12 +534,18 @@ class AutoNamingRuleRow(QFrame):
 class SettingsDialog(QDialog):
 
     settings_changed = Signal()
+    # 見た目の設定は «選んだらすぐ» 反映する（OK / 適用を待たない）。
+    # 窓が作り直されるので、書きかけの他の項目は carry_state で引き継ぐ。
+    language_picked = Signal(str)
+    theme_picked = Signal(str)
+    scale_picked = Signal(int)
 
     def __init__(self, settings_manager, parent=None):
         super().__init__(parent)
         self._sm = settings_manager
         self.setWindowTitle(tr("設定", "Settings"))
-        self.setMinimumSize(480, 360)
+        fit_minimum(self, 480, 360)
+        fit_resize(self, 640, 540)        # 英語でもタブが折り返さない幅
         from ui.dialog_util import apply_window_buttons as _awb
         _awb(self)   # r146: ✕ を必ず押せる状態にする
         self._build_ui()
@@ -576,8 +557,8 @@ class SettingsDialog(QDialog):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(dpx(12), dpx(12), dpx(12), dpx(12))
+        root.setSpacing(dpx(8))
 
         self._tabs = QTabWidget()
         root.addWidget(self._tabs)
@@ -619,36 +600,44 @@ class SettingsDialog(QDialog):
     def _tab_general(self) -> QWidget:
         w = QWidget()
         layout = QFormLayout(w)
-        layout.setSpacing(8)
+        layout.setSpacing(dpx(8))
 
-        layout.addRow(_SectionLabel(tr("言語 / Language", "Language")))
-        self._lang_combo = QComboBox()
-        self._lang_combo.addItems([
-            tr("システム（OS / Maya に追従）", "System (follow OS / Maya)"),
-            "日本語",
-            "English",
-        ])
-        layout.addRow(tr("表示言語:", "UI Language:"), self._lang_combo)
-        _lang_note = QLabel(tr("※ 再起動後に反映されます",
-                               "* Takes effect after restart"))
-        _lang_note.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
-        layout.addRow("", _lang_note)
+        layout.addRow(_SectionLabel(tr("言語と大きさ", "Language and size")))
+        self._lang_combo = SegmentedSwitch()
+        for label, value in lang_items():
+            self._lang_combo.addItem(label, value)
+        self._lang_combo.setToolTip(tr("System: OS（Maya の中では Maya）の言語に合わせる",
+                                       "System: follow the OS language (or Maya's, inside Maya)"))
+        self._lang_combo.activated.connect(
+            lambda _i: self.language_picked.emit(self._lang_combo.currentData()))
+        self._scale_combo = QComboBox()
+        for p in ui_scale.PERCENTS:
+            self._scale_combo.addItem("%d%%" % p, p)
+        self._scale_combo.setToolTip(tr("文字と部品の大きさ（画面の拡大率はそのまま反映されます）",
+                                        "Text and control size (your display scaling is applied as is)"))
+        self._scale_combo.activated.connect(
+            lambda _i: self.scale_picked.emit(self._scale_combo.currentData()))
+        both = QHBoxLayout()                 # 言語と大きさは隣同士に置く（全ツール共通）
+        both.setSpacing(dpx(6))
+        both.addWidget(self._lang_combo)
+        both.addSpacing(dpx(6))
+        both.addWidget(QLabel(tr("大きさ:", "Size:")))
+        both.addWidget(self._scale_combo)
+        both.addStretch(1)
+        layout.addRow(tr("表示言語:", "UI Language:"), both)
 
         layout.addRow(_HLine())
         layout.addRow(_SectionLabel(tr("テーマ", "Theme")))
-        self._theme_combo = QComboBox()
+        self._theme_combo = SegmentedSwitch()
         self._theme_combo.addItems([
-            tr("システム（OS に追従）", "System (follow OS)"),
+            "System",
             tr("ライト", "Light"),
             tr("ダーク", "Dark"),
         ])
+        self._theme_combo.setToolTip(tr("System: OS のテーマに合わせる", "System: follow the OS theme"))
+        self._theme_combo.activated.connect(
+            lambda i: self.theme_picked.emit(("system", "light", "dark")[i]))
         layout.addRow(tr("テーマ:", "Theme:"), self._theme_combo)
-        _theme_note = QLabel(tr("※ 再起動後に反映されます",
-                                "* Takes effect after restart"))
-        _theme_note.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
-        layout.addRow("", _theme_note)
 
         layout.addRow(_HLine())
         layout.addRow(_SectionLabel(tr("クリック動作", "Click Actions")))
@@ -661,7 +650,7 @@ class SettingsDialog(QDialog):
         layout.addRow(tr("シングルクリック:", "Single click:"),
                       self._single_click_combo)
 
-        self._double_click_combo = QComboBox()
+        self._double_click_combo = SegmentedSwitch()
         self._double_click_combo.addItems([
             tr("開く", "Open"), tr("インポート", "Import"),
             tr("リファレンス", "Reference")])
@@ -669,7 +658,7 @@ class SettingsDialog(QDialog):
                       self._double_click_combo)
 
         layout.addRow(_HLine())
-        layout.addRow(_SectionLabel("表示"))
+        layout.addRow(_SectionLabel(tr("表示", "Display")))
 
         self._show_hidden_cb = QCheckBox(tr("隠しファイルを表示", "Show hidden files"))
         layout.addRow("", self._show_hidden_cb)
@@ -681,9 +670,9 @@ class SettingsDialog(QDialog):
     def _tab_browser(self) -> QWidget:
         w = QWidget()
         layout = QFormLayout(w)
-        layout.setSpacing(8)
+        layout.setSpacing(dpx(8))
 
-        layout.addRow(_SectionLabel("カラムビュー"))
+        layout.addRow(_SectionLabel(tr("カラムビュー", "Column view")))
 
         # 「最大カラム深度」は廃止（フルパス保持。ルート自動シフトは
         # スクロール整合性を壊すため r54 で完全無効化）。ウィジェットは互換のため
@@ -701,52 +690,44 @@ class SettingsDialog(QDialog):
             "フォルダを開く時にカラムを滑らせる",
             "Slide the columns when opening a folder"))
         layout.addRow("", self._col_slide_cb)
-        _slide_note = QLabel(tr(
+        self._col_slide_cb.setToolTip(tr(
             "切ると、クリックした位置へ «一気に» 移動します。\n"
             "滑らかさは無くなりますが、スライド中の描画が丸ごと不要になるので\n"
             "カラムやファイルが多い時のカクつきが出ません。",
             "When off, the view jumps straight to the clicked column.\n"
             "You lose the smooth slide, but nothing has to be redrawn while it\n"
             "moves, so it never stutters with many columns or files."))
-        _slide_note.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
-        _slide_note.setWordWrap(True)
-        layout.addRow("", _slide_note)
 
         # r146: D&D の «落とした時にどうするか»（ユーザー指示・持ち越し）
         self._drop_menu_cb = QCheckBox(tr(
             "ドラッグ＆ドロップで «移動 / コピー / 高度なコピー» を選ぶ",
             "Ask move / copy / advanced copy on drag-and-drop"))
         layout.addRow("", self._drop_menu_cb)
-        _drop_note = QLabel(tr(
+        self._drop_menu_cb.setToolTip(tr(
             "Unreal Engine と同じで、落とした場所にメニューが出ます。\n"
             "Ctrl を押しながら落とせばコピー、Shift なら移動で、メニューは出ません。\n"
             "切ると従来どおり «落としたら移動»（Ctrl でコピー）になります。",
             "A menu appears where you drop, as in Unreal Engine.\n"
             "Hold Ctrl to copy or Shift to move without the menu.\n"
             "When off, dropping moves straight away (Ctrl copies)."))
-        _drop_note.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
-        _drop_note.setWordWrap(True)
-        layout.addRow("", _drop_note)
 
         layout.addRow(_HLine())
-        layout.addRow(_SectionLabel("サムネイル"))
+        layout.addRow(_SectionLabel(tr("サムネイル", "Thumbnails")))
 
         self._thumb_size_spin = QSpinBox()
         self._thumb_size_spin.setRange(32, 512)
         self._thumb_size_spin.setSingleStep(32)
         self._thumb_size_spin.setSuffix(" px")
-        layout.addRow("サムネイルサイズ:", self._thumb_size_spin)
+        layout.addRow(tr("サムネイルサイズ:", "Thumbnail size:"), self._thumb_size_spin)
 
         self._thumb_cache_spin = QSpinBox()
         self._thumb_cache_spin.setRange(16, 2048)
         self._thumb_cache_spin.setSingleStep(32)
         self._thumb_cache_spin.setSuffix(tr(" 件", " items"))
-        layout.addRow("キャッシュ件数:", self._thumb_cache_spin)
+        layout.addRow(tr("キャッシュ件数:", "Cached items:"), self._thumb_cache_spin)
 
         layout.addRow(_HLine())
-        layout.addRow(_SectionLabel("表示拡張子"))
+        layout.addRow(_SectionLabel(tr("表示拡張子", "Extensions shown")))
 
         default_exts = [".ma", ".mb", ".fbx", ".obj", ".abc",
                         ".usd", ".usda", ".usdc", ".py", ".mel"]
@@ -760,7 +741,7 @@ class SettingsDialog(QDialog):
     def _tab_history(self) -> QWidget:
         w = QWidget()
         layout = QFormLayout(w)
-        layout.setSpacing(8)
+        layout.setSpacing(dpx(8))
 
         layout.addRow(_SectionLabel(tr("履歴", "History")))
 
@@ -814,19 +795,34 @@ class SettingsDialog(QDialog):
     def _tab_maya(self) -> QWidget:
         w = QWidget()
         layout = QFormLayout(w)
-        layout.setSpacing(8)
+        layout.setSpacing(dpx(8))
 
         layout.addRow(_SectionLabel(tr("起動", "Launch")))
 
         self._maya_args_edit = QLineEdit()
         self._maya_args_edit.setPlaceholderText(tr("-batch など（スペース区切り）",
                                                    "e.g. -batch (space separated)"))
-        layout.addRow("追加引数:", self._maya_args_edit)
+        layout.addRow(tr("追加引数:", "Extra arguments:"), self._maya_args_edit)
+
+        self._standby_cb = QCheckBox(tr("裏起動", "Standby"))
+        self._standby_cb.setToolTip(tr(
+            "使用中の Maya とは別に、起動済みの Maya を 1 つ裏で待たせます。\n"
+            "用意ができていれば、すぐに開きます。\n"
+            "待たせている間、Maya 1 つ分のメモリを使います。",
+            "Keeps one extra Maya started in the background.\n"
+            "Once it is ready, Maya opens right away.\n"
+            "It uses the memory of one Maya while waiting."))
+        self._standby_cb.setVisible(not getattr(self.parent(), "_inside_maya", False))
+        layout.addRow("", self._standby_cb)
+        self._autostart_cb = QCheckBox(tr("Windows と同時に開始", "Start with Windows"))
+        self._autostart_cb.setVisible(not getattr(self.parent(), "_inside_maya", False))
+        self._standby_cb.toggled.connect(self._sync_autostart)
+        layout.addRow("", self._autostart_cb)
 
         self._last_maya_ver_edit = QLineEdit()
         self._last_maya_ver_edit.setReadOnly(True)
-        self._last_maya_ver_edit.setStyleSheet("color:%(on_surface_dim)s;" % _tv())
-        layout.addRow("最後に使用したバージョン:", self._last_maya_ver_edit)
+        self._last_maya_ver_edit.setStyleSheet(dcss("color:%(on_surface_dim)s;" % _tv()))
+        layout.addRow(tr("最後に使用したバージョン:", "Last version used:"), self._last_maya_ver_edit)
 
         return w
 
@@ -835,7 +831,7 @@ class SettingsDialog(QDialog):
     def _tab_auto_naming(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
-        layout.setSpacing(6)
+        layout.setSpacing(dpx(6))
 
         # r139: **ルールの編集口はここから廃止した。**
         # 従来はここが «共通» 設定で、プリセットが自前の設定を持たない時の
@@ -847,7 +843,10 @@ class SettingsDialog(QDialog):
         # ここが OFF だとプリセット側を ON にしても効かない罠になっていた
         # （実機で規則が効かなかった正体）。有効／無効はプリセット側だけ。
 
-        info = QLabel(tr(
+        layout.addWidget(_SectionLabel(tr("規則の場所", "Where the rules live")))
+        info = QLabel(tr("ツール › クイックナビ プリセットエディタ › 自動命名",
+                         "Tools › Quick Nav Preset Editor › Auto Naming"))
+        info.setToolTip(tr(
             "指定ディレクトリ以下で新規ファイルを保存する際、\n"
             "テンプレートに従って自動的にファイル名を提案します。\n\n"
             "規則はツール →「クイックナビ プリセットエディタ...」→「自動命名」で\n"
@@ -858,9 +857,6 @@ class SettingsDialog(QDialog):
             "Rules live in Tools > \u201cQuick Nav Preset Editor...\u201d > "
             "\u201cAuto Naming\u201d, and apply whenever you save into the "
             "folder they name - whichever preset holds them."))
-        info.setWordWrap(True)
-        info.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
         layout.addWidget(info)
         layout.addStretch(1)
 
@@ -880,9 +876,10 @@ class SettingsDialog(QDialog):
         self._theme_combo.setCurrentIndex(theme_map.get(sm.get("theme", "dark"), 2))
 
         # 言語モード
-        lang_map = {"auto": 0, "ja": 1, "en": 2}
         self._lang_combo.setCurrentIndex(
-            lang_map.get(sm.get("ui_language", "auto"), 0))
+            max(0, self._lang_combo.findData(saved_mode(sm))))
+        self._scale_combo.setCurrentIndex(
+            max(0, self._scale_combo.findData(ui_scale.saved_percent(sm))))
 
         # 「プレビュー」は「開く」へ移行済み
         single_map = {"open": 0, "preview": 0, "import": 1,
@@ -916,8 +913,22 @@ class SettingsDialog(QDialog):
         args = sm.get("maya_launch_args", [])
         self._maya_args_edit.setText(" ".join(args))
         self._last_maya_ver_edit.setText(sm.get("last_maya_version", ""))
+        self._standby_cb.setChecked(sm.get("maya_standby", False))
+        self._autostart_cb.setChecked(sm.get(autostart.KEY, False))
+        self._sync_autostart()
 
         # 自動命名（r139: ルールの編集はプリセットエディタへ一本化。ここは入/切）
+
+    def _sync_autostart(self, *_a):
+        """裏起動がオンの EXE でだけ選べる。選べない時は理由を説明に出す。"""
+        cb = self._autostart_cb
+        why = "" if autostart.can() else tr("EXE で使っている時だけ選べます", "Available only in the EXE version")
+        if not why and not self._standby_cb.isChecked():
+            why = tr("裏起動をオンにすると選べます", "Turn on Standby to use this")
+        cb.setEnabled(not why)
+        cb.setToolTip(why or tr("窓を出さずに通知領域で始め、Windows が落ち着いてから裏の Maya を用意します。",
+                                "Starts in the notification area without a window,\n"
+                                "then prepares standby Maya once Windows has settled."))
 
     def _apply(self):
         sm = self._sm
@@ -927,9 +938,9 @@ class SettingsDialog(QDialog):
         sm.set("theme", theme_map.get(self._theme_combo.currentIndex(), "dark"),
                save=False)
 
-        sm.set("ui_language",
-               {0: "auto", 1: "ja", 2: "en"}.get(
-                   self._lang_combo.currentIndex(), "auto"), save=False)
+        sm.set("ui_language", self._lang_combo.currentData() or "system", save=False)
+
+        sm.set(ui_scale.KEY, self._scale_combo.currentData() or 100, save=False)
 
         single_map = {0: "open", 1: "import", 2: "reference", 3: "none"}
         sm.set("single_click_action",
@@ -965,8 +976,41 @@ class SettingsDialog(QDialog):
         from core import user_menus as _um
         _um.save(sm, self._user_menu_tab.get_items(), write=False)
 
+        sm.set(autostart.KEY, self._autostart_cb.isChecked(), save=False)
         sm.save()
+        want = self._standby_cb.isChecked()
+        ctl = getattr(self.parent(), "_standby", None)
+        if ctl is not None and want != ctl.on():      # 連携の更新を断られたらオフのまま
+            self._standby_cb.setChecked(ctl.set_enabled(want))
         self.settings_changed.emit()
+
+    # ── 窓の作り直しをまたぐ «書きかけ»（ui/relaunch_carry.py）─────────────
+    _CARRY = {"combo": ("_single_click_combo", "_double_click_combo"),
+              "check": ("_show_hidden_cb", "_drop_menu_cb", "_col_auto_width_cb",
+                        "_col_slide_cb", "_history_per_maya_cb", "_bm_per_maya_cb",
+                        "_standby_cb", "_autostart_cb"),
+              "spin": ("_col_depth_spin", "_thumb_size_spin", "_thumb_cache_spin",
+                       "_history_max_spin"),
+              "text": ("_maya_args_edit",)}
+    _CARRY_IO = {"combo": ("currentIndex", "setCurrentIndex"), "check": ("isChecked", "setChecked"),
+                 "spin": ("value", "setValue"), "text": ("text", "setText")}
+
+    def carry_state(self) -> dict:
+        st = {"tab": self._tabs.currentIndex(), "size": (undpx(self.width()), undpx(self.height())),
+              "exts": self._ext_list.get_extensions(), "menus": self._user_menu_tab.get_items()}
+        for kind, names in self._CARRY.items():
+            for n in names:
+                st[n] = getattr(getattr(self, n), self._CARRY_IO[kind][0])()
+        return st
+
+    def apply_carry(self, st: dict):
+        for kind, names in self._CARRY.items():
+            for n in names:
+                getattr(getattr(self, n), self._CARRY_IO[kind][1])(st[n])
+        self._ext_list.set_extensions(st["exts"])
+        self._user_menu_tab.set_items(st["menus"])
+        self._tabs.setCurrentIndex(st["tab"])
+        fit_resize(self, *st["size"])
 
     def _apply_and_close(self):
         self._apply()
@@ -974,8 +1018,8 @@ class SettingsDialog(QDialog):
 
     def _reset_defaults(self):
         ret = QMessageBox.question(
-            self, "リセット確認",
-            "すべての設定をデフォルト値に戻しますか？",
+            self, tr("リセット確認", "Confirm reset"),
+            tr("すべての設定をデフォルト値に戻しますか？", "Restore every setting to its default?"),
             QMessageBox.Yes | QMessageBox.No
         )
         if ret == QMessageBox.Yes:
@@ -984,6 +1028,7 @@ class SettingsDialog(QDialog):
                 self._sm.set(key, val, save=False)
             self._sm.save()
             self._load_values()
+            self.settings_changed.emit()
 
     # ------------------------------------------------------------------
     # Auto-naming helpers

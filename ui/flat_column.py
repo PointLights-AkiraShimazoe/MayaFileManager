@@ -15,7 +15,7 @@ from core.diag import swallow as _swallow  # r112
 import os
 
 from core.compat import (
-    Qt, Signal, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QComboBox,
+    Qt, Signal, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
     QToolButton, QListView, QAbstractItemView, QSortFilterProxyModel,
     QFileInfo, QApplication, QDrag, QMimeData, QUrl, QSize,
 )
@@ -33,6 +33,10 @@ except ImportError:  # PySide2
 from core.merge_browse import flatten_files
 from core.file_operations import open_with_default_app
 from core.i18n import tr
+from core.line_icons import face
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum
+from ui.elide_combo import ElideCombo
 
 _PATH_ROLE = Qt.UserRole + 1
 _SIZE_ROLE = Qt.UserRole + 2
@@ -290,25 +294,18 @@ class FlatColumn(QWidget):
         self._thumb_mgr = None
         self._thumb_prefetch_cb = None
         self._item_size = {"list": 16, "thumb": 96}
-        self.setMinimumWidth(200)
+        fit_minimum(self, 200)
         self.setObjectName("mfmFlatCol")
-        from core.theme_engine import qss_vars
         self.setStyleSheet(
-            "#mfmFlatCol{background:%(plane_flat)s;}"
+            dcss("#mfmFlatCol{background:%(plane_flat)s;}"
             "QWidget#flatHdr{background:%(plane_flat_header)s;"
             "border-bottom:1px solid %(hairline)s;}"
-            "QLineEdit{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:10px;"
-            "min-height:18px;max-height:20px;padding:0 8px;}"
-            "QComboBox{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:10px;"
-            "min-height:18px;max-height:20px;padding:0 8px;}"
-            "QToolButton{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:9px;"
-            "min-height:16px;max-height:18px;padding:0px 6px;}"
+            "QToolButton{background:%(fill_subtle)s;border:1px solid %(hairline)s;padding:0;}"
             "QToolButton:hover{background:%(fill_subtle_hover)s;}"
+            "QToolButton:checked{background:%(primary)s;border-color:%(primary_edge)s;}"
+            "QToolButton#mfmOrder:checked{background:%(fill_subtle)s;border-color:%(hairline)s;}"
             "QListView{background:%(plane_flat)s;color:%(on_surface)s;border:none;}"
-            % qss_vars()
+            % qss_vars())
         )
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -316,20 +313,20 @@ class FlatColumn(QWidget):
         hdr = QWidget(self)
         hdr.setObjectName("flatHdr")
         hl = QVBoxLayout(hdr)
-        hl.setContentsMargins(3, 3, 3, 3)
-        hl.setSpacing(3)
+        hl.setContentsMargins(dpx(3), dpx(3), dpx(3), dpx(3))
+        hl.setSpacing(dpx(3))
         frow = QHBoxLayout()
         frow.setContentsMargins(0, 0, 0, 0)
-        frow.setSpacing(3)
+        frow.setSpacing(dpx(3))
         self._title = QLineEdit(hdr)
         self._title.setPlaceholderText(tr("フィルタ（平坦）", "Filter (flat)"))
         self._title.setClearButtonEnabled(True)
-        self._title.setFixedHeight(20)
+        self._title.setFixedHeight(dpx(25))
         self._title.textChanged.connect(lambda t: self._proxy.set_filter(t))
         self._excl = QLineEdit(hdr)
         self._excl.setPlaceholderText(tr("排他", "Exclude"))
         self._excl.setClearButtonEnabled(True)
-        self._excl.setFixedHeight(20)
+        self._excl.setFixedHeight(dpx(25))
         self._excl.setToolTip(tr("入力に一致するファイルを除外",
                                  "Hide files matching this text"))
         self._excl.textChanged.connect(lambda t: self._proxy.set_exclude(t))
@@ -338,30 +335,31 @@ class FlatColumn(QWidget):
         hl.addLayout(frow)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(3)
-        self._sort_combo = QComboBox(hdr)
-        self._sort_combo.setFixedHeight(20)
+        row.setSpacing(dpx(3))
+        self._sort_combo = ElideCombo(hdr)
+        self._sort_combo.setFixedHeight(dpx(25))
         for key, label in _sort_keys():
             self._sort_combo.addItem(label, key)
         self._order_btn = QToolButton(hdr)
+        self._order_btn.setObjectName("mfmOrder")
         self._order_btn.setCheckable(True)
-        self._order_btn.setFixedSize(26, 20)
-        self._order_btn.setText("▲")
+        self._order_btn.setFixedSize(dpx(26), dpx(25))
+        face(self._order_btn, "▲")
         self._order_btn.setToolTip(tr("昇順／降順", "Ascending / Descending"))
         self._sort_combo.currentIndexChanged.connect(lambda _i: self._apply_sort())
         self._order_btn.clicked.connect(lambda _c=False: self._apply_sort())
         self._view_btn = QToolButton(hdr)
-        self._view_btn.setText("▦")
+        face(self._view_btn, "▦")
         self._view_btn.setCheckable(True)
-        self._view_btn.setFixedSize(26, 20)
+        self._view_btn.setFixedSize(dpx(26), dpx(25))
         self._view_btn.setToolTip(tr("リスト⇄サムネイル切替",
                                      "Toggle list/thumbnail view"))
         self._view_btn.clicked.connect(
             lambda _c=False: self.set_view_mode(
                 "thumb" if self._view_mode == "list" else "list", remember=True))
         self._close_btn = QToolButton(hdr)
-        self._close_btn.setText("✕")
-        self._close_btn.setFixedSize(24, 20)
+        face(self._close_btn, "✕")
+        self._close_btn.setFixedSize(dpx(26), dpx(25))
         self._close_btn.setToolTip(tr("平坦カラムを閉じる", "Close flat column"))
         self._close_btn.clicked.connect(self.closed.emit)
         row.addWidget(self._sort_combo, 1)
@@ -432,7 +430,7 @@ class FlatColumn(QWidget):
 
     def _apply_view_mode(self):
         from ui.browser_delegates import ThumbnailDelegate
-        px = self.item_size()
+        px = dpx(self.item_size())     # 保存は 100% の時の値
         v = self._view
         try:
             v.setIconSize(QSize(px, px))
@@ -440,8 +438,8 @@ class FlatColumn(QWidget):
                 v.setViewMode(QListView.IconMode)
                 v.setResizeMode(QListView.Adjust)
                 v.setWrapping(True)
-                v.setSpacing(6)
-                v.setGridSize(QSize(px + 18, px + ThumbnailDelegate._TEXT_H + 8))
+                v.setSpacing(dpx(6))
+                v.setGridSize(QSize(px + dpx(18), px + ThumbnailDelegate._TEXT_H + dpx(8)))
                 v.setItemDelegate(ThumbnailDelegate(
                     self._thumb_mgr, px, v, path_of_index=self._path_of))
                 self._request_prefetch()
@@ -483,7 +481,7 @@ class FlatColumn(QWidget):
     def _apply_sort(self):
         key = self._sort_combo.currentData()
         asc = not self._order_btn.isChecked()
-        self._order_btn.setText("▲" if asc else "▼")
+        face(self._order_btn, "▲" if asc else "▼")
         self._proxy.set_sort(key, asc)
 
     def set_recursive(self, recursive: bool):

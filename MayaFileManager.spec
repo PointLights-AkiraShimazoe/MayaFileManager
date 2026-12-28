@@ -24,6 +24,8 @@ _cipher_kwargs = {} if _pi_ver >= (6, 0) else {"cipher": None}
 _datas = [
     (str(project_root / 'config'),    'config'),
     (str(project_root / 'resources'), 'resources'),
+    # 裏起動: agent.py は Maya が読むので «そのままのファイル» で入れる（plsstandby/README.md）
+    (str(project_root / 'plsstandby' / 'agent.py'), 'plsstandby'),
 ]
 # resources が空フォルダでも zip に入れるため dummy チェック
 for src, dst in list(_datas):
@@ -56,6 +58,12 @@ a = Analysis(
         'core.single_instance',
         'core.compat',
         'core.maya_version',
+        'core.child_launch',
+        'core.standby',
+        'plsstandby',
+        'plsstandby.host',
+        'plsstandby.files',
+        'plsstandby.win',
         'core.settings_manager',
         'core.bookmark_manager',
         'core.file_operations',

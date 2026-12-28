@@ -23,6 +23,12 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+# 窓を作り直した側（ui/main_window.py）は «import main» で «今の窓» を登録する。起動した
+# スクリプトの名前は __main__ なので、そのままだと別物として読み直され、作り直した後に
+# もう一度 MFM を起動しても窓が前に出なかった（2026-12-26）。
+if __name__ == "__main__":
+    sys.modules.setdefault("main", sys.modules["__main__"])
+
 # r146: フリーズ見張りが «止まったメインスレッドの C++ 側の呼び出し履歴» を
 # 別プロセスに取らせる時の入口（core/native_stack.py）。何も表示せずに終わる。
 if __name__ == "__main__" and "--mfm-native-stack" in sys.argv:
@@ -130,11 +136,12 @@ def _setup_error_logging():
         sys.__excepthook__(exc_type, exc_value, exc_tb)
         try:
             from core.compat import QApplication, QMessageBox
+            from core.i18n import tr
             if QApplication.instance():
                 QMessageBox.critical(
-                    None, "Maya File Manager — エラー",
-                    f"予期しないエラーが発生しました。\n\n{exc_value}\n\n"
-                    f"詳細ログ: {log_file}")
+                    None, tr("Maya File Manager — エラー", "Maya File Manager — Error"),
+                    tr("予期しないエラーが発生しました。\n\n%s\n\n詳細ログ: %s",
+                       "An unexpected error occurred.\n\n%s\n\nLog: %s") % (exc_value, log_file))
         except Exception as _e:
             _swallow(_e, "main.py:97 _hook")
 
@@ -156,10 +163,11 @@ def _report_window_error(exc):
     except OSError:
         pass
     from core.compat import QMessageBox
+    from core.i18n import tr
     QMessageBox.critical(
-        None, "Maya File Manager — 起動エラー",
-        f"マネージャーウィンドウの作成に失敗しました。\n\n{exc}\n\n"
-        f"詳細ログ: {log_file}")
+        None, tr("Maya File Manager — 起動エラー", "Maya File Manager — Startup Error"),
+        tr("マネージャーウィンドウの作成に失敗しました。\n\n%s\n\n詳細ログ: %s",
+           "Could not create the manager window.\n\n%s\n\nLog: %s") % (exc, log_file))
 
 
 def _apply_theme_from_settings(app):
@@ -171,8 +179,11 @@ def _apply_theme_from_settings(app):
     """
     mode = "dark"
     try:
+        from core import ui_scale
         from core.settings_manager import SettingsManager
-        mode = SettingsManager().get("theme", "dark")
+        _sm = SettingsManager()
+        ui_scale.set_percent(ui_scale.saved_percent(_sm))
+        mode = _sm.get("theme", "dark")
         if mode not in ("dark", "light", "system"):   # r134: system を許容
             mode = "dark"
     except Exception as _e:
@@ -252,6 +263,8 @@ def run_standalone(skip_launcher: bool = True):
     app, created = _bootstrap_pyside()
     _setup_error_logging()
     _log_env("standalone")
+    from core import autostart, standby
+    quiet = autostart.FLAG in sys.argv       # 窓を出さず、通知領域で始める
 
     # r126: **マネージャーは 1 つだけ。** 2 つ目は既に開いている方を前面に
     # 出して静かに終わる。理由は core/single_instance.py の冒頭に書いた
@@ -263,6 +276,8 @@ def run_standalone(skip_launcher: bool = True):
             from core.single_instance import SingleInstance
             _single = SingleInstance()
             if not _single.acquire():
+                if quiet:                    # Windows と同時に開始。もう開いているので、前へは出さない
+                    return
                 _single.notify_existing()
                 print("[main] 既にマネージャーが開いています。そちらを前面に出しました。")
                 return
@@ -273,12 +288,19 @@ def run_standalone(skip_launcher: bool = True):
     from core.settings_manager import SettingsManager
     sm = SettingsManager()
 
-    # UI表示言語を確定（auto=Mayaの言語モード追従 / ja / en。再起動で反映）
+    # UI表示言語を確定（system=OS の言語 / ja / en）
     from core import i18n
     i18n.init(sm)
+    from core import ui_scale
+    ui_scale.set_percent(ui_scale.saved_percent(sm))
 
+    autostart.sync(sm)                       # EXE の場所が変わっていたら、登録を書き直す
+    if quiet:
+        if not sm.get(standby.KEY, False):
+            return                           # 裏起動がオフ。残る理由が無い（登録は上で消した）
+        standby.SETTLE = autostart.Settle()
     try:
-        _win = _open_main_window(sm, maya_installation=None)
+        _win = _open_main_window(sm, maya_installation=None, quiet=quiet)
     except Exception as e:
         _report_window_error(e)
         sys.exit(1)
@@ -288,38 +310,51 @@ def run_standalone(skip_launcher: bool = True):
     if _single is not None:
         # 2 つ目が起動したら、この窓を前に出す（最小化されていても戻す）
         # r135: 捕捉した窓ではなく «今生きている窓» を見る。
-        def _raise_existing(_w=None):
-            w = active_main_window() or _win
+        def _raise_existing(granted=None):
             try:
-                # r146 後半: コンパクト中なら «コンパクトの開き方» で開く。
-                # ここで素の show() を呼ぶと、コンパクト側は «まだ畳んで
-                # いるつもり» のままなので、本体とパックが両方出たまま
-                # 止まる（ユーザー報告 2026-10-14）。状態の持ち主は
-                # CompactController 1 つに保つ。
-                c = getattr(w, "_compact_ctl", None)
-                if c is not None and c.is_active():
-                    c.expand()
-                    return
-                from core.compat import Qt as _Qt
-                w.setWindowState((w.windowState() & ~_Qt.WindowMinimized)
-                                 | _Qt.WindowActive)
-                w.show()
-                w.raise_()
-                w.activateWindow()
+                from core import win_front
+                how = win_front.bring(active_main_window() or _win)
+                import time
+                from core.log_dir import user_log_dir
+                with open(os.path.join(user_log_dir(), "mfm_launch.log"), "a", encoding="utf-8") as f:
+                    f.write("[%s pid=%d] もう一度起動された: 権利=%s 結果=%s\n"
+                            % (time.strftime("%m-%d %H:%M:%S"), os.getpid(), granted, how))
             except Exception as _e:
                 _swallow(_e, "main.py _raise_existing")
         _single.set_second_launch_handler(_raise_existing)
 
+        def _quit():
+            from ui.tray import quit_window
+            quit_window(active_main_window() or _win)
+        _single.on_quit = _quit
+
     if created:
         from core.compat import exec_app
-        sys.exit(exec_app(app))
+        try:
+            rc = exec_app(app)
+        finally:
+            standby.close()        # 待機中の Maya を残さない
+        sys.exit(rc)
 
 
-def _open_main_window(settings_manager, maya_installation=None):
-    from ui.main_window import MainWindow
-    win = MainWindow(settings_manager, maya_installation=maya_installation)
-    win.show()
-    win.raise_()
+def _open_main_window(settings_manager, maya_installation=None, quiet=False):
+    if quiet:
+        from ui.main_window import MainWindow
+        win = MainWindow(settings_manager, maya_installation=maya_installation)
+        if win._tray.keeps():
+            win._tray.enter(quiet=True)
+        else:
+            win.show()                       # 通知領域が使えない。見えないまま残さない
+        return win
+    from ui.opening_note import close_opening_note, show_opening_note
+    note = show_opening_note(settings_manager)
+    try:
+        from ui.main_window import MainWindow
+        win = MainWindow(settings_manager, maya_installation=maya_installation)
+        win.show()
+        win.raise_()
+    finally:
+        close_opening_note(note)
     return win
 
 
@@ -361,12 +396,32 @@ def show_in_maya():
     from core.maya_version import get_current_maya_version
     from core.settings_manager import SettingsManager
 
+    # 前の窓。上書き導入や MFM_RELOAD で «このモジュールの変数» が捨てられていても、
+    # Maya のメインウィンドウの下を探して見つける（2026-12-26。窓が 2 つになっていた）。
+    # 前の窓は閉じる時に設定を保存するので、設定を読む前に片付ける。
+    from ui import maya_window as _mw
+    if _mw.is_open(_maya_window_instance):
+        _mw.bring_front(_maya_window_instance)
+        return _maya_window_instance
+    parent = _mw.maya_main_window()
+    olds = _mw.existing(parent)
+    if _maya_window_instance is not None and _maya_window_instance not in olds:
+        olds.append(_maya_window_instance)      # ✕ で閉じた後の窓
+    kept = _mw.replace_existing(olds)
+    if kept is not None:
+        # ファイル処理の途中・書きかけがある。無理に消さず、前の窓を使ってもらう
+        _mw.bring_front(kept)
+        return kept
+    _maya_window_instance = None
+
     maya_ver = get_current_maya_version()
     sm = SettingsManager(maya_version=maya_ver)
 
-    # UI表示言語を確定（auto=Mayaの言語モード追従 / ja / en）
+    # UI表示言語を確定（system=Maya の言語 / ja / en）
     from core import i18n
     i18n.init(sm)
+    from core import ui_scale
+    ui_scale.set_percent(ui_scale.saved_percent(sm))
 
     # Maya 内では Maya 側の QApplication に stylesheet/palette を «当てない»
     # （Maya 全体の見た目を壊すため）。ただしウィジェット個別のスタイルが
@@ -377,34 +432,19 @@ def show_in_maya():
     except Exception as _e:
         _swallow(_e, "main.py:275 show_in_maya")
 
-    if _maya_window_instance is not None:
-        try:
-            _maya_window_instance.raise_()
-            _maya_window_instance.activateWindow()
-            return _maya_window_instance
-        except RuntimeError:
-            # C++ object deleted
-            _maya_window_instance = None
-
-    from ui.main_window import MainWindow
-    win = MainWindow(sm, maya_installation=None)
-
-    # Attempt to parent to Maya's main window for proper docking behaviour
+    from ui.opening_note import close_opening_note, show_opening_note
+    note = show_opening_note(sm, in_maya=True)
     try:
-        from maya.OpenMayaUI import MQtUtil
-        from core.compat import QWidget
-        try:
-            from PySide6.QtCore import Qt
-            from shiboken6 import wrapInstance
-        except ImportError:
-            from PySide2.QtCore import Qt
-            from shiboken2 import wrapInstance
-        maya_main_ptr = MQtUtil.mainWindow()
-        if maya_main_ptr:
-            maya_main = wrapInstance(int(maya_main_ptr), QWidget)
-            win.setParent(maya_main, win.windowFlags())
+        from ui.main_window import MainWindow
+        win = MainWindow(sm, maya_installation=None)
+    finally:
+        close_opening_note(note)
+
+    # Maya のメインウィンドウの子にする（Maya の後ろに隠れない。次に開く時に探せる）
+    try:
+        _mw.attach(win, parent)
     except Exception as _e:
-        _swallow(_e, "main.py:304 show_in_maya")
+        _swallow(_e, "main.py show_in_maya(attach)")
 
     win.show()
     win.raise_()
@@ -476,6 +516,16 @@ _REQUIRED_MODULES = [
     "core.updater",
     "core.archive_browse",
     "core.win_shell_archive",
+    # 裏起動・通知領域・Windows と同時に開始（部品は使う時に読むので、欠けても起動だけでは分からない）
+    "core.standby",
+    "core.autostart",
+    "core.win_front",
+    "plsstandby",
+    "plsstandby.host",
+    "plsstandby.files",
+    "plsstandby.win",
+    "ui.maya_standby",
+    "ui.tray",
     # DCC 連携
     "core.maya_bridge",
     "core.blender_bridge",
@@ -545,6 +595,17 @@ def _selfcheck_dcc_codes():
     return bad
 
 
+def _selfcheck_standby():
+    """裏の Maya に読ませるファイルが、この実行形態で読めるか。駄目な理由の一覧（空 = 揃っている）。"""
+    import plsstandby
+    path = os.path.join(os.path.dirname(os.path.abspath(plsstandby.__file__)), "agent.py")
+    if not os.path.isfile(path):
+        return ["not found: %s" % path]
+    with open(path, encoding="utf-8") as f:
+        compile(f.read(), path, "exec")
+    return []
+
+
 def selfcheck(out_path: str = "") -> int:
     """必要なモジュールが «この実行形態で» 全部読めるかを確かめる。
     0=すべて揃っている / 1=欠けがある（CI はここで落とす）。
@@ -585,6 +646,13 @@ def selfcheck(out_path: str = "") -> int:
         except Exception as e:
             missing.append(("integrations.providers", repr(e),
                             traceback.format_exc()))
+
+        # 裏起動: Maya が読む agent.py は «そのままのファイル» で入っている必要がある
+        try:
+            for err in _selfcheck_standby():
+                missing.append(("plsstandby/agent.py", err, ""))
+        except Exception as e:
+            missing.append(("plsstandby/agent.py", repr(e), traceback.format_exc()))
 
         # r154（2026-11-24 実機障害）: Maya へ送るコードを «この実行形態で» 実際に作って
         # 構文まで確かめる。v0.9.29 は inspect.getsource が配布版で失敗し、保存の見張りの

@@ -26,6 +26,7 @@ win.move(-5000, -5000)            # 畳んでいる間は画面の外
 win.show()
 ctl = CompactController(win, sm)
 ctl._active = True
+ctl.watch_dialogs(True)
 ctl._expanded = False
 puck = QWidget()
 puck.resize(40, 40)

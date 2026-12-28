@@ -16,11 +16,12 @@ from core.compat import (
 )
 from core.diag import swallow as _swallow
 from core.i18n import tr
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum
 from core import display_names
 
 
 def _tv():
-    from core.theme_engine import qss_vars
     return qss_vars()
 
 
@@ -37,7 +38,7 @@ class DisplayNameDialog(QDialog):
         self._rows = []            # [(実体名, QLineEdit)]
 
         self.setWindowTitle(tr("表示名の変更", "Change Display Names"))
-        self.setMinimumSize(560, 420)
+        fit_minimum(self, 560, 420)
         self._apply_theme()
         self._build_ui()
         self._load()
@@ -46,35 +47,27 @@ class DisplayNameDialog(QDialog):
     # ------------------------------------------------------------------
     def _apply_theme(self):
         self.setStyleSheet(
-            "QDialog{background:%(surface)s;}"
+            dcss("QDialog{background:%(surface)s;}"
             "QLabel{color:%(on_surface)s;}"
             "QLabel#hint{color:%(on_surface_dim)s;font-size:%(label_px)spx;}"
             "QLabel#real{color:%(on_surface_variant)s;}"
-            "QLineEdit{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:%(r_s)spx;"
-            "min-height:22px;padding:0 8px;}"
-            "QPushButton{background:%(fill_subtle)s;color:%(on_surface)s;"
-            "border:1px solid %(hairline)s;border-radius:%(r_s)spx;"
-            "min-height:26px;padding:0 14px;}"
-            "QPushButton:hover{background:%(fill_subtle_hover)s;}"
-            "QPushButton#primary{background:%(primary)s;color:%(on_primary)s;"
-            "border:none;}"
+            ""
             "QPushButton#danger{color:%(error)s;}"
-            % _tv())
+            % _tv()))
 
     def _build_ui(self):
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(dpx(12), dpx(12), dpx(12), dpx(12))
+        lay.setSpacing(dpx(8))
 
         lay.addWidget(QLabel(self._dir))
 
         # ── カラムタイトル（r119）────────────────────────────────────
         # 空なら出さない。入れるとカラム下部のバーへ «左揃えで» 出る。
         title_row = QHBoxLayout()
-        title_row.setSpacing(8)
+        title_row.setSpacing(dpx(8))
         tl = QLabel(tr("カラムタイトル", "Column title"))
-        tl.setMinimumWidth(96)
+        tl.setMinimumWidth(dpx(96))
         title_row.addWidget(tl, 0)
         self._title_edit = QLineEdit()
         self._title_edit.setPlaceholderText(
@@ -86,24 +79,23 @@ class DisplayNameDialog(QDialog):
         title_row.addWidget(self._title_edit, 1)
         lay.addLayout(title_row)
 
-        hint = QLabel(tr(
+        hint = tr(
             "右を空にすると実際の名前で表示します。"
             "ファイルのコピーやパスの扱いは常に実際の名前のままです。",
             "Leave the right side empty to show the actual name. "
-            "Paths and file operations always use the actual name."))
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
+            "Paths and file operations always use the actual name.")
 
         head = QHBoxLayout()
         head.addWidget(QLabel(tr("実際の名前", "Actual name")), 1)
-        head.addWidget(QLabel(tr("表示名", "Display name")), 1)
+        disp = QLabel(tr("表示名", "Display name"))
+        disp.setToolTip(hint)
+        head.addWidget(disp, 1)
         lay.addLayout(head)
 
         self._body = QWidget()
         self._body_lay = QVBoxLayout(self._body)
         self._body_lay.setContentsMargins(0, 0, 0, 0)
-        self._body_lay.setSpacing(4)
+        self._body_lay.setSpacing(dpx(4))
         scroll = QScrollArea()
         scroll.setWidget(self._body)
         scroll.setWidgetResizable(True)

@@ -31,6 +31,8 @@ except ImportError:  # PySide2
 
 from core import archive_browse as ab
 from core.i18n import tr
+from core.own_theme import qss_vars, qss_vars as _qv
+from core.ui_scale import Dpx, dcss, dpx, fit_minimum
 
 INNER_ROLE = Qt.UserRole + 11       # 書庫内パス（"/" 区切り）
 ISDIR_ROLE = Qt.UserRole + 12
@@ -38,41 +40,12 @@ SIZE_ROLE = Qt.UserRole + 13
 
 
 def draw_icon(kind: str, size: int = 14, color: str = ""):
-    """書庫カラムのヘッダの絵（r153、2026-11-21）。
+    """書庫カラムのヘッダの絵。kind: "close"（×）／"extract"（下向き矢印＋受け皿）。
 
-    ユーザー指摘「zip のカラムを閉じるボタンに何のアイコンも無く、閉じ方が分からない」
-    「展開と書かれていたりアイコンが無いので、そこから解凍できるとは誰も思わない」。
-    «✕» の文字はボタンの内側の余白に押し出されて消えていた（24px 幅で左右 6px の余白）。
-    フォントに頼らず線で描く。kind: "close"（×）／"extract"（下向き矢印＋受け皿）。"""
-    from core.compat import QPixmap, QPainter, QPen, QColor, QIcon
-    pm = QPixmap(size, size)
-    pm.fill(QColor(0, 0, 0, 0))
-    pt = QPainter(pm)
-    try:
-        pt.setRenderHint(QPainter.Antialiasing, True)
-        if not color:
-            from core.theme_engine import qss_vars as _qv0
-            color = _qv0()["on_surface"]
-        pen = QPen(QColor(color))
-        pen.setWidthF(max(1.5, size / 8.0))
-        pen.setCapStyle(Qt.RoundCap)
-        pt.setPen(pen)
-        m = size * 0.22
-        if kind == "close":
-            pt.drawLine(int(m), int(m), int(size - m), int(size - m))
-            pt.drawLine(int(size - m), int(m), int(m), int(size - m))
-        else:
-            cx = size / 2.0
-            pt.drawLine(int(cx), int(size * 0.12), int(cx), int(size * 0.62))
-            pt.drawLine(int(cx - size * 0.22), int(size * 0.40), int(cx), int(size * 0.62))
-            pt.drawLine(int(cx + size * 0.22), int(size * 0.40), int(cx), int(size * 0.62))
-            y = int(size * 0.86)
-            pt.drawLine(int(size * 0.14), int(size * 0.66), int(size * 0.14), y)
-            pt.drawLine(int(size * 0.14), y, int(size * 0.86), y)
-            pt.drawLine(int(size * 0.86), y, int(size * 0.86), int(size * 0.66))
-    finally:
-        pt.end()
-    return QIcon(pm)
+    ユーザー指摘 2026-11-21「閉じ方が分からない」「そこから解凍できるとは誰も思わない」
+    ので、絵は必ず出す（フォントの記号に頼らない）。"""
+    from core.line_icons import icon
+    return icon("close" if kind == "close" else "download", size, color)
 
 
 class _ElideLabel(QLabel):
@@ -174,7 +147,7 @@ def pick_extract_dest(parent, start: str, on_pick):
     dlg.setWindowTitle(tr("解凍先", "Extract to"))
     dlg.setWindowModality(Qt.NonModal)
     dlg.setAttribute(Qt.WA_DeleteOnClose, True)
-    dlg.setMinimumWidth(520)
+    fit_minimum(dlg, 520)
     edit = _DropEdit(dlg)
     edit.setObjectName("extractDest")
     edit.setText(os.path.normpath(start) if start else "")
@@ -386,7 +359,7 @@ def _extract_all(parent, archive, dest, status, own_folder=False, names=None) ->
     from ui.overwrite_guard import after_replace, ensure_writable, refresh_status
     ok_files = []
     job = _ExtractJob(archive, names, dest, own_folder)
-    title = tr("解凍中", "Extracting") + ": " + os.path.basename(archive)
+    title = tr("解凍中: %s", "Extracting: %s") % os.path.basename(archive)
 
     def work1(cb):
         job.prepare()
@@ -478,7 +451,7 @@ class ArchiveColumn(QWidget):
         self._icons = QFileIconProvider()
         self._archive = ""
         self._entries = []
-        self.setMinimumWidth(220)
+        fit_minimum(self, 220)
         self.setObjectName("mfmArchiveCol")
         self._apply_theme()
 
@@ -489,16 +462,15 @@ class ArchiveColumn(QWidget):
         hdr = QWidget(self)
         hdr.setObjectName("arcHdr")
         hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(6, 3, 3, 3)
-        hl.setSpacing(4)
+        hl.setContentsMargins(dpx(6), dpx(3), dpx(3), dpx(3))
+        hl.setSpacing(dpx(4))
         self._title = _ElideLabel(hdr)
         self._title.setObjectName("arcTitle")
         hl.addWidget(self._title, 1)
-        from core.theme_engine import qss_vars as _qv
         _ic = _qv()["on_plane_archive"]
         self._extract_btn = QToolButton(hdr)
         self._extract_btn.setObjectName("arcExtract")
-        self._extract_btn.setIcon(draw_icon("extract", 14, _ic))
+        self._extract_btn.setIcon(draw_icon("extract", 16, _ic))
         self._extract_btn.setText(tr("解凍", "Extract"))
         self._extract_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._extract_btn.setToolTip(tr("書庫の中身をフォルダへ解凍する（解凍先を選ぶ）",
@@ -507,8 +479,8 @@ class ArchiveColumn(QWidget):
         hl.addWidget(self._extract_btn, 0)
         close_btn = QToolButton(hdr)
         close_btn.setObjectName("arcClose")
-        close_btn.setIcon(draw_icon("close", 12, _ic))
-        close_btn.setFixedSize(24, 20)
+        close_btn.setIcon(draw_icon("close", 16, _ic))
+        close_btn.setFixedSize(dpx(26), dpx(25))
         close_btn.setToolTip(tr("書庫カラムを閉じる", "Close archive column"))
         close_btn.clicked.connect(self.closed.emit)
         hl.addWidget(close_btn, 0)
@@ -524,21 +496,19 @@ class ArchiveColumn(QWidget):
 
     # ------------------------------------------------------------------
     def _apply_theme(self):
-        from core.theme_engine import qss_vars
         self.setStyleSheet(
-            "#mfmArchiveCol{background:%(plane_archive)s;}"
+            dcss("#mfmArchiveCol{background:%(plane_archive)s;}"
             "QWidget#arcHdr{background:%(plane_archive_header)s;"
             "border-bottom:1px solid %(hairline)s;}"
             "QLabel#arcTitle{color:%(on_plane_archive)s;}"
             "QToolButton{background:%(fill_subtle)s;color:%(on_plane_archive)s;"
-            "border:1px solid %(hairline)s;border-radius:9px;"
-            "min-height:16px;max-height:18px;padding:0px 6px;}"
+            "border:1px solid %(hairline)s;padding:0px 8px;min-height:23px;}"
             "QToolButton:hover{background:%(fill_subtle_hover)s;}"
             "QToolButton#arcClose{padding:0px;}"
             "QColumnView{background:%(plane_archive)s;border:none;}"
             "QListView{background:%(plane_archive)s;color:%(on_plane_archive)s;"
             "border:none;border-right:1px solid %(hairline)s;}"
-            % qss_vars()
+            % qss_vars())
         )
 
     def archive_path(self) -> str:
@@ -559,8 +529,8 @@ class ArchiveColumn(QWidget):
         n_files = len([e for e in self._entries if not e.is_dir])
         note = ""
         if ab.has_encrypted(self._entries):
-            note = tr("／🔒パスワード付き（解凍不可）", " / password protected")
-        self._title.setText(tr("📦 %s（%d ファイル）%s", "📦 %s (%d files)%s")
+            note = tr("／パスワード付き（解凍不可）", " / password protected")
+        self._title.setText(tr("%s（%d ファイル）%s", "%s (%d files)%s")
                             % (name, n_files, note))
         self._title.setToolTip(self._archive)
         self._build_model()
@@ -693,7 +663,7 @@ class _ArchiveColumnView(QColumnView):
     最後のカラムが右端まで伸びる（スクロールバーは常に右端）。1 階層だけなら
     横スクロールは出ない。幅は自前で決めるので、カラムのつまみは出さない。"""
 
-    _MIN_COL = 150
+    _MIN_COL = Dpx(150)
 
     def __init__(self, parent=None):
         super().__init__(parent)

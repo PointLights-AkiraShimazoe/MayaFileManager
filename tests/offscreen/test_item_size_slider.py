@@ -62,7 +62,7 @@ def s2():
     btns = [w for w in hdr.findChildren(type(hdr.findChild(QtCore.QObject).__class__))] \
         if False else None
     from core.compat import QToolButton
-    vb = [x for x in hdr.findChildren(QToolButton) if x.text() == "▦"]
+    vb = [x for x in hdr.findChildren(QToolButton) if x.property("mfmIcon") == "grid"]
     assert vb, "表示切替ボタンが見つからない"
     state["btn"] = vb[0]
     pop = cvw.size_popup()

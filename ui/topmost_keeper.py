@@ -18,15 +18,17 @@ Windows の TOPMOST は «TOPMOST でない窓は、TOPMOST の窓より上に�
 
 やり方
 ------
-QApplication にイベントフィルタを 1 つだけ掛け、**新しく見えた最上位
-ウィンドウ** を本体と同じ TOPMOST に揃える。SetWindowPos を使うので
+本体と «自分が上げた窓» だけを見張り、手前の座を譲った時（＝別の窓が出た時）に、
+本体から出た窓を探して同じ TOPMOST に揃える。SetWindowPos を使うので
 ウィンドウは作り直されず、ちらつきも位置飛びも起きない。
+QApplication には掛けない: Maya の中では Maya の全部品の出来事が Python を通り、
+関係ない部品に触れてしまう（2026-12-26）。
 最前面表示を切った時は、本体と «自分が上げた窓» をまとめて戻す。
 """
 from core.diag import swallow as _swallow
 
-from core.compat import QObject, QTimer, QApplication, QWidget
-from core.compat import QtCore
+from core.compat import QApplication, QDialog, QObject, QTimer, QtCore, is_alive
+from ui.own_windows import child_windows
 
 
 class TopmostKeeper(QObject):
@@ -43,49 +45,37 @@ class TopmostKeeper(QObject):
         if on == self._active:
             return
         self._active = on
-        app = QApplication.instance()
-        if app is None:
-            return
         if on:
-            app.installEventFilter(self)
-            for w in self._top_levels():
-                self._lift(w)
+            self._win.installEventFilter(self)
+            self._sweep()
         else:
-            app.removeEventFilter(self)
+            self._win.removeEventFilter(self)
             for w in list(self._raised):
-                self._lift(w, False)
+                if is_alive(w):
+                    w.removeEventFilter(self)
+                    self._lift(w, False)
             self._raised = []
 
     # ── 本体 ─────────────────────────────────────────────────────
     def _top_levels(self):
-        out = []
-        try:
-            for w in QApplication.topLevelWidgets():
-                if (w is not self._win and isinstance(w, QWidget)
-                        and w.isVisible() and self._owned(w)):
-                    out.append(w)
-        except Exception as _e:
-            _swallow(_e, "ui/topmost_keeper.py _top_levels")
+        """本体から出た窓と、親の無い «確認の窓»（QMessageBox の静的関数など）。"""
+        out = child_windows(self._win)
+        m = QApplication.activeModalWidget()
+        # 親がある物は、上で見つかる自分の窓か、Maya・ほかのツールの窓
+        if isinstance(m, QDialog) and m.parent() is None and m not in out:
+            out.append(m)
         return out
 
-    def _owned(self, w) -> bool:
-        """本体から出た窓か（無関係なアプリの窓まで持ち上げない）。"""
+    def _sweep(self):
+        if not self._active or not is_alive(self._win):
+            return
         try:
-            if w is self._win:
-                return True
-            p = w.parent()
-            while p is not None:
-                if p is self._win:
-                    return True
-                p = p.parent()
-            # 親の無いダイアログ（QMessageBox の静的関数など）も対象にする。
-            # **QDialog に限る** のが大事。Maya 組込みで動いている時に
-            # «このアプリの最上位窓» を全部拾うと Maya 本体まで最前面にして
-            # しまう（ユーザーの作業環境を壊す）。
-            from core.compat import QDialog
-            return isinstance(w, QDialog)
-        except Exception:
-            return False
+            self._raised = [w for w in self._raised if is_alive(w)]
+            for w in self._top_levels():
+                if w not in self._raised:
+                    self._lift(w)
+        except Exception as _e:
+            _swallow(_e, "ui/topmost_keeper.py _sweep")
 
     def _lift(self, w, on=True):
         try:
@@ -95,25 +85,19 @@ class TopmostKeeper(QObject):
             if on:
                 if all(x is not w for x in self._raised):
                     self._raised.append(w)
+                    w.installEventFilter(self)     # この窓から出る窓も拾う
             else:
                 self._raised = [x for x in self._raised if x is not w]
         except Exception as _e:
             _swallow(_e, "ui/topmost_keeper.py _lift")
 
+    _YIELD = (QtCore.QEvent.WindowBlocked, QtCore.QEvent.WindowDeactivate)
+
     def eventFilter(self, obj, ev):
         try:
-            if self._active and ev.type() == QtCore.QEvent.Show \
-                    and isinstance(obj, QWidget) and obj.isWindow() \
-                    and obj is not self._win and self._owned(obj):
-                # Show の最中は HWND がまだ無いことがあるので次の回へ逃がす
-                QTimer.singleShot(0, lambda w=obj: self._lift_if_alive(w))
+            if self._active and ev.type() in self._YIELD:
+                # 出てくる窓の HWND がまだ無いことがあるので次の回へ逃がす
+                QTimer.singleShot(0, self._sweep)
         except Exception as _e:
             _swallow(_e, "ui/topmost_keeper.py eventFilter")
         return False
-
-    def _lift_if_alive(self, w):
-        try:
-            if w.isVisible():
-                self._lift(w)
-        except RuntimeError:
-            pass                     # 破棄済み

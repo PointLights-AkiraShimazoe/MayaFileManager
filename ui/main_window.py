@@ -28,6 +28,7 @@ from core.compat import (
     QMenuBar, QSplitter, QMessageBox, QDialog, QTimer,
 )
 from core.compat import QtCore as _QtCore
+from core.own_theme import apply_theme, apply_to_window, qss_vars, set_mode
 from core.settings_manager import SettingsManager
 from core.bookmark_manager import BookmarkManager
 from core.thumbnail_generator import ThumbnailManager
@@ -35,18 +36,21 @@ from core.maya_version import (
     MayaInstallation, find_installed_maya_versions, is_running_inside_maya,
     get_current_maya_version,
 )
-from core.maya_bridge import MayaBridge
+from core.maya_bridge import DEFAULT_PORT, MayaBridge
 from core import blender_bridge as _bl
 # r146: メニューの «開く / インポート / リファレンス» が NameError で
 # 無反応だった（r145 でネイティブダイアログをやめた時の取りこぼし）。
 from ui.dialog_util import pick_open_file, pick_directory  # noqa: F401
+from core import i18n
+from core import dcc_target as _dcc_target
 from core.i18n import tr
+from core import ui_scale
+from core.ui_scale import dcss, dpx, fit_minimum
 def _tv():
     """テーマトークン（色・形状・書体）。**遅延 import** すること。
     トップレベルで core.theme_engine から名前を取り込むと、Maya 内の
     ホットリロードや部分再読込で «partially initialized module» に当たり
     ImportError（cannot import name 'qss_vars'）になる（r82 で実害）。"""
-    from core.theme_engine import qss_vars
     return qss_vars()
 from ui.preset_editor import ReferencePresetEditor
 from ui.settings_dialog import SettingsDialog
@@ -62,6 +66,9 @@ from ui.nav_panels import (  # noqa: F401  （再エクスポート）
     HistoryPanel, QuickNavBar, _BridgeNotifier,
 )
 from ui.main_window_dcc import MainWindowDccMixin
+from ui.launch_feedback import LaunchFeedback
+from ui.maya_standby import StandbyCtl
+from ui.tray import Tray, sync_all
 
 
 class MainWindow(MainWindowDccMixin, QMainWindow):
@@ -73,6 +80,9 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._sm = settings_manager
         self._maya_inst = maya_installation
         self._inside_maya = is_running_inside_maya()
+        self._live_prefs = self._prefs_of_settings()
+        if self._inside_maya:
+            apply_to_window(self)          # Maya 全体には当てない
         self._maya_ver = (get_current_maya_version() or
                           (maya_installation.version if maya_installation else ""))
 
@@ -87,18 +97,28 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         # Sub-managers
         self._bm_mgr = BookmarkManager(self._sm)
         # スタンドアロン⇔Maya 連携（commandPort ブリッジ）
+        # 前回の番号に同じ Maya がいる時だけ、つながった状態で始める（2026-12-26）
         self._bridge = MayaBridge(
-            port=int(self._sm.get("maya_command_port", 20261) or 20261))
+            port=int(self._sm.get("maya_command_port", 0) or DEFAULT_PORT))
+        self._bridge.strict = True
+        _last = _dcc_target.load(self._sm)
+        if _last:
+            self._bridge.set_port(*_last)
         self._bridge_notify = _BridgeNotifier(self)
         self._bridge_notify.done.connect(self._on_bridge_done)
         self._bridge_notify.conn_list.connect(self._on_conn_list)
         self._bridge_notify.dcc_idle.connect(self._on_dcc_idle)   # r120
         self._bridge_notify.done_at.connect(self._on_dcc_sent_done)   # r146（2026-11-16）
         self._bridge_notify.installs.connect(self._apply_rescanned_installs)   # r146
+        self._bridge_notify.app_dir.connect(self._check_bridge_location_against_maya)
         self._conn_pids = {}   # 接続ポート → MayaのPID（識別照会で取得）
         # Blender 連携（r65）: Maya と同じプロトコル、別ポートレンジ
         self._bl_bridge = _bl.BlenderBridge(
             port=int(self._sm.get("blender_command_port", _bl.DEFAULT_PORT) or _bl.DEFAULT_PORT))
+        self._bl_bridge.strict = True
+        _last = _dcc_target.load(self._sm, "blender")
+        if _last:
+            self._bl_bridge.set_port(*_last)
         self._bl_conn_pids = {}
         self._blender_inst = None
         # ヘッダの DCC 切替（"maya" / "blender"）。共通形式の送り先にもなる
@@ -113,24 +133,26 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         )
 
         from core.version import version_string
+        from ui.maya_window import WINDOW_NAME
+        self.setObjectName(WINDOW_NAME)      # Maya の中で前の窓を探す目印（2026-12-26）
         self.setWindowTitle(
             f"Maya File Manager {version_string()}"
             + (f"  —  Maya {self._maya_ver}" if self._maya_ver else "")
         )
         # r144: 640px 下限だとエリアを縦に積んだ時に «ここから縮まない» に
         # なる（ユーザー指摘 2026-10-08）。実用に耐える最小まで下げる。
-        self.setMinimumSize(720, 360)
+        fit_minimum(self, 720, 360)
 
         self._build_ui()
         self._build_menu()
         self._install_header()      # メニュー構築後（以降 self.menuBar() を呼ばない）
-        # 2026-12-12（ユーザー指示）: 新しいリリースがあれば «ヘルプ» の右に Update ボタン
+        # 2026-12-12（ユーザー指示）: 新しいリリースがあれば、右端の歯車の左に Update ボタン
         self._update_ctl = None
         if not self._inside_maya:
             try:
                 from ui.update_ui import UpdateController
                 self._update_ctl = UpdateController(
-                    self, self._menubar, relayout=lambda: self._header_widget._relayout())
+                    self, self._action_blk, relayout=lambda: self._header_widget._relayout())
                 self._update_ctl.start()
             except Exception as _e:
                 _swallow(_e, "ui/main_window.py update controller")
@@ -168,7 +190,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._areas = []
         self._areas_split = QSplitter(Qt.Vertical, self)
         self._areas_split.setChildrenCollapsible(False)
-        self._areas_split.setHandleWidth(4)
+        self._areas_split.setHandleWidth(dpx(4))
         states = self._sm.get("browser_areas_state", None)
         if not isinstance(states, list) or not states:
             states = [None]
@@ -209,12 +231,12 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
 
         self._status_path_label = QLabel("")
         self._status_path_label.setStyleSheet(
-            "color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv())
+            dcss("color:%(on_surface_dim)s;font-size:%(label_px)spx;" % _tv()))
         sb.addWidget(self._status_path_label)
         # 2026-12-17（ユーザー指示）: 最後にクリックしたエリアの選択の情報
         self._sel_info_label = QLabel("")
         self._sel_info_label.setObjectName("mfmSelectionInfo")
-        self._sel_info_label.setStyleSheet("font-size:%(label_px)spx;" % _tv())
+        self._sel_info_label.setStyleSheet(dcss("font-size:%(label_px)spx;" % _tv()))
         # 一時メッセージ（showMessage）で隠れないよう、右側の常設欄に置く
         sb.addPermanentWidget(self._sel_info_label)
         self._sel_info_key = None
@@ -228,7 +250,9 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._sel_info_timer.timeout.connect(self._poll_selection_info)
         self._sel_info_timer.start()
 
-        sb.addPermanentWidget(QLabel(f"Maya {self._maya_ver}" if self._maya_ver else "Standalone"))
+        where = QLabel(f"Maya {self._maya_ver}" if self._maya_ver else "Standalone")
+        where.setObjectName("dim")
+        sb.addPermanentWidget(where)
 
     # ------------------------------------------------------------------
     # ブラウザエリア管理（追加・削除・並び替え・状態保存）
@@ -277,6 +301,10 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             pos = len(self._areas)
         self._areas.insert(pos, area)
         self._areas_split.insertWidget(pos, area)
+        carry = (getattr(self._sm, "_relaunch_carry", None) or {}).get("areas") or []
+        if isinstance(state, dict) and pos < len(carry):
+            from ui.relaunch_carry import seed_area
+            seed_area(area, carry[pos])
         if isinstance(state, dict):
             area.apply_state(state)
         self._refresh_area_headers()
@@ -486,7 +514,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         mb.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         # r134: メニューバーの真下の空きに «言語 / テーマ» のプルダウンを置く
         self._prefs_blk = PrefsBlock()
-        self._prefs_blk.set_values(self._sm.get("ui_language", "auto"),
+        self._prefs_blk.set_values(i18n.saved_mode(self._sm),
                                    self._sm.get("theme", "dark"))
         self._prefs_blk.language_changed.connect(self._on_language_changed)
         self._prefs_blk.theme_changed.connect(self._on_theme_changed)
@@ -527,6 +555,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         # （実機で「UIが無い＋QComboBox already deleted」になった、r68）。
         self._dcc_hdr = DccHeader(self._dcc)
         self._action_blk = ActionBlock()
+        self._action_blk.settings_requested.connect(self._open_settings)
 
         # 互換用の別名（他メソッドが参照）
         self._maya_combo = self._dcc_hdr.maya_ver
@@ -575,6 +604,11 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         # _check_bridge_location_against_maya() が拾う。
         if not self._inside_maya:
             QTimer.singleShot(3500, self._maybe_offer_maya_bridge)
+        # 裏起動（2026-12-26）。Maya の中では使わない
+        if not self._inside_maya and os.name == "nt":
+            self._launching = LaunchFeedback(self)
+            self._standby = StandbyCtl(self, self._dcc_hdr.standby_chip)
+            self._tray = Tray(self, self._standby)
 
         # クリック動作 / D&D動作
         action_map = ["open", "import", "reference", "none"]
@@ -786,23 +820,26 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
 
     def _open_dialog(self):
         path, _ = pick_open_file(
-            self, "ファイルを開く", "", "Scenes (*.ma *.mb *.blend);;All (*.*)"
+            self, tr("ファイルを開く", "Open file"), "",
+            tr("シーン (*.ma *.mb *.blend);;すべて (*.*)", "Scenes (*.ma *.mb *.blend);;All (*.*)")
         )
         if path:
             self._dcc_open(path)
 
     def _import_dialog(self):
         path, _ = pick_open_file(
-            self, "インポート", "",
-            "3D Files (*.ma *.mb *.blend *.fbx *.obj *.abc *.usd *.usda *.usdc *.gltf *.glb);;All (*.*)"
+            self, tr("インポート", "Import"), "",
+            tr("3D ファイル (%s);;すべて (*.*)", "3D Files (%s);;All (*.*)")
+            % "*.ma *.mb *.blend *.fbx *.obj *.abc *.usd *.usda *.usdc *.gltf *.glb"
         )
         if path:
             self._dcc_import(path)
 
     def _reference_dialog(self):
         path, _ = pick_open_file(
-            self, "リファレンス / リンク", "",
-            "Scenes (*.ma *.mb *.blend *.fbx);;All (*.*)"
+            self, tr("リファレンス / リンク", "Reference / Link"), "",
+            tr("シーン (*.ma *.mb *.blend *.fbx);;すべて (*.*)",
+               "Scenes (*.ma *.mb *.blend *.fbx);;All (*.*)")
         )
         if path:
             self._dcc_reference(path)
@@ -881,7 +918,10 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             combo = getattr(self, "_conn_combo", None)
             if combo is None or not combo.isEnabled() or combo.currentData() is None:
                 return None
-            return self._bridge
+            if not self._bridge.is_same():
+                return None
+            import copy
+            return copy.copy(self._bridge)       # 実行の途中で接続先を替えても、始めた時の Maya へ送る
         except Exception as _e:
             _swallow(_e, "ui/main_window.py _connected_maya_bridge")
             return None
@@ -894,6 +934,9 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         def _make():
             d = SettingsDialog(self._sm, parent=self)
             d.settings_changed.connect(self._on_settings_changed)
+            d.language_picked.connect(self._on_language_changed)
+            d.theme_picked.connect(self._on_theme_changed)
+            d.scale_picked.connect(self._on_scale_changed)
             return d
         self._show_tool_window("_settings_dlg", _make)
 
@@ -1012,8 +1055,20 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         except Exception as _e:
             _swallow(_e, "ui/main_window.py:1928 _refresh_undo_menu")
 
+    def _prefs_of_settings(self):
+        """窓を作り直さないと変わらない設定（言語・テーマ・大きさ）。"""
+        return (i18n.saved_mode(self._sm), self._sm.get("theme", "dark"),
+                ui_scale.saved_percent(self._sm))
+
     def _on_settings_changed(self):
         """Re-apply live settings to browsers and thumbnail manager."""
+        if self._prefs_of_settings() != self._live_prefs:
+            # 既定に戻した・他から書き換わった。窓を作り直せば残りの設定も効く
+            self._relaunch_ui(tr("設定を適用しています…", "Applying settings…"))
+            return
+        if getattr(self, "_standby", None) is not None:
+            self._standby.sync()       # 起動引数が変わっていれば作り直す
+            sync_all(self)
         for a in getattr(self, "_areas", []):
             try:
                 a.browser.set_max_depth(self._sm.get("column_max_depth", 4))
@@ -1222,7 +1277,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             except Exception as e:
                 QMessageBox.warning(self, label, str(e))
             return
-        if self._maya_send_or_prompt(code, label, log=(tr("開く", "Open"), path)):
+        if self._maya_send_or_prompt(code, label, log=(tr("開く", "Open"), path), opens=True):
             QTimer.singleShot(400, self._focus_connected_maya)
 
     def _open_reference_editor(self):
@@ -1246,7 +1301,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_language_changed(self, value: str):
-        if self._sm.get("ui_language", "auto") == value:
+        if i18n.saved_mode(self._sm) == value:
             return
         try:
             self._sm.set("ui_language", value)
@@ -1265,6 +1320,12 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         self._relaunch_ui(tr("テーマを適用しています…",
                              "Applying the theme…"))
 
+    def _on_scale_changed(self, value: int):
+        if ui_scale.saved_percent(self._sm) == value:
+            return
+        self._sm.set(ui_scale.KEY, int(value))
+        self._relaunch_ui(tr("大きさを適用しています…", "Applying the size…"))
+
     # ------------------------------------------------------------------
     # テーマ / 言語の «プロセスを落とさない再適用»（r135）
     # ------------------------------------------------------------------
@@ -1281,16 +1342,27 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
     def _relaunch_ui(self, note: str = ""):
         if getattr(self, "_rebuilding", False):
             return None
+        from ui import relaunch_carry as _rc
+        if _rc.busy_dialog(self):          # 道具窓が保存中。終わってから作り直す
+            QTimer.singleShot(300, lambda: self._relaunch_ui(note))
+            return None
         self._rebuilding = True
-        overlay = self._show_busy_overlay(note)
+        # 控えるのは «適用中» を出す前。出す時の processEvents に、待っていた移動が
+        # 割り込んで選択を消すことがある（2026-12-26）
+        overlay = None
         try:
+            carry = _rc.capture(self)
+            overlay = self._show_busy_overlay(note)
+            self._sm._relaunch_carry = carry      # 新しい窓のエリア生成が読む（保存はしない）
             self._close_tool_windows()
             self._persist_for_relaunch()
             self._apply_prefs_now()
             new = self._spawn_replacement()
+            _rc.restore_later(new, carry)
         except Exception as e:
             _swallow(e, "ui/main_window.py _relaunch_ui")
             self._rebuilding = False
+            self._sm._relaunch_carry = None
             if overlay is not None:
                 overlay.deleteLater()
             return None
@@ -1312,15 +1384,14 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         if not note:
             return None
         try:
-            from core.theme_engine import qss_vars
             v = qss_vars()
             ov = QWidget(self)
             ov.setObjectName("mfmBusyOverlay")
             ov.setAttribute(Qt.WA_StyledBackground, True)
             ov.setStyleSheet(
-                "#mfmBusyOverlay{background:%(surface)s;}"
+                dcss("#mfmBusyOverlay{background:%(surface)s;}"
                 "QLabel{color:%(on_surface)s;font-size:%(title_px)spx;}"
-                % dict(v, title_px=v.get("label_px", 11)))
+                % dict(v, title_px=v.get("label_px", 11))))
             lay = QVBoxLayout(ov)
             lab = QLabel(note, ov)
             lab.setAlignment(Qt.AlignCenter)
@@ -1340,6 +1411,8 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             try:
                 d = getattr(self, attr, None)
                 if d is not None:
+                    if hasattr(d, "_discard_ok"):
+                        d._discard_ok = True      # 書きかけは引き継ぐので «破棄しますか» は聞かない
                     d.close()
                     d.deleteLater()
                 setattr(self, attr, None)
@@ -1369,11 +1442,12 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             _swallow(_e, "ui/main_window.py _persist_for_relaunch(save)")
 
     def _apply_prefs_now(self):
-        """言語とテーマを «これから作るウィジェット» に効く形で適用する。"""
-        from core import i18n
-        from core.theme_engine import set_mode
+        """言語・大きさ・テーマを «これから作るウィジェット» に効く形で適用する。"""
+        before = ui_scale.factor()
+        ui_scale.set_percent(ui_scale.saved_percent(self._sm))
+        self._scale_ratio = ui_scale.factor() / before
         try:
-            i18n.set_language(self._sm.get("ui_language", "auto"))
+            i18n.set_language(i18n.saved_mode(self._sm))
         except Exception as _e:
             _swallow(_e, "ui/main_window.py _apply_prefs_now(lang)")
         mode = self._sm.get("theme", "dark")
@@ -1385,7 +1459,6 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         if self._inside_maya:
             return
         try:
-            from core.theme_engine import apply_theme
             app = QApplication.instance()
             if app is not None:
                 apply_theme(app, mode=mode)
@@ -1395,6 +1468,11 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
     def _spawn_replacement(self):
         """同じ設定で MainWindow をもう一つ作って表に出す。"""
         new = MainWindow(self._sm, maya_installation=self._maya_inst)
+        self._sm._relaunch_carry = None
+        new._resize_by_ratio(getattr(self, "_scale_ratio", 1.0),
+                             (self.width(), self.height()))
+        if self.parentWidget() is not None:      # Maya の中: 作り直しても Maya の子のまま
+            new.setParent(self.parentWidget(), new.windowFlags())
         new.show()
         new.raise_()
         new.activateWindow()
@@ -1412,7 +1490,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         blk = getattr(self, "_prefs_blk", None)
         if blk is None:
             return
-        blk.set_values(self._sm.get("ui_language", "auto"),
+        blk.set_values(i18n.saved_mode(self._sm),
                        self._sm.get("theme", "dark"))
 
     # ------------------------------------------------------------------
@@ -1644,7 +1722,9 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             opened = False
             try:
                 from core.compat import QtGui as _QG, QtCore as _QC
-                opened = bool(_QG.QDesktopServices.openUrl(_QC.QUrl(url)))
+                from core.file_operations import external_app
+                with external_app():
+                    opened = bool(_QG.QDesktopServices.openUrl(_QC.QUrl(url)))
             except Exception as _e:
                 _swallow(_e, "ui/main_window.py _report_after_zip(url)")
             if interactive:
@@ -1673,7 +1753,6 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         # （ここに手書きしていたため «v1.0» のまま取り残されていた）。
         from core.version import version_string, COPYRIGHT
         from core.compat import QDialog, QVBoxLayout, QHBoxLayout, QPushButton
-        from core.theme_engine import qss_vars
         v = qss_vars()
         body = ("Maya File Manager %s\n\n%s\nPySide2 / PySide6\n\n%s"
                 % (version_string(),
@@ -1682,8 +1761,8 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         dlg = QDialog(parent)
         dlg.setWindowTitle(tr("バージョン情報", "About"))
         lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(20, 18, 20, 14)
-        lay.setSpacing(12)
+        lay.setContentsMargins(dpx(20), dpx(18), dpx(20), dpx(14))
+        lay.setSpacing(dpx(12))
         pm = self._logo_pixmap(240)
         if pm is not None:
             # ロゴは白地。ダークでもライトでも読めるよう白いカードに載せる。
@@ -1693,13 +1772,13 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             # ロゴは «白地の上に成り立つ意匠» の絵柄なので、ダークでも白い台に載せる。
             # その «テーマによらず白» をトークン artwork_backdrop として持つ（r131）。
             holder.setStyleSheet(
-                "background:%(artwork_backdrop)s;border-radius:%(r_m)spx;"
-                "padding:10px;" % v)
+                dcss("background:%(artwork_backdrop)s;border-radius:%(r_m)spx;"
+                "padding:10px;" % v))
             lay.addWidget(holder, 0, Qt.AlignHCenter)
         txt = QLabel(body, dlg)
         txt.setAlignment(Qt.AlignHCenter)
         txt.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        txt.setStyleSheet("color:%(on_surface)s;" % v)
+        txt.setStyleSheet(dcss("color:%(on_surface)s;" % v))
         lay.addWidget(txt)
         row = QHBoxLayout()
         row.addStretch(1)
@@ -1821,6 +1900,10 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
         «見失わない» ことを最優先にする。パックを出せなかった場合は
         コンパクトを諦めて通常表示に戻す（CompactController 側で面倒を見る）。"""
         c = None
+        t = getattr(self, "_tray", None)
+        if t is not None and t.away:         # 通知領域で始めた。人が開いた時に戻す
+            t.compact_later = True
+            return
         try:
             if not self.isVisible():
                 self.show()           # ジオメトリを確定させてから畳む
@@ -1874,6 +1957,24 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
                 self.restoreState(bytes.fromhex(state), 4)
             except Exception as _e:
                 _swallow(_e, "ui/main_window.py:2007 _restore_geometry")
+
+    def _resize_by_ratio(self, ratio: float, base):
+        """大きさの設定を変えた分だけ、前の窓（base = 幅, 高さ）から広げる／縮める。
+        画面からは出さない。"""
+        if abs(ratio - 1.0) < 0.01 or self.isMaximized() or self.isFullScreen():
+            return
+        try:
+            scr = QApplication.screenAt(self.geometry().center()) or QApplication.primaryScreen()
+            av = scr.availableGeometry()
+            w = min(int(base[0] * ratio), av.width())
+            h = min(int(base[1] * ratio), av.height() - dpx(32))     # タイトルバーの分
+            if ratio > 1:                  # 元から画面より大きい窓を縮めない
+                w, h = max(w, base[0]), max(h, base[1])
+            self.resize(w, h)
+            self.move(max(av.left(), min(self.x(), av.right() + 1 - w)),
+                      max(av.top(), min(self.y(), av.bottom() + 1 - dpx(32) - h)))
+        except Exception as _e:
+            _swallow(_e, "ui/main_window.py _resize_by_ratio")
 
     def _pull_onto_screen(self, min_visible: int = 120):
         """ウィンドウが «どの画面にも十分に載っていない» なら中央へ戻す。
@@ -1942,6 +2043,11 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
             _swallow(_e, "ui/main_window.py:2017 closeEvent")
         self._save_areas_state()
         self._sm.save()
+        t = getattr(self, "_tray", None)
+        if t is not None and t.keeps():      # 裏起動がオン。終わらずに通知領域へ残る
+            event.ignore()
+            t.enter()
+            return
         # r146 後半: パックは «本体とは別の最上位ウィンドウ» なので、
         # 置き去りにするとアプリが終わらない（本体は閉じたのにプロセスが
         # 残り、次の起動が «既にいる方を前に出す» に化ける）。一緒に閉じる。

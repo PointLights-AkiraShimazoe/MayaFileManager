@@ -35,18 +35,13 @@ def t_quick_nav():
             b.click(); app.processEvents()
     assert len(d._rows) == n0 + 1, "add via button failed"
     row = d._rows[-1]
-    ups = [x for x in row.findChildren(QToolButton) if x.text() in ("▲", "▼")]
+    ups = [x for x in row.findChildren(QToolButton) if x.property("mfmIcon") in ("up", "down")]
     assert ups, "▲▼ buttons missing"
-    # グリフ幅チェック（r30 の QSS padding 回帰の検出）。mayapy オフスクリーンは
-    # Qt のフォントディレクトリが無くフォールバック字形が極端に広くなるため、
-    # 実フォントが解決できている時だけ判定する（環境依存で落とさない）。
-    fm = ups[0].fontMetrics()
+    # 絵がボタンの内側（余白を除いた幅）に収まること（r30 の QSS padding 回帰の検出）
+    # mayapy オフスクリーンはフォールバック字形が極端に広く、行ごと押し潰されるので判定しない。
     from core.compat import QtGui as _QG
-    real_font = len(_QG.QFontDatabase.families()) > 0
-    if real_font:
-        assert fm.horizontalAdvance("▲") + 8 <= ups[0].width(), "glyph clipped"
-    else:
-        print("  (font fallback: glyph width check skipped)")
+    if _QG.QFontDatabase.families():
+        assert ups[0].iconSize().width() + 8 <= ups[0].width(), (ups[0].iconSize(), ups[0].size())
     d._move_row_down(d._rows[0]); d._move_row_up(d._rows[-1]); d._remove_row(d._rows[-1])
     # r63: 新規 → 名前欄で改名 → Enter で «閉じずに» 改名が反映される
     QInputDialog.getText = staticmethod(lambda *a, **k: ("tmp_new", True))

@@ -35,6 +35,7 @@ def _bgra_icon(img):
         return None
 from ui.browser_util import _mfm_warn, _mfm_log
 from ui.browser_column_view import CappedColumnView
+from core.own_theme import qss_vars as _qv
 
 
 def _bp():
@@ -285,7 +286,7 @@ class ContextMenuMixin:
         extra = extra or {}
         if extra.get("confirm"):
             ret = QMessageBox.question(
-                self, "⎇ " + (label or tr("連携", "Integration")), extra["confirm"],
+                self, label or tr("連携", "Integration"), extra["confirm"],
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if ret != QMessageBox.Yes:
                 return
@@ -333,8 +334,9 @@ class ContextMenuMixin:
         try:
             if not directory or not _fs.isdir(directory):
                 QMessageBox.information(
-                    self, "表示名",
-                    "対象のフォルダを特定できませんでした。")
+                    self, tr("表示名", "Display Names"),
+                    tr("対象のフォルダを特定できませんでした。",
+                       "Could not determine the target folder."))
                 return
             self._column_view._open_display_name_dialog(directory)
         except Exception as e:
@@ -523,7 +525,6 @@ class ContextMenuMixin:
             arcs = []
         if arcs:
             from ui.archive_column import draw_icon, extract_archive
-            from core.theme_engine import qss_vars as _qv
             _xi = draw_icon("extract", 16, _qv()["on_surface"])
             here_act = menu.addAction(_xi, tr("ここに解凍", "Extract here"))
             here_act.triggered.connect(lambda _c=False, a=list(arcs): [

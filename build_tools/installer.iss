@@ -74,9 +74,21 @@ RestartApplications=no
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "english";  MessagesFile: "compiler:Default.isl"
 
+[CustomMessages]
+japanese.MfmDesktopIcon=デスクトップにショートカットを作成
+english.MfmDesktopIcon=Create a desktop shortcut
+japanese.MfmQuickLaunch=クイック起動バーにアイコンを追加
+english.MfmQuickLaunch=Add an icon to the Quick Launch bar
+japanese.MfmExtraTasks=追加タスク:
+english.MfmExtraTasks=Additional tasks:
+japanese.MfmUninstall=%1 をアンインストール
+english.MfmUninstall=Uninstall %1
+japanese.MfmLaunch=%1 を起動
+english.MfmLaunch=Launch %1
+
 [Tasks]
-Name: "desktopicon";     Description: "デスクトップにショートカットを作成";  GroupDescription: "追加タスク:"; Flags: unchecked
-Name: "quicklaunchicon"; Description: "クイック起動バーにアイコンを追加";    GroupDescription: "追加タスク:"; Flags: unchecked; OnlyBelowVersion: 6.1
+Name: "desktopicon";     Description: "{cm:MfmDesktopIcon}";  GroupDescription: "{cm:MfmExtraTasks}"; Flags: unchecked
+Name: "quicklaunchicon"; Description: "{cm:MfmQuickLaunch}";    GroupDescription: "{cm:MfmExtraTasks}"; Flags: unchecked; OnlyBelowVersion: 6.1
 
 [Files]
 Source: "dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -85,14 +97,18 @@ Source: "dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}";        Filename: "{app}\{#AppExeName}"
-Name: "{group}\{#AppName} をアンインストール"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:MfmUninstall,{#AppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}";  Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: quicklaunchicon
+
+[Registry]
+; «Windows と同時に開始» の登録（core/autostart.py が書く）を、アンインストールで消す
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "MayaFileManager"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 ; Windows のアイコンの覚え（キャッシュ）を作り直させる（上書きインストールで古いアイコンが残る対策）
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden nowait skipifdoesntexist
-Filename: "{app}\{#AppExeName}"; Description: "{#AppName} を起動"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "{cm:MfmLaunch,{#AppName}}"; Flags: nowait postinstall skipifsilent
 ; Manager の «Update» ボタンからの更新（/SILENT /MFMRELAUNCH=1）では、入れ終わったら起動し直す（2026-12-12）
 Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: MfmRelaunch
 
@@ -138,22 +154,43 @@ begin
   end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// 起動中の Manager を終わらせる。入れる時と、消す時の両方で使う
+function MfmClose(): Boolean;
 var
   ResultCode: Integer;
 begin
-  Result := '';
-  if not MfmIsRunning() then
+  Result := not MfmIsRunning();
+  if Result then
+    Exit;
+  // 0) «終わって» と伝える。裏起動がオンだと、窓を閉じる要求では通知領域に残る（2026-12-28）。
+  //    裏で待っている Maya も Manager が閉じる。前の版はこの言葉を知らず、何もしない
+  Exec(ExpandConstant('{cmd}'), '/C "echo quit> \\.\pipe\MayaFileManager-%USERNAME%"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := MfmWaitGone(8);
+  if Result then
     Exit;
   // 1) 普通に閉じる（ウィンドウを閉じる要求。設定はここで保存される）
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#AppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if MfmWaitGone(8) then
+  Result := MfmWaitGone(8);
+  if Result then
     Exit;
-  // 2) 応答が無ければ強制終了（子プロセスごと）
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#AppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  if MfmWaitGone(5) then
+  // 2) 応答が無ければ強制終了。/T は付けない（Manager から起動した、人が使っている Maya まで終わる）。
+  //    裏で待っている Maya は、Manager がいなくなったのを見て自分で閉じる
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := MfmWaitGone(5);
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  MfmClose();
+  Result := True;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if MfmClose() then
     Exit;
-  // 3) それでも残っていれば先へ進ませない（固まったまま待たせない）
+  // それでも残っていれば先へ進ませない（固まったまま待たせない）
   if ActiveLanguage = 'japanese' then
     Result := 'Maya File Manager を終了できませんでした。タスクマネージャーで MayaFileManager.exe を終了してから、もう一度インストールしてください。'
   else

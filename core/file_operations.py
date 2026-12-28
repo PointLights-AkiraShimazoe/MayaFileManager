@@ -235,7 +235,7 @@ def copy_items(src_paths: List[str], dst_dir: str,
             sreal = _real(p)
             if dreal == sreal or dreal.startswith(sreal.rstrip("\\/") + os.sep):
                 raise FileOperationError(
-                    "フォルダを自分の中へはコピーできません: %s" % os.path.basename(p))
+                    tr("フォルダを自分の中へはコピーできません: %s", "Cannot copy a folder into itself: %s") % os.path.basename(p))
     # r146: 分母は «中身も含めた件数»（フォルダ 1 つでも中身の数だけ刻む）
     counted = [0]
 
@@ -676,7 +676,7 @@ def duplicate_items(specs, progress_cb=None, results=None,
     for src, dst in specs:
         s, d = Path(src), Path(dst)
         if d.exists():
-            raise FileOperationError(f"既に存在します: {d}")
+            raise FileOperationError(tr("既に存在します: %s", "Already exists: %s") % d)
         try:
             if s.is_dir() and not s.is_symlink():
                 _copy_tree_progress(str(s), str(d), prog.tick)
@@ -689,7 +689,7 @@ def duplicate_items(specs, progress_cb=None, results=None,
         except (FileOperationError, OperationCancelled):
             raise
         except Exception as e:
-            raise FileOperationError(f"複製に失敗: {s} → {e}") from e
+            raise FileOperationError(tr("複製に失敗: %s → %s", "Could not duplicate: %s → %s") % (s, e)) from e
     return results
 
 
@@ -733,9 +733,9 @@ def _rmtree_force(path: str):
 def _delete_reason(e: Exception) -> str:
     """失敗理由を人が読める短文に（ダイアログ表示用）。"""
     if isinstance(e, PermissionError):
-        return "アクセス拒否（Maya 等で開いている／権限なし）"
+        return tr("アクセス拒否（Maya 等で開いている／権限なし）", "access denied (open in Maya etc., or no permission)")
     if isinstance(e, OSError) and getattr(e, "winerror", None) == 32:
-        return "他のプロセスが使用中"
+        return tr("他のプロセスが使用中", "in use by another process")
     return str(e) or e.__class__.__name__
 
 
@@ -992,7 +992,7 @@ def normalize_for_shell(path: str) -> str:
         return path
 
 
-class _ChildEnv:
+class external_app:
     """外のアプリを起動する間だけ、配布版（exe）が自分用に足した環境変数を外す
     （r154、実機 2026-11-24「Failed to remove temporary directory: …\\_MEIxxxx」）。
 
@@ -1001,11 +1001,15 @@ class _ChildEnv:
     （%TEMP%\\_MEIxxxx）を指しているため、Qt を使うアプリは Manager 同梱の別版の
     Qt を読み込み得る（動作がおかしくなる・Manager を閉じても展開先が消せない）。
     ShellExecute には環境を渡せないので、呼ぶ間だけこのプロセスの環境から外す。
-    Maya / Blender の起動と同じ判断（core.maya_version.strip_frozen_env）を使う。"""
+    Maya / Blender の起動と同じ判断（core.maya_version.strip_frozen_env）を使う。
+    «DLL を探す場所» も同じ間だけ既定に戻す（core/child_launch.py、2026-12-26）。"""
 
     def __enter__(self):
         import sys
+        from core.child_launch import external_launch
         self._saved = None
+        self._dll = external_launch()
+        self._dll.__enter__()
         if not getattr(sys, "frozen", False):
             return self
         try:
@@ -1019,10 +1023,11 @@ class _ChildEnv:
                 if os.environ.get(k) != v:
                     os.environ[k] = v
         except Exception as _e:
-            _swallow(_e, "core/file_operations.py _ChildEnv")
+            _swallow(_e, "core/file_operations.py external_app")
         return self
 
     def __exit__(self, *_a):
+        self._dll.__exit__(None, None, None)
         if self._saved is None:
             return False
         try:
@@ -1033,7 +1038,7 @@ class _ChildEnv:
                 if os.environ.get(k) != v:
                     os.environ[k] = v
         except Exception as _e:
-            _swallow(_e, "core/file_operations.py _ChildEnv restore")
+            _swallow(_e, "core/file_operations.py external_app restore")
         return False
 
 
@@ -1097,7 +1102,7 @@ def open_with_default_app(path: str):
     system = platform.system()
     path = normalize_for_shell(path)
     try:
-        with _ChildEnv():                 # r154: 開くアプリに Manager の展開先を渡さない
+        with external_app():                 # r154: 開くアプリに Manager の展開先を渡さない
             if system == "Windows":
                 if not _windows_shell_open(path):
                     os.startfile(path)    # 最後の退避路
@@ -1247,7 +1252,7 @@ def reveal_in_explorer(path: str):
             raise FileOperationError(
                 "Cannot reveal %s: path not found" % path)
     try:
-        with _ChildEnv():                 # r154: エクスプローラーにも展開先を渡さない
+        with external_app():                 # r154: エクスプローラーにも展開先を渡さない
             if system == "Windows":
                 target = os.path.normpath(str(p if select else p.parent))
                 # ドライブ直下（D:\）のように末尾が \ だと、"D:\" の \" が

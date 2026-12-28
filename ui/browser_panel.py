@@ -7,6 +7,8 @@ r110 でモジュールを分割した。旧 browser_panel.* の名前は互換�
 ここで再エクスポートしているので、既存の import は変更不要。"""
 from core.diag import swallow as _swallow  # r112
 from core.i18n import tr  # r118: モジュールレベルで提供（ローカル import 不要）
+from core.line_icons import face
+from core.ui_scale import dcss, dpx
 
 import os
 from core import fast_stat as _fs  # r146: UI スレッドで待たない stat
@@ -26,6 +28,7 @@ from core.file_operations import (
     open_with_default_app, resolve_windows_shortcut,
 )
 from core.thumbnail_generator import ThumbnailManager
+from ui.elide_combo import ElideCombo
 
 from ui.browser_util import (  # noqa: F401  （再エクスポート）
     _time_mod, _MFM_FREEZE_LOG, _safe_file_path, _SafeIconProvider,
@@ -34,7 +37,7 @@ from ui.browser_util import (  # noqa: F401  （再エクスポート）
 )
 from ui.browser_delegates import (  # noqa: F401  （再エクスポート）
     ThumbnailDelegate, _P4_BADGE_PNG, _badge_pixmap, _badge_kind,
-    _INTEG_RESULT_CONNECTED, _on_integration_action_finished, _badge_tooltip,
+    connect_action_results, _on_integration_action_finished, _badge_tooltip,
     StatusBadgeDelegate,
 )
 from ui.browser_models import (  # noqa: F401  （再エクスポート）
@@ -84,6 +87,8 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
 
     def __init__(self, settings_manager, thumb_manager: ThumbnailManager, parent=None):
         super().__init__(parent)
+        from ui.own_windows import add_panel
+        add_panel(self)
         _mfm_log("=== BrowserPanel init (build: r110 split 2026-10-01) ===")
         _mfm_timeline("BrowserPanel init (r110)")
         try:
@@ -137,7 +142,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         self.setObjectName("mfmBrowserPanel")
         self.setAttribute(Qt.WA_StyledBackground, True)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(dpx(4), dpx(4), dpx(4), dpx(4))
         layout.setSpacing(0)
 
         # ── Toolbar ──────────────────────────────────────────────────
@@ -145,47 +150,37 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         toolbar.setObjectName("mfmBrowserToolbar")
         toolbar.setFrameShape(QFrame.NoFrame)
         tb_layout = QHBoxLayout(toolbar)
-        tb_layout.setContentsMargins(4, 4, 4, 4)
-        tb_layout.setSpacing(4)
+        tb_layout.setContentsMargins(dpx(4), dpx(4), dpx(4), dpx(4))
+        tb_layout.setSpacing(dpx(4))
 
         # Up / back / forward
         # 「◀▶▲」だとカラム移動と誤読される、との指摘によりモチーフ変更:
         #   上の階層 = 左矢印(←) / 戻る = Undo(↶) / 進む = Redo(↷)
         # 並び順も [上へ][戻る][進む] に変更（ドライブセレクタはパス欄の左隣へ）。
-        # Mercury: ピルボタン＋ヘアライン境界（ホバーは面をわずかに明るく）
-        from core.theme_engine import qss_vars
-        _nav_style = (
-            "QToolButton{"
-            "  background:%(fill_subtle)s; color:%(on_surface)s;"
-            "  border:1px solid %(hairline)s; border-radius:15px;"
-            "  font-size:19px; font-weight:%(w_strong)s; padding:0px 0px 3px 0px;"
-            "}"
-            "QToolButton:hover{ background:%(fill_subtle_hover)s;"
-            "  border-color:%(hairline_strong)s; }"
-            "QToolButton:pressed{ background:%(fill_subtle_pressed)s; }"
-            "QToolButton:disabled{ color:%(on_surface_dim)s; background:%(overlay_fill)s;"
-            "  border-color:%(hairline)s; }"
-            % qss_vars()
-        )
+        # 見た目は共通のアイコンボタン（30 の角・中の絵 18）
         from core.i18n import tr as _tr
+        from ui.dcc_header import keep_width
         for icon_text, tip, slot in [
             ("←", _tr("上の階層へ", "Up one level"), self._go_up),
             ("↶", _tr("前のディレクトリへ戻る", "Back"), self._go_back),
             ("↷", _tr("先のディレクトリへ進む", "Forward"), self._go_forward),
         ]:
             btn = QToolButton()
-            btn.setText(icon_text)
+            face(btn, icon_text)
             btn.setToolTip(tip)
-            btn.setFixedSize(36, 30)
+            btn.setFixedSize(dpx(30), dpx(30))
+            keep_width(btn, 28)
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet(_nav_style)
             btn.clicked.connect(slot)
             tb_layout.addWidget(btn)
 
         # Drive selector（パス欄の左隣）
-        self._drive_combo = QComboBox()
-        self._drive_combo.setFixedWidth(80)
-        self._drive_combo.currentTextChanged.connect(self._on_drive_changed)
+        self._drive_combo = ElideCombo()
+        self._drive_combo.setFixedWidth(dpx(80))
+        # r166: 今いるドライブを選び直した時も天辺へ行く（currentTextChanged は
+        # «変わった時» しか来ない）。activated は人が選んだ時だけ来る。
+        self._drive_combo.activated.connect(
+            lambda _i=0: self._on_drive_changed(self._drive_combo.currentText()))
         tb_layout.addWidget(self._drive_combo)
         self._refresh_drives()
 
@@ -330,18 +325,18 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         # （Quick Look 用イベントフィルタは _build_ui 末尾で両ビューに設置）
         self._thumb_view.setViewMode(QListView.IconMode)
         self._thumb_view.setResizeMode(QListView.Adjust)
-        self._thumb_view.setSpacing(4)
+        self._thumb_view.setSpacing(dpx(4))
         # r146: 項目の大きさは揃っている（並べ直しで全項目に data() を
         # 聞かせない。理由は browser_column_view.createColumn）
         self._thumb_view.setUniformItemSizes(True)
         self._thumb_delegate = ThumbnailDelegate(
             self._thumb_mgr,
-            self._sm.get("thumbnail_size", 128)
+            dpx(self._sm.get("thumbnail_size", 128))
         )
         self._thumb_view.setItemDelegate(self._thumb_delegate)
         self._thumb_view.setGridSize(QSize(
-            self._sm.get("thumbnail_size", 128) + 16,
-            self._sm.get("thumbnail_size", 128) + 32
+            dpx(self._sm.get("thumbnail_size", 128)) + dpx(16),
+            dpx(self._sm.get("thumbnail_size", 128)) + dpx(32)
         ))
         self._thumb_view.activated.connect(self._on_item_activated)
         self._thumb_view.clicked.connect(self._on_item_clicked)
@@ -489,10 +484,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             _mgr.start(bool(self._sm.get("integrations_enabled", True)))
             # 操作結果の通知は «プロセスで1回だけ» 接続（エリアが複数あっても
             # ダイアログを重複表示しない。受け手はモジュール関数）
-            global _INTEG_RESULT_CONNECTED
-            if not _INTEG_RESULT_CONNECTED:
-                _mgr.action_finished.connect(_on_integration_action_finished)
-                _INTEG_RESULT_CONNECTED = True
+            connect_action_results(_mgr)
             self._start_integration_auto_refresh(_mgr)
         except Exception as _e:
             # r121: **黙って無効にしない。** 以前はここで握り潰していたため、
@@ -741,7 +733,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             return
         if url_kind == "file":
             path = url_value
-        path = os.path.normpath(path)
+        path = self._norm_nav(path)
         # r120: **副作用はここでは起こさない。** 入力が «ファイル» だった場合は
         # 関連付けられたプログラムで開くだけで、カラムは一切動かさない
         # （ユーザー指示 2026-10-04）。選択の解除や平坦カラムを閉じる処理を
@@ -750,6 +742,15 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         self._pending_nav = (path, add_to_history)
         self.status_message.emit(tr("確認中: %s", "Checking: %s") % path)
         self._prober.probe(path)
+
+    @staticmethod
+    def _norm_nav(path: str) -> str:
+        """移動先の表記を揃える。«D:» だけなら «D:\\»（天辺）にする（r166。Windows では
+        «D:» は «D: の今の作業フォルダ» という別の意味になる）。"""
+        p = os.path.normpath(path)
+        if len(p) == 2 and p[1] == ":" and os.sep == "\\":
+            p += os.sep
+        return p
 
     def _navigate_typed(self):
         """アドレス欄で Enter（r147、ユーザー報告 2026-11-30）。
@@ -771,17 +772,21 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             self._restore_addr_bar()
             return
         kind, _v = classify_url(text)
-        if kind is None and self._current_path and not os.path.isabs(text) \
+        # «/» «\\foo» は Windows では «今いるドライブの天辺から»（r166。Python の版で
+        # isabs の答えが違い、3.12 では Manager を起動したドライブになっていた）
+        from_top = os.sep == "\\" and text[:1] in ("/", "\\")
+        if kind is None and self._current_path \
+                and (from_top or not os.path.isabs(text)) \
                 and not os.path.splitdrive(text)[0] \
                 and not text.startswith(("\\\\", "//", "~")):
             text = os.path.join(self._current_path, text)
         if kind is None:
             text = os.path.expanduser(text)
             try:
-                invalidate_cache(os.path.normpath(text))
+                invalidate_cache(self._norm_nav(text))
             except Exception as _e:
                 _swallow(_e, "ui/browser_panel.py _navigate_typed(cache)")
-        self._typed_nav = os.path.normpath(text) if kind is None else None
+        self._typed_nav = self._norm_nav(text) if kind is None else None
         # r157（ユーザー報告 2026-12-21「win パスだと出来ない。/ に置き換えたら開けた」）:
         # 日本語の文書やチャットから写したパスは、区切りが «\\» ではなく円記号
         # （¥ U+00A5・全角 ￥ U+FFE5）や全角の ＼（U+FF3C）になっていることがある
@@ -793,7 +798,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         if kind is None and os.name == "nt":
             alt = _yen_to_sep(text)
             if alt != text:
-                self._typed_alt = os.path.normpath(alt)
+                self._typed_alt = self._norm_nav(alt)
         self._navigate(text)
 
     def _restore_addr_bar(self):
@@ -906,16 +911,19 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
     def _open_url(self, url: str):
         """URL を既定のブラウザで開く（r146）。表示（カラム・アドレス欄）は動かさない。"""
         ok = False
+        from core.file_operations import external_app
         try:
             from core.compat import QUrl
             from core.compat import QtGui as _QtGui
-            ok = bool(_QtGui.QDesktopServices.openUrl(QUrl(url)))
+            with external_app():
+                ok = bool(_QtGui.QDesktopServices.openUrl(QUrl(url)))
         except Exception as _e:
             _swallow(_e, "ui/browser_panel.py _open_url(Qt)")
         if not ok:
             try:
                 import webbrowser
-                ok = bool(webbrowser.open(url))
+                with external_app():
+                    ok = bool(webbrowser.open(url))
             except Exception as _e:
                 _swallow(_e, "ui/browser_panel.py _open_url(webbrowser)")
         self.status_message.emit(
@@ -1317,6 +1325,9 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         対象 index が有効で子情報が読める状態なら到達扱いで仕上げる。
         （シンボリックリンク/ジャンクションを«2回目以降»に開く時、モデルが
         キャッシュ済みでシグナルが来ない事象への対策。EXE版で実際に発生）"""
+        from core.compat import is_alive
+        if not is_alive(self) or not is_alive(getattr(self, "_column_view", None)):
+            return                       # 待つ間に窓が閉じた
         if not self._pending_current:
             return
         try:
@@ -1640,12 +1651,12 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
                     self._drive_combo.count() - 1)
                 if model_item is not None:
                     model_item.setEnabled(False)
-        if current:
-            for i in range(self._drive_combo.count()):
-                if self._drive_combo.itemData(i) == current:
-                    self._drive_combo.setCurrentIndex(i)
-                    break
+        # 前の選択が無ければ空にする（先頭の A:\ を «今のドライブ» に見せない）
+        self._drive_combo.setCurrentIndex(
+            self._drive_combo.findData(current) if current else -1)
         self._drive_combo.blockSignals(False)
+        # 一覧より先に場所が決まっていることがあるので、今の場所へ合わせ直す（2026-12-26）
+        self._sync_drive_combo(self._current_path or "")
 
     def _on_drive_changed(self, drive: str):
         root = self._drive_combo.currentData() or drive
@@ -2051,15 +2062,15 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
                                 exclude_norm=None):
         """Splitter上の補助ビューを、カラムビュー直後へ詰めて表示する。"""
         try:
-            total = max(self._view_stack.width(), 700)
+            total = max(self._view_stack.width(), dpx(700))
             main_w = self._inline_column_base_width(total, exclude_norm)
-            inline_w = min(max(int(preferred_width), 220), total - main_w)
-            if inline_w < 220:
-                inline_w = min(260, int(total * 0.35))
-                main_w = max(240, total - inline_w)
+            inline_w = min(max(int(preferred_width), dpx(220)), total - main_w)
+            if inline_w < dpx(220):
+                inline_w = min(dpx(260), int(total * 0.35))
+                main_w = max(dpx(240), total - inline_w)
             # 平坦カラムは «次のカラム» らしくカラム幅程度にし、
             # 余りは末尾スペーサー（空き背景）へ渡す
-            inline_w = max(240, min(int(preferred_width), max(240, total - main_w)))
+            inline_w = max(dpx(240), min(int(preferred_width), max(dpx(240), total - main_w)))
             sizes = [0] * self._view_stack.count()
             sizes[0] = main_w
             used = main_w
@@ -2068,8 +2079,8 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
                 try:
                     ci = self._view_stack.indexOf(c)
                     if ci >= 0 and c.isVisible():
-                        sizes[ci] = 190
-                        used += 190
+                        sizes[ci] = dpx(190)
+                        used += dpx(190)
                 except Exception as _e:
                     _swallow(_e, "ui/browser_panel.py:1348 _set_inline_panel_sizes")
             sizes[inline_index] = inline_w
@@ -2339,10 +2350,11 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             _swallow(_e, "ui/browser_panel.py:1431 _apply_item_size_to_views")
         if mode not in (None, "thumb"):
             return
+        px = dpx(px)                   # 保存は 100% の時の値
         try:
             self._thumb_view.setIconSize(QSize(px, px))
             self._thumb_view.setGridSize(
-                QSize(px + 18, px + ThumbnailDelegate._TEXT_H + 8))
+                QSize(px + dpx(18), px + ThumbnailDelegate._TEXT_H + dpx(8)))
             if self._thumb_mgr is not None:
                 self._thumb_delegate = ThumbnailDelegate(
                     self._thumb_mgr, px, self._thumb_view,
@@ -2376,7 +2388,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             col_w = 320
             for v in self._column_view.findChildren(QListView):
                 if v.isVisible() and v.model() is not None and v.width() > 1:
-                    col_w = max(260, v.width() + 20)
+                    col_w = max(dpx(260), v.width() + dpx(20))
             self._set_inline_panel_sizes(
                 self._view_stack.indexOf(self._archive_col), col_w)
             # r153: カラムビューが縮んでも、zip を選んだカラムを隠さない
@@ -2407,7 +2419,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             try:
                 for v in self._column_view.findChildren(QListView):
                     if v.isVisible() and v.model() is not None and v.width() > 1:
-                        col_w = max(260, v.width() + 20)
+                        col_w = max(dpx(260), v.width() + dpx(20))
             except Exception as _e:
                 _swallow(_e, "ui/browser_panel.py:1497 _on_flat_request")
             # リサイズは1回だけ行う（多段リサイズは視点が飛ぶ＝揺れの原因）。
@@ -2423,7 +2435,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
                         self._flat_col._proxy.rowCount(), self._flat_col.width()))
             # 結果をステータスバーに必ず出す（動作したかどうかを画面上で判断できる）
             self.status_message.emit(
-                "平坦表示: %d フォルダ → %d ファイル"
+                tr("平坦表示: %d フォルダ → %d ファイル", "Flat view: %d folders → %d files")
                 % (len(dirs), self._flat_col._proxy.rowCount()))
             # 複数選択時: パス欄は «選択の直前のディレクトリ» まで表示
             if len(dirs) >= 2:
@@ -2649,7 +2661,8 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             return          # 判定中に別の場所へ移動していた
         _mfm_log("current path gone(async): %s -> %s" % (checked_path, dest))
         self.status_message.emit(
-            "表示中のフォルダが無くなったため、%s へ移動しました" % dest)
+            tr("表示中のフォルダが無くなったため、%s へ移動しました",
+               "The folder on screen is gone; moved to %s") % dest)
         # r146: 移動先が «すぐ上の親» で、その親のカラムが既に出ているなら
         # カラムを組み直さず、消えたフォルダのカラムを閉じて親に戻るだけにする
         # （ユーザー報告 2026-10-15「フォルダを削除したら、カラムが一度左に
@@ -2677,7 +2690,8 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             return False
         _mfm_log("current path gone: %s -> %s" % (cur, dest))
         self.status_message.emit(
-            "表示中のフォルダが無くなったため、%s へ移動しました" % dest)
+            tr("表示中のフォルダが無くなったため、%s へ移動しました",
+               "The folder on screen is gone; moved to %s") % dest)
         self.navigate_to(dest)
         return True
 
@@ -2700,6 +2714,35 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
             if left > 0:
                 QTimer.singleShot(100, lambda: attempt(left - 1))
         attempt(tries)
+
+    def select_paths_when_visible(self, paths, ticks: int = 30):
+        """窓の作り直し後に、前の選択を戻す（複数可）。
+
+        移動の直後は見た目の自己修復（_force_column_rebuild、最長 2.6 秒後）が選択を
+        消すことがあるので、しばらく見て «何も選ばれていない» 時だけ戻す。
+        人が選んだ後は何もしない。"""
+        want = [p for p in (paths or []) if p]
+        cv = self._column_view
+        here = os.path.normcase(os.path.normpath(os.path.dirname(want[0]))) if want else ""
+
+        def tick(left):
+            try:
+                if not want or cv._mfm_user_selected:
+                    return
+                below = [p for p in self._get_selected_paths() if os.path.normcase(
+                    os.path.normpath(p)).startswith(here.rstrip(os.sep) + os.sep)]
+                found = [i for i in (cv._proxy_index_for_path(p) for p in want) if i.isValid()]
+                if not below and found and self._select_path_now(want[0]):
+                    QISM = _QtCore.QItemSelectionModel
+                    for m in cv._all_selection_models():
+                        for i in found:
+                            m.select(i, QISM.Select | QISM.Rows)
+                    self.selection_changed.emit(want)
+            except RuntimeError:
+                return                        # 窓が閉じた
+            if left > 0:
+                QTimer.singleShot(150, lambda: tick(left - 1))
+        tick(ticks)
 
     def _select_path_now(self, path: str) -> bool:
         """path を «今» 選択できるなら選択して True。まだ出ていなければ False。"""
@@ -2870,7 +2913,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         self._on_reference = cb
 
     def set_dnd_callback(self, cb):
-        """DCC（Maya/Blender）へのD&D検出時コールバック cb(action, paths, app) を
+        """DCC（Maya/Blender）へのD&D検出時コールバック cb(action, paths, app, pid) を
         登録し、カラムビューのドロップ検出を有効化する。"""
         self._dnd_callback = cb
         self._column_view._maya_drop_cb = self._handle_maya_drop
@@ -2887,7 +2930,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         """右クリックの追加項目 fn(paths) -> {"tools": [(名前, cb, ヒント)], "user": [...]}（2026-12-16）。"""
         self._extra_menu_provider = fn
 
-    def _handle_maya_drop(self, paths, app: str = "maya"):
+    def _handle_maya_drop(self, paths, app: str = "maya", pid: int = 0):
         """Maya/Blender のウィンドウへD&Dされた → 設定されたD&D動作を実行する。
         r90: Maya へ落とした .py / .mel は «Maya と同じくスクリプトとして実行»
         （install.py 等。ブリッジ経由なので Manager は固まらない）。"""
@@ -2902,10 +2945,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
                          in (".py", ".mel")) else others).append(p)
 
         def _call(act, ps):
-            try:
-                cb(act, ps, app)
-            except TypeError:
-                cb(act, ps)
+            cb(act, ps, app, pid)
         if scripts:
             _call("run_script", scripts)
         if others and action != "none":
@@ -2930,7 +2970,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
 
     def set_thumb_size(self, size: int):
         self._thumb_delegate._thumb_size = size
-        self._thumb_view.setGridSize(QSize(size + 16, size + 32))
+        self._thumb_view.setGridSize(QSize(size + dpx(16), size + dpx(32)))
         self._thumb_view.setItemDelegate(self._thumb_delegate)
         self._thumb_mgr.set_thumb_size(size)
         self._sm.set("thumbnail_size", size)

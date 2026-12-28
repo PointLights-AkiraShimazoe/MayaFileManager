@@ -18,6 +18,8 @@ from core.compat import (
     QPushButton, QCheckBox, QStackedWidget, QWidget, QTextEdit,
 )
 from core.i18n import tr
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum
 from core.file_operations import default_copy_name, apply_replace_name
 
 
@@ -32,7 +34,7 @@ class DuplicateDialog(QDialog):
         self._dest_dir = os.path.normpath(dest_dir) if dest_dir else ""
         self.setWindowTitle(tr("高度なコピー", "Advanced Copy") if self._dest_dir
                             else tr("複製", "Duplicate"))
-        self.setMinimumWidth(520)
+        fit_minimum(self, 520)
         from ui.dialog_util import apply_window_buttons as _awb
         _awb(self)   # r146: ✕ を必ず押せる状態にする
         self._build()
@@ -41,8 +43,8 @@ class DuplicateDialog(QDialog):
     # ── UI ─────────────────────────────────────────────────────────────
     def _build(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(dpx(12), dpx(10), dpx(12), dpx(10))
+        root.setSpacing(dpx(8))
 
         # モード切替（r146: 本物のスイッチ。文字だけの ON/OFF ボタンだった）
         # r146（ユーザー指示 2026-10-16）: 呼び名は «一括リネーム»（複製しながら
@@ -74,13 +76,13 @@ class DuplicateDialog(QDialog):
         page_name = QWidget()
         grid = QGridLayout(page_name)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(6)
+        grid.setHorizontalSpacing(dpx(8))
+        grid.setVerticalSpacing(dpx(6))
         page_rep = QWidget()
         grid_r = QGridLayout(page_rep)
         grid_r.setContentsMargins(0, 0, 0, 0)
-        grid_r.setHorizontalSpacing(8)
-        grid_r.setVerticalSpacing(6)
+        grid_r.setHorizontalSpacing(dpx(8))
+        grid_r.setVerticalSpacing(dpx(6))
         # 名前モード
         self._name_label = QLabel(tr("複製物の名前:", "Name:"))
         self._name_edit = QLineEdit()
@@ -99,9 +101,9 @@ class DuplicateDialog(QDialog):
         grid.addWidget(self._name_edit, 0, 1)
         grid.setRowStretch(1, 1)             # 余った高さは下に逃がす
         # Replace モード
-        self._search_label = QLabel("Search:")
+        self._search_label = QLabel(tr("検索:", "Search:"))
         self._search_edit = QLineEdit()
-        self._replace_label = QLabel("Replace:")
+        self._replace_label = QLabel(tr("置換:", "Replace:"))
         self._replace_edit = QLineEdit()
         for e in (self._search_edit, self._replace_edit):
             e.textChanged.connect(self._update_preview)
@@ -134,9 +136,9 @@ class DuplicateDialog(QDialog):
         self._preview.setReadOnly(True)
         self._preview.setFrameShape(QTextEdit.NoFrame)
         self._preview.setLineWrapMode(QTextEdit.NoWrap)
-        self._preview.setMinimumHeight(96)
-        self._preview.setMaximumHeight(320)
-        self._preview.setStyleSheet("QTextEdit#mfmDupPreview{background:transparent;}")
+        self._preview.setMinimumHeight(dpx(96))
+        self._preview.setMaximumHeight(dpx(320))
+        self._preview.setStyleSheet(dcss("QTextEdit#mfmDupPreview{background:transparent;}"))
         root.addWidget(self._preview, 1)
 
         btns = QHBoxLayout()
@@ -228,7 +230,6 @@ class DuplicateDialog(QDialog):
     @staticmethod
     def _ok_color() -> str:
         try:
-            from core.theme_engine import qss_vars
             return qss_vars()["success"]
         except Exception:
             return "palette(highlight)"

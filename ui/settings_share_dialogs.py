@@ -7,6 +7,7 @@ import os
 
 from core.diag import swallow as _swallow
 from core.i18n import tr
+from core.ui_scale import dpx
 from core import settings_share as ss
 from ui.dialog_util import apply_window_buttons
 from core.compat import (
@@ -33,11 +34,11 @@ class ExportDialog(QDialog):
         self.setObjectName("mfmExportSettings")
         apply_window_buttons(self)       # ✕ を押せるように（r146）
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(6)
+        lay.setContentsMargins(dpx(10), dpx(10), dpx(10), dpx(10))
+        lay.setSpacing(dpx(6))
 
         prof = ss.ProfileStore(sm).active()
-        self.main_cb = QCheckBox(tr("メイン", "Main") + "  (%s)" % prof)
+        self.main_cb = QCheckBox(tr("メイン (%s)", "Main (%s)") % prof)
         self.main_cb.setToolTip(tr(
             "今の設定（表示・クリック動作・共通の自動命名・リファレンスプリセット）。\n"
             "窓の位置・Maya の場所・ポート番号など、その PC だけの値は入りません。",
@@ -51,8 +52,8 @@ class ExportDialog(QDialog):
         # ある普通のチェックボックスを並べる。
         box = QWidget()
         bl = QVBoxLayout(box)
-        bl.setContentsMargins(4, 2, 4, 2)
-        bl.setSpacing(2)
+        bl.setContentsMargins(dpx(4), dpx(2), dpx(4), dpx(2))
+        bl.setSpacing(dpx(2))
         self.preset_cbs = []
         for name in ss.preset_names(sm):
             cb = QCheckBox(name)
@@ -63,7 +64,7 @@ class ExportDialog(QDialog):
         self.preset_area = QScrollArea()
         self.preset_area.setWidgetResizable(True)
         self.preset_area.setWidget(box)
-        self.preset_area.setMinimumHeight(140)
+        self.preset_area.setMinimumHeight(dpx(140))
         self.preset_area.setToolTip(tr(
             "Preset バーのプリセット（ボタンと、そのプリセットの自動命名）。複数選べます。",
             "Preset bar presets (buttons and their auto naming). Pick any number."))
@@ -141,8 +142,8 @@ class ImportDialog(QDialog):
         self.setObjectName("mfmImportSettings")
         apply_window_buttons(self)       # ✕ を押せるように（r146）
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(6)
+        lay.setContentsMargins(dpx(10), dpx(10), dpx(10), dpx(10))
+        lay.setSpacing(dpx(6))
 
         # メイン
         self.main_mode = None
@@ -205,7 +206,7 @@ class ImportDialog(QDialog):
                 for ex in existing:
                     cb.addItem(ex, ex)
                 cb.setCurrentIndex(0)
-                cb.setMinimumWidth(200)
+                cb.setMinimumWidth(dpx(200))
                 grid.addWidget(cb, r, 1)
                 self.rows.append((name, cb))
             lay.addLayout(grid)

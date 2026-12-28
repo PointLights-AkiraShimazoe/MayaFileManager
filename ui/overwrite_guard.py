@@ -209,8 +209,9 @@ def summary(files, states, has_p4):
         lines.append(tr("チェックアウトできる: %d", "Can be checked out: %d") % len(able))
     if others:
         users = sorted({o.split("@", 1)[0] for _p, st in others for o in st.get("others") or []})
-        lines.append(tr("他のユーザーがチェックアウト中: %d", "Checked out by others: %d") % len(others)
-                     + ("（%s）" % ", ".join(users) if users else ""))
+        lines.append(tr("他のユーザーがチェックアウト中: %d（%s）", "Checked out by others: %d (%s)")
+                     % (len(others), ", ".join(users)) if users else
+                     tr("他のユーザーがチェックアウト中: %d", "Checked out by others: %d") % len(others))
     if rest:
         lines.append(tr("Perforce 管理外など: %d", "Not in Perforce, etc.: %d") % rest)
     if able and len(able) < len(files):
@@ -327,7 +328,8 @@ def _guard(panel, verb, places, collect, proceed, cancelled, only_tracked=False,
                     if err is not None or bad:
                         why = str(err) if err is not None else (bad[0][2] or "-")
                         n = len(able) if err is not None else len(bad)
-                        _ask(sg.texts()["co_fail"] + ("（%d）" % n if n > 1 else ""),
+                        _ask(tr("%s（%d）", "%s (%d)") % (sg.texts()["co_fail"], n) if n > 1
+                             else sg.texts()["co_fail"],
                              why[:300], ["rw", "no"], [], files, [])
                         return
                     _open([p for p in files if p not in able], files)

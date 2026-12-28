@@ -31,6 +31,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "app_version": "1.0.0",
     "theme": "dark",                       # "dark" | "light"
     "language": "ja",
+    "ui_language": "system",               # "system" | "ja" | "en"（core/i18n.py）
+    "ui_scale_percent": 100,               # 75 | 85 | 100 | 115 | 125 | 150（core/ui_scale.py）
 
     # --- File Browser ---
     "column_max_depth": 4,                 # Max columns in column view
@@ -58,6 +60,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
 
     # --- History ---
     "history_max_count": 50,
+    "maya_standby": False,                 # Maya の裏起動（core/standby.py）
     "history_per_maya": False,             # False = shared across all Maya versions
 
     # --- Bookmarks ---

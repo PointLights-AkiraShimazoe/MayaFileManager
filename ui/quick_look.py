@@ -25,6 +25,8 @@ from datetime import datetime
 from pathlib import Path
 
 from core.i18n import tr
+from core.own_theme import qss_vars
+from core.ui_scale import dpx, fit_resize
 from core.compat import (
     Qt, QSize, Signal,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTextEdit, QStackedWidget,
@@ -82,6 +84,19 @@ def load_scaled_image(path: str, max_side: int = _IMAGE_MAX_SIDE):
     return img, full
 
 
+def _icon_html(glyph):
+    """情報カードの大きい絵（線のアイコンを画像として埋め込む）。"""
+    from core.compat import QtCore
+    from core.line_icons import GLYPHS, pixmap
+    n = dpx(48)
+    ba = QtCore.QByteArray()
+    buf = QtCore.QBuffer(ba)
+    buf.open(QtCore.QIODevice.WriteOnly)
+    pixmap(GLYPHS.get(glyph, "file"), n, qss_vars()["on_surface_variant"], 2.0).save(buf, "PNG")
+    return "<img width='%d' height='%d' src='data:image/png;base64,%s'>" % (
+        n, n, bytes(ba.toBase64()).decode("ascii"))
+
+
 class QuickLookWindow(QWidget):
     """モードレスのプレビュー窓。show_for(path) で内容を切り替える。"""
 
@@ -94,7 +109,7 @@ class QuickLookWindow(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)   # 選択の操作を邪魔しない
         self.setObjectName("mfmQuickLook")
         self.setWindowTitle("Quick Look")
-        self.resize(760, 540)
+        fit_resize(self, 760, 540)
         self._current_path = None
         self._raw_image = None
         self._placed = False
@@ -102,12 +117,12 @@ class QuickLookWindow(QWidget):
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(dpx(12), dpx(10), dpx(12), dpx(8))
+        layout.setSpacing(dpx(6))
 
         self._title_label = QLabel("")
         f = QFont()
-        f.setPointSize(11)
+        f.setPointSize(dpx(11))
         f.setBold(True)
         self._title_label.setFont(f)
         self._title_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -122,7 +137,7 @@ class QuickLookWindow(QWidget):
 
         self._image_label = QLabel()
         self._image_label.setAlignment(Qt.AlignCenter)
-        self._image_label.setMinimumSize(QSize(200, 150))
+        self._image_label.setMinimumSize(QSize(dpx(200), dpx(150)))
         self._stack.addWidget(self._image_label)          # 0: 画像
 
         self._text_view = QTextEdit()
@@ -302,7 +317,7 @@ class QuickLookWindow(QWidget):
         dirs.sort(key=str.lower)
         files.sort(key=str.lower)
         self._meta_label.setText(tr("フォルダ %d　|　ファイル %d", "Folders %d  |  Files %d") % (len(dirs), len(files)))
-        lines = ["📁 " + n for n in dirs] + ["    " + n for n in files]
+        lines = [n + "/" for n in dirs] + list(files)
         more = len(lines) - _FOLDER_LIST_MAX
         text = "\n".join(lines[:_FOLDER_LIST_MAX])
         if more > 0:
@@ -326,9 +341,9 @@ class QuickLookWindow(QWidget):
             depth = name.count("/")
             base = name.rsplit("/", 1)[-1]
             if e.is_dir:
-                rows.append("%s📁 %s" % ("    " * depth, base))
+                rows.append("%s%s/" % ("    " * depth, base))
             else:
-                rows.append("%s    %s    %s" % ("    " * depth, base, _human_size(int(getattr(e, "size", 0) or 0))))
+                rows.append("%s%s    %s" % ("    " * depth, base, _human_size(int(getattr(e, "size", 0) or 0))))
         more = len(rows) - _FOLDER_LIST_MAX
         text = "\n".join(rows[:_FOLDER_LIST_MAX])
         if more > 0:
@@ -339,8 +354,8 @@ class QuickLookWindow(QWidget):
     def _show_info(self, icon: str, kind: str, meta: str):
         self._meta_label.setText(meta)
         self._info_label.setText(
-            f"<div style='font-size:48px'>{icon}</div>"
-            f"<div style='font-size:14px; margin-top:8px'>{kind}</div>")
+            "%s<div style='font-size:%dpx; margin-top:8px'>%s</div>"
+            % (_icon_html(icon), dpx(14), kind))
         self._stack.setCurrentIndex(2)
 
     def _set_scaled_image(self, img):
@@ -410,11 +425,11 @@ class QuickLookWindow(QWidget):
         idx = next((i for i, f in enumerate(files) if os.path.normcase(f) == key), None)
         if idx is None:     # 今のがフォルダや見られない物 → 並びの位置から探す
             after = [i for i, f in enumerate(files) if f.lower() > cur.lower()]
-            idx = (after[0] - 1) if (after and delta > 0) else (after[0] if after else len(files))
-        j = idx + delta
-        if 0 <= j < len(files):
-            return files[j]
-        return ""
+            nxt = after[0] if after else len(files)
+            idx = nxt - 1 if delta > 0 else nxt
+        # 端まで来たら反対側へ回る（全ツール共通の決まり、2026-12-26）
+        got = files[(idx + delta) % len(files)]
+        return "" if os.path.normcase(got) == key else got
 
     def step(self, delta: int):
         p = self.sibling(delta)

@@ -64,6 +64,7 @@ ev = drag_move(rect_a.center())
 check(ev.isAccepted(), "フォルダの上の DragMove を受理する")
 h = hl()
 check(h is not None and h.isVisible(), "フォルダの上で枠が出る")
+idx_a = find_item_wait(b, "folderA")[2]      # 位置は、使う直前に取り直す（並べ直されると無効になる）
 check(h is not None and h.geometry() == c.visualRect(idx_a),
       "枠はフォルダの行に合っている（%r vs %r）"
       % (h.geometry() if h else None, c.visualRect(idx_a)))

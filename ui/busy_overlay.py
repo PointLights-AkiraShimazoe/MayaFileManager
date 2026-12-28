@@ -18,14 +18,14 @@ from core.compat import (
 )
 from core.diag import swallow as _swallow
 from core.i18n import tr
+from core.own_theme import qss_vars
+from core.ui_scale import dcss, dpx, fit_minimum
 
-_SPIN = "◐◓◑◒"
 
 
 class BusyOverlay(QWidget):
     def __init__(self, target, text: str, block: bool = True, delay_ms: int = 0):
         super().__init__(target)
-        from core.theme_engine import qss_vars
         v = qss_vars()
         self._block = block
         self._text, self._pct = text, None
@@ -34,21 +34,21 @@ class BusyOverlay(QWidget):
         box = QFrame(self)
         box.setObjectName("mfmBusyBox")
         box.setStyleSheet(
-            "#mfmBusyBox{background:%(surface_container_high)s;border:1px solid %(primary)s;"
-            "border-radius:12px;} QLabel{color:%(on_surface)s;font-size:14px;background:transparent;}" % v)
+            dcss("#mfmBusyBox{background:%(surface_container_high)s;border:1px solid %(hairline_strong)s;"
+            "border-radius:%(r_l)spx;} QLabel{color:%(on_surface)s;font-size:%(body_px)spx;background:transparent;}" % v))
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(22, 14, 22, 14)
-        lay.setSpacing(8)
+        lay.setContentsMargins(dpx(22), dpx(14), dpx(22), dpx(14))
+        lay.setSpacing(dpx(8))
         self._label = QLabel(box)
         self._label.setAlignment(Qt.AlignCenter)
         self._bar = QProgressBar(box)
         self._bar.setTextVisible(False)
-        self._bar.setFixedHeight(6)
+        self._bar.setFixedHeight(dpx(6))
         self._bar.setRange(0, 0)
         lay.addWidget(self._label)
         lay.addWidget(self._bar)
         self._box = box
-        box.setMinimumWidth(240)
+        fit_minimum(box, 240)
         if block:
             self.setCursor(Qt.WaitCursor)
             self.setFocusPolicy(Qt.StrongFocus)
@@ -97,7 +97,7 @@ class BusyOverlay(QWidget):
         self._i += 1
         sec = int(time.monotonic() - self._t0)
         pct = self._pct
-        s = "%s  %s" % (_SPIN[self._i % len(_SPIN)], self._text)
+        s = self._text
         if pct is not None:
             s += "  %d%%" % pct
         if sec >= 2:

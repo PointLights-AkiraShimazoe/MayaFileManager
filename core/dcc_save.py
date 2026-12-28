@@ -15,6 +15,8 @@
 
 import os
 
+from core.i18n import tr
+
 AUTO_EXT = "auto"           # 「Optional（任意）」＝ファイル名の拡張子で判定
 
 # DCC が扱える書き出し形式（先頭ほど上に並ぶ。.ma/.mb/.fbx は必須）
@@ -129,8 +131,9 @@ def maya_code(path: str, mode: str, opts: dict) -> str:
         # 正常にできていない」）。.abc にだけ入れていたガードを全形式へ。
         body.append("    _sel = cmds.ls(selection=True) or []")
         body.append("    if not _sel:")
-        body.append("        raise RuntimeError('Maya で何も選択されていません。"
-                    "書き出す対象を選んでから実行してください。')")
+        body.append("        raise RuntimeError(%r)" % tr(
+            "Maya で何も選択されていません。書き出す対象を選んでから実行してください。",
+            "Nothing is selected in Maya. Select what to export, then try again."))
     if ext in (".ma", ".mb"):
         typ = "mayaAscii" if ext == ".ma" else "mayaBinary"
         if sel:
@@ -147,7 +150,8 @@ def maya_code(path: str, mode: str, opts: dict) -> str:
         body.append("    import maya.mel as mel")
         body.append("    import os as _os")
         body.append("    if not _os.path.isfile('%s'):" % pp)
-        body.append("        raise RuntimeError(u'FBX プリセットが見つかりません: %s')" % pp)
+        body.append("        raise RuntimeError(%r)" % (
+            tr("FBX プリセットが見つかりません: %s", "FBX preset not found: %s") % pp))
         body.append("    mel.eval('FBXResetExport')")
         body.append("    mel.eval('FBXLoadExportPresetFile -f \"%s\"')" % pp)
         body.append("    mel.eval('FBXExport -f \"%s\"%s')" % (p, " -s" if sel else ""))
@@ -203,14 +207,14 @@ def maya_code(path: str, mode: str, opts: dict) -> str:
                     "cmds.playbackOptions(q=True, max=True))" % bool(opts.get("animation")))
         body.append("    cmds.mayaUSDExport(**_kw)")
     else:
-        body.append("    raise RuntimeError('未対応の形式: %s')" % ext)
+        body.append("    raise RuntimeError(%r)" % (tr("未対応の形式: %s", "Unsupported format: %s") % ext))
     # r125: 結果に «何件を何バイトで» を載せる。ステータスバーと送信ログの
     # 両方に出るので、«空のファイルができた» がその場で分かる（今回の
     # 「中身が空」は、成功としか表示されないせいで気付けなかった）。
     body.append("    import os as _os")
     body.append("    _sz = _os.path.getsize('%s') if _os.path.isfile('%s') else -1" % (p, p))
     if sel:
-        body.append("    _note = ' [選択 %d 件 / %d bytes]' % (len(_sel), _sz)")
+        body.append("    _note = %r %% (len(_sel), _sz)" % tr(" [選択 %d 件 / %d bytes]", " [%d selected / %d bytes]"))
     else:
         body.append("    _note = ' [%d bytes]' % _sz")
     # r149: 上書き先が読み取り専用なら、黙って書き換えない（以前は force の保存が
@@ -223,8 +227,8 @@ def maya_code(path: str, mode: str, opts: dict) -> str:
              "try:\n" + "\n".join(body) + "\n"
              "    _mfm_result = 'saved:%s' + _note\n"
              "except Exception as _e:\n"
-             "    cmds.confirmDialog(title='Maya File Manager', message=u'保存に失敗しました:\\n' + str(_e), button=['OK'])\n"
-             "    _mfm_result = 'Error: ' + str(_e)\n" % p)
+             "    cmds.confirmDialog(title='Maya File Manager', message=%r + str(_e), button=['OK'])\n"
+             "    _mfm_result = 'Error: ' + str(_e)\n" % (p, tr("保存に失敗しました:\n", "Could not save:\n")))
     # commandPort(python) は «単一の式» の値しか返さない → exec を式に包み結果を返す
     return "(lambda _ns: (exec(%r, _ns), _ns.get('_mfm_result', ''))[1])({})" % inner
 
@@ -311,8 +315,9 @@ def blender_code(path: str, mode: str, opts: dict) -> str:
         # r125: Maya と同じ。use_selection=True は空選択でも中身の無い
         # ファイルを書いてしまう。
         body.append("    if not bpy.context.selected_objects:")
-        body.append("        raise RuntimeError('Blender で何も選択されていません。"
-                    "書き出す対象を選んでから実行してください。')")
+        body.append("        raise RuntimeError(%r)" % tr(
+            "Blender で何も選択されていません。書き出す対象を選んでから実行してください。",
+            "Nothing is selected in Blender. Select what to export, then try again."))
     if ext == ".blend":
         if sel:
             body.append("    _objs = set(bpy.context.selected_objects)")
@@ -369,7 +374,7 @@ def blender_code(path: str, mode: str, opts: dict) -> str:
         body.append("        bpy.ops.export_mesh.ply(filepath='%s', use_selection=%s, use_mesh_modifiers=%s)"
                     % (p, sel, bool(opts.get("apply_modifiers", True))))
     else:
-        body.append("    raise RuntimeError('未対応の形式: %s')" % ext)
+        body.append("    raise RuntimeError(%r)" % (tr("未対応の形式: %s", "Unsupported format: %s") % ext))
     # r125: Maya 側と同じく «何バイトになったか» を結果に載せる
     # （空のファイルができても «成功» としか出ないのを防ぐ）。
     inner = ("def _mfm_do():\n" + "\n".join(body) + "\n"
@@ -379,7 +384,7 @@ def blender_code(path: str, mode: str, opts: dict) -> str:
              "    _mfm_sz = _os.path.getsize('%s') if _os.path.isfile('%s') else -1\n"
              "    _mfm_result = 'saved:%s' + (' [%%d bytes]' %% _mfm_sz)\n"
              "except Exception as _e:\n"
-             "    mfm_popup('保存に失敗しました:\\n' + str(_e))\n"
-             "    _mfm_result = 'Error: ' + str(_e)\n" % (p, p, p))
+             "    mfm_popup(%r + str(_e))\n"
+             "    _mfm_result = 'Error: ' + str(_e)\n" % (p, p, p, tr("保存に失敗しました:\n", "Could not save:\n")))
     # ブリッジは «式» なら値を返す: exec して _mfm_result を返す複合式にする
     return "(lambda _ns: (exec(%r, _ns), _ns.get('_mfm_result', ''))[1])(dict(globals()))" % inner

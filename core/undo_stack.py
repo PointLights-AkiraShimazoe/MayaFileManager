@@ -18,6 +18,7 @@ OS のごみ箱へ送る（recycle()）。作業ごみ箱へ移せない場合�
 スレッド: 全て UI スレッドから同期呼び出し（既存の file_operations と同じ方針）。
 """
 from core.diag import swallow as _swallow  # r112
+from core.i18n import tr
 
 import os
 import shutil
@@ -120,6 +121,7 @@ class UndoError(Exception):
 
 
 class _Op:
+    # 表示名。言語を切り替えた後も今の言語で出るよう、作る時に固めず毎回組み立てる
     label = ""
 
     def undo(self):
@@ -204,9 +206,9 @@ def _safe_rename(src: str, dst: str):
     if not os.path.lexists(src):
         if os.path.lexists(dst):
             return          # 既に目的の状態（部分失敗からの再実行を許す）
-        raise UndoError("元のファイルが見つかりません: %s" % src)
+        raise UndoError(tr("元のファイルが見つかりません: %s", "The original file was not found: %s") % src)
     if os.path.lexists(dst):
-        raise UndoError("移動先に同名の項目が既にあります: %s" % dst)
+        raise UndoError(tr("移動先に同名の項目が既にあります: %s", "An item with the same name is already there: %s") % dst)
     _move(src, dst)
 
 
@@ -214,7 +216,11 @@ class RenameOp(_Op):
     def __init__(self, old_path: str, new_path: str):
         self.old = old_path
         self.new = new_path
-        self.label = "名前変更: %s → %s" % (os.path.basename(old_path), os.path.basename(new_path))
+
+    @property
+    def label(self):
+        return tr("名前変更: %s → %s", "Rename: %s → %s") % (
+            os.path.basename(self.old), os.path.basename(self.new))
 
     def undo(self):
         _safe_rename(self.new, self.old)
@@ -228,7 +234,11 @@ class MoveOp(_Op):
 
     def __init__(self, pairs):
         self.pairs = list(pairs)
-        self.label = "移動: %d 件" % len(self.pairs)
+        self._n = len(self.pairs)
+
+    @property
+    def label(self):
+        return tr("移動: %d 件", "Move: %d item(s)") % self._n
 
     def undo(self):
         errs = []
@@ -260,9 +270,13 @@ class CopyOp(_Op):
 
     def __init__(self, pairs):
         self.pairs = list(pairs)
-        self.label = "コピー: %d 件" % len(self.pairs)
+        self._n = len(self.pairs)
         self._stash = {}          # コピー先 → 作業ごみ箱内のパス
         self._trash_dirs = set()
+
+    @property
+    def label(self):
+        return tr("コピー: %d 件", "Copy: %d item(s)") % self._n
 
     def _stash_path(self, dst: str) -> str:
         d = make_stash_dir(dst)
@@ -291,7 +305,7 @@ class CopyOp(_Op):
                 tp = self._stash.get(dst)
                 if tp and os.path.lexists(tp):
                     if os.path.lexists(dst):
-                        raise UndoError("既に存在します: %s" % dst)
+                        raise UndoError(tr("既に存在します: %s", "Already exists: %s") % dst)
                     _move(tp, dst)
                     self._stash.pop(dst, None)
                     _log("copy-redo(stash): %s -> %s" % (tp, dst))
@@ -326,7 +340,11 @@ class DeleteOp(_Op):
     def __init__(self, pairs, trash_dir: str):
         self.pairs = list(pairs)
         self.trash_dir = trash_dir
-        self.label = "削除: %d 件" % len(self.pairs)
+        self._n = len(self.pairs)
+
+    @property
+    def label(self):
+        return tr("削除: %d 件", "Delete: %d item(s)") % self._n
 
     def undo(self):
         errs = []
@@ -371,8 +389,11 @@ class ReplaceOp(_Op):
     def __init__(self, main: _Op, backups):
         self.main = main
         self.backups = [b for b in (backups or []) if b is not None]
-        n = sum(len(getattr(b, "pairs", [])) for b in self.backups)
-        self.label = "%s（上書き %d 件）" % (getattr(main, "label", ""), n)
+        self._n = sum(len(getattr(b, "pairs", [])) for b in self.backups)
+
+    @property
+    def label(self):
+        return tr("%s（上書き %d 件）", "%s (%d overwritten)") % (getattr(self.main, "label", ""), self._n)
 
     def undo(self):
         # 先に本体を戻す（上書きした物をどける）。失敗したら退避した既存には触らない
@@ -584,7 +605,7 @@ def delete_to_work_trash(paths: List[str], progress_cb=None, pairs: Optional[lis
             # 作業ごみ箱へ移せない（別ボリューム扱い/権限/使用中）→ 直接ごみ箱へ
             bad = recycle([p])
             if bad:
-                failed.append("%s — 削除できません（使用中または権限なし）" % p)
+                failed.append(tr("%s — 削除できません（使用中または権限なし）", "%s — cannot delete (in use or no permission)") % p)
                 if failed_paths is not None:
                     failed_paths.append(p)
             else:

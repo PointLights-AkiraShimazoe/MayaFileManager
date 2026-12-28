@@ -43,7 +43,7 @@ def _maya_source(log_path: str, lang: str = "ja") -> str:
     return helpers + "\n_MFM_T = " + repr(T) + r'''
 import __main__ as _mfm_main
 _mfm_st = _mfm_main.__dict__.get("_mfm_save_watch")
-if _mfm_st and _mfm_st.get("ver") == %(ver)d:
+if _mfm_st and _mfm_st.get("ver") == %(ver)d and _mfm_st.get("lang") == %(lang)r:
     _mfm_r = "save-watch: already"
 else:
     import os, time, json, shutil
@@ -56,7 +56,7 @@ else:
                 _om.MMessage.removeCallback(_i)
             except Exception:
                 pass
-    _mfm_st = {"ver": %(ver)d, "ids": [], "msgs": deque(maxlen=60), "cur": None,
+    _mfm_st = {"ver": %(ver)d, "lang": %(lang)r, "ids": [], "msgs": deque(maxlen=60), "cur": None,
                "log": %(log)r}
     _mfm_main.__dict__["_mfm_save_watch"] = _mfm_st
 
@@ -478,7 +478,7 @@ else:
     _mfm_st["ids"].append(_om.MCommandMessage.addCommandOutputCallback(_mfm_out))
     _mfm_w(dict(_mfm_ctx(), ev="watch_installed"))
     _mfm_r = "save-watch: installed"
-''' % {"ver": VERSION, "log": log_path, "title": title, "head": head, "why": why,
+''' % {"ver": VERSION, "lang": "ja" if ja else "en", "log": log_path, "title": title, "head": head, "why": why,
        "none": none, "tip": tip, "rec": rec}
 
 
