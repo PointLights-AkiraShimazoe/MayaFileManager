@@ -60,7 +60,8 @@ function Quit { & $env:ComSpec /c "echo quit> \\.\pipe\MayaFileManager-$env:USER
 function StartRegistered {
   $line = RunVal
   if (-not $line) { return @() }
-  & $env:ComSpec /s /c "start `"`" $line"
+  # 出力の口を渡さない（渡すと、起動した物が終わるまでここで待ち続ける）
+  Start-Process $env:ComSpec -ArgumentList "/s /c `"start `"`" $line`"" -WindowStyle Hidden
   Start-Sleep 20
   $h = Mfm
   $h | ForEach-Object { $null = $_.Handle }
