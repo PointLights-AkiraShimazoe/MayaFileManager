@@ -8,6 +8,10 @@ jobs:
   full:
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,11 +23,10 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONUTF8: "1"
         run: |
-          python tests/run_offscreen.py
+          python -c "import glob,os,subprocess,sys; t=sorted(os.path.basename(p) for p in glob.glob('tests/offscreen/test_*.py'))[${{ matrix.part }}::5]; print(len(t),'files'); sys.exit(subprocess.call([sys.executable,'tests/run_offscreen.py']+t))"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fulltest-log
+          name: fulltest-log-${{ matrix.part }}
           path: |
-            mfm_tests.log
-            mfm_tests_progress.log
+            mfm_tests*.log
