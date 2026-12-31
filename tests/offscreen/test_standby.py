@@ -122,6 +122,8 @@ def _step():
     from pathlib import Path
     inst = [mv.MayaInstallation(v, Path("C:/x/%s/bin/maya.exe" % v)) for v in (2027, 2026)]
     w._maya_installs = list(reversed(inst))
+    from _standby_world import used_before
+    used_before(2026, 2027)
     w._maya_inst = inst[0]
     w._populate_version_combos()
     chip = w._dcc_hdr.standby_chip

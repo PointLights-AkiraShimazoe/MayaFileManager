@@ -455,6 +455,10 @@ class StandbyCtl(QObject):
                 if sb.SETTLE.done():
                     sb.SETTLE = None
                     QTimer.singleShot(0, self.sync)
+        elif self.problem == "first" and time.monotonic() - self._looked >= 5:
+            self._looked = time.monotonic()    # 一度使って閉じたら、何も押さなくても用意を始める
+            if w._maya_inst and sb.has_prefs(w._maya_inst.version):
+                QTimer.singleShot(0, self.sync)
         used = sb.look(s)                      # 窓が見えていなくても数える（接続先から裏の Maya を外すため）
         if self._next is not None:             # 前の版の «準備完了» を、替えた先の物として見せない
             s = {"state": "waiting", "version": self._next["version"], "last_prep": s.get("last_prep")}
@@ -514,6 +518,9 @@ def _reasons():
             "custom": tr("Maya との連携のファイルが書き換えられているため、裏起動は使えません",
                          "Standby is not available: the Maya bridge file was edited"),
             "locked": tr("Maya との連携を新しくできないため、使えません", "Not available: the Maya bridge could not be updated"),
+            "first": tr("この版の Maya をまだ使っていないため、待っています。一度起動して閉じると、自動で用意します",
+                        "This Maya version has not been used yet. Launch it once and close it; "
+                        "standby then starts by itself"),
             "no_agent": tr("Maya との連携が動いていないため、使えません", "Not available: the Maya bridge did not respond"),
             "appdir": tr("この起動設定は別の設定フォルダ（MAYA_APP_DIR）を使うため、裏起動は使えません",
                          "Standby is not available: this launch profile uses another settings folder (MAYA_APP_DIR)")}

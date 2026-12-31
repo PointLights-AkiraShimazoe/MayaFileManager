@@ -140,7 +140,8 @@ class Prep:
 # ── 連携（bridge）──────────────────────────────────────────────
 def bridge_problem(version, env=None) -> str:
     """この Maya を裏で待たせられない理由。"" = 使える / "none" = 連携が無い / "old" = MFM の入れた古い連携 /
-    "custom" = 古く、MFM の書いたままでもない / "appdir" = 別の設定フォルダを使う起動設定。
+    "custom" = 古く、MFM の書いたままでもない / "appdir" = 別の設定フォルダを使う起動設定 /
+    "first" = その版をまだ一度も使っていない。
 
     見るのは、その版の Maya が実際に読む方（版別が共通より先）。合図を受け取る口が無い Maya を裏で起動すると、
     準備済みにならず、呼んでも出てこない。"""
@@ -152,8 +153,19 @@ def bridge_problem(version, env=None) -> str:
     if where is False:
         return "none"
     if (mb.module_snippet_version(where) or 0) >= mb.STANDBY_SNIPPET:
-        return ""
+        return "" if has_prefs(version) else "first"
     return "old" if mb.module_untouched(where) else "custom"
+
+
+def has_prefs(version) -> bool:
+    """その版の Maya の設定ができているか。
+
+    まだ無い版は、起動の途中で最初の質問の窓を出して止まる。裏では誰も答えられず、準備が終わらない。
+    設定は Maya を閉じる時に書かれる。日本語の Maya は、版のフォルダの下の ja_JP に置く。"""
+    from core import maya_bridge as mb
+    top = os.path.join(mb.maya_app_dir(), str(version))
+    return any(os.path.isfile(os.path.join(top, sub, "prefs", "userPrefs.mel"))
+               for sub in ("", "ja_JP", "zh_CN", "en_US"))
 
 
 def update_bridge(version) -> list:
