@@ -1,1 +1,4 @@
-test_zz_diag.py
+test_threads_end.py
+test_repeat_ops.py
+test_tray.py
+test_autostart_args.py
