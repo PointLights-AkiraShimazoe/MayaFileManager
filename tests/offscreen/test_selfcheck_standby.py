@@ -4,6 +4,8 @@
 リリースのビルドは «--selfcheck が 0 で終わる» 事だけを見て公開へ進む。裏起動の部品が一覧に無いと、
 部品の抜けた EXE でも合格する。揃っていれば合格し、1 つでも欠ければ不合格になる事を確かめる。
 """
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -25,7 +27,9 @@ out = os.path.join(tempfile.mkdtemp(prefix="mfm_selfcheck_test_"), "r.txt")
 
 
 def run_check():
-    code = main.selfcheck(out)
+    # わざと欠けさせた時の Traceback が画面に出ると、一式の判定（run_offscreen）が失敗と数える
+    with contextlib.redirect_stdout(io.StringIO()):
+        code = main.selfcheck(out)
     with open(out, encoding="utf-8") as f:
         return code, f.read()
 
