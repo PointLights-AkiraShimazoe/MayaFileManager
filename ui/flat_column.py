@@ -30,6 +30,7 @@ except ImportError:  # PySide2
     from PySide2.QtGui import QStandardItemModel, QStandardItem
     from PySide2.QtWidgets import QFileIconProvider
 
+from core.compat import QtCore
 from core.merge_browse import flatten_files
 from core.file_operations import open_with_default_app
 from core.i18n import tr
@@ -523,6 +524,23 @@ class FlatColumn(QWidget):
         self._proxy.set_sort(self._sort_combo.currentData() or "name",
                              not self._order_btn.isChecked())
         self._request_prefetch()      # r120: 中身が変わったら先読みし直す
+
+    def refresh(self):
+        """同じフォルダ群で作り直し、選択を戻す。選んでいた物が消えていたら、同じ行の物を選ぶ。"""
+        old = self.selected_paths()
+        rows = [i.row() for i in self._view.selectedIndexes()]
+        self.set_sources(list(self._sources))
+        n, sm = self._proxy.rowCount(), self._view.selectionModel()
+        if not old or not n or sm is None:
+            return
+        want = {os.path.normcase(p) for p in old}
+        hit = [i for i in (self._proxy.index(r, 0) for r in range(n))
+               if os.path.normcase(self._path_of(i) or "") in want]
+        hit = hit or [self._proxy.index(min(min(rows), n - 1), 0)]
+        for i in hit:
+            sm.select(i, QtCore.QItemSelectionModel.Select)
+        sm.setCurrentIndex(hit[0], QtCore.QItemSelectionModel.NoUpdate)
+        self._view.scrollTo(hit[0])
 
     def root_relative_path(self, fp: str) -> str:
         """fp を «平坦化したルート» からの相対パスで返す（r146）。

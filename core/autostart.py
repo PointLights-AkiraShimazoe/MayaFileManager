@@ -55,8 +55,25 @@ def sync(sm, reg=None):
         elif not want and now.lower() == command().lower():
             with reg.OpenKey(reg.HKEY_CURRENT_USER, RUN, 0, reg.KEY_SET_VALUE) as k:
                 reg.DeleteValue(k, NAME)
+        _drop_check_builds(reg)
     except OSError as _e:
         _swallow(_e, "core/autostart.py sync")
+
+
+def _drop_check_builds(reg):
+    """確認用の EXE が付けた登録（MayaFileManager-0942check4 など）を消す。
+
+    確認用の EXE は使い終わっても登録が残り、Windows の開始のたびに古い EXE が動いてエラーを出していた。"""
+    names = []
+    with reg.OpenKey(reg.HKEY_CURRENT_USER, RUN) as k:
+        while True:
+            try:
+                names.append(reg.EnumValue(k, len(names))[0])
+            except OSError:
+                break
+    for n in (n for n in names if n.lower().startswith(NAME.lower() + "-")):
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, RUN, 0, reg.KEY_SET_VALUE) as k:
+            reg.DeleteValue(k, n)
 
 
 class Settle:

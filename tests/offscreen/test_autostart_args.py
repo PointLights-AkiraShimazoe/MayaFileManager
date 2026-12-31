@@ -21,4 +21,12 @@ r = subprocess.run([sys.executable, os.path.join(ROOT, "main.py")] + words + ["-
                    cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
 ok = r.returncode == 0 and os.path.isfile(out)
 print(("OK   " if ok else "FAIL ") + "登録の引数 %r で起動できる（終了の番号 %s）" % (words, r.returncode), flush=True)
-finish(ok)
+
+# 知らない引数でも、標準出力の無い EXE（sys.stderr が None）でも、例外の窓を出さずに動く
+os.remove(out)
+code = ("import runpy,sys; sys.stdout=sys.stderr=None; sys.argv=%r; runpy.run_path(%r, run_name='__main__')"
+        % (["main.py", "--old-flag", "--selfcheck", "--selfcheck-out", out], os.path.join(ROOT, "main.py")))
+r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+ok2 = r.returncode == 0 and os.path.isfile(out)
+print(("OK   " if ok2 else "FAIL ") + "知らない引数でも止まらない（終了の番号 %s）" % r.returncode, flush=True)
+finish(ok and ok2)

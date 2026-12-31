@@ -68,6 +68,13 @@ class Reg:
     def DeleteValue(self, _k, name):
         del self.v[name]
 
+    def EnumValue(self, _k, i):
+        try:
+            name = list(self.v)[i]
+        except IndexError:
+            raise OSError(259)
+        return name, self.v[name], 1
+
 
 def step():
     try:
@@ -97,6 +104,10 @@ def _registry():
         check(reg.v[autostart.NAME] == '"%s" --tray' % os.path.abspath(sys.executable), "空白のあるパスでも動く形で書く")
         autostart.sync(s, reg)
         check(reg.writes == 1, "変わっていなければ書かない")
+        reg.v.update({"MayaFileManager-0942check4": "x", "Other": "y"})
+        autostart.sync(s, reg)
+        check(sorted(reg.v) == [autostart.NAME, "Other"], "確認用の EXE の古い登録だけを消す")
+        del reg.v["Other"]
         sys.executable = r"C:\New Place\MayaFileManager.exe"
         autostart.sync(s, reg)
         check(reg.v[autostart.NAME] == r'"C:\New Place\MayaFileManager.exe" --tray', "EXE を動かしたら、次に開いた時に書き直す")
