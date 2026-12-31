@@ -712,6 +712,12 @@ def selfcheck(out_path: str = "") -> int:
 if __name__ == "__main__":
     import argparse
 
+    # ウィンドウアプリの EXE には標準出力が無い（None）。引数の説明や誤りを書こうとして例外の窓が出ていた
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+
     parser = argparse.ArgumentParser(description="Maya File Manager")
     parser.add_argument("--no-launcher", action="store_true",
                         help="（廃止）常にマネージャーを直接開くため、指定しても動作は変わらない")
@@ -725,7 +731,8 @@ if __name__ == "__main__":
                              "ウィンドウアプリでは標準出力が無いので CI はこれを読む")
     # 値は run_standalone が sys.argv から読む。ここに無いと、Windows と同時に開始した時に «知らない引数» で終わる
     parser.add_argument("--tray", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args()
+    # 知らない引数では止めない（別の版の登録やショートカットが残っていても、普通に開く）
+    args, _unknown = parser.parse_known_args()
 
     if args.selfcheck:
         raise SystemExit(selfcheck(args.selfcheck_out))
