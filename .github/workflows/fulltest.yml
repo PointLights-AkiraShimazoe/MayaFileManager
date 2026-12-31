@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4]
+        part: [0]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,7 +26,7 @@ jobs:
           # 一時フォルダが短い名前（RUNNER~1）だとパスの比較が合わないので、長い名前の所にする
           New-Item -ItemType Directory -Force D:\mfmtemp | Out-Null
           $env:TEMP = "D:\mfmtemp"; $env:TMP = $env:TEMP
-          python -c "import subprocess,sys; t=open('tests/ci_list.txt').read().split()[${{ matrix.part }}::5]; print(len(t),'files'); sys.exit(subprocess.call([sys.executable,'tests/run_offscreen.py']+t))"
+          python -c "import subprocess,sys; t=open('tests/ci_list.txt').read().split()[${{ matrix.part }}::1]; print(len(t),'files'); sys.exit(subprocess.call([sys.executable,'tests/run_offscreen.py']+t))"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
