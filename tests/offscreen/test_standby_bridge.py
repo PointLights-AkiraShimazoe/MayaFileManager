@@ -23,6 +23,10 @@ OLD = OLD[:a] + "    _mu.executeDeferred(_mfm_open_bridge_port)\n" + OLD[b:]
 OLD = OLD.replace("mfm-snippet-version: 6", "mfm-snippet-version: 5")
 
 
+from _standby_world import used_before
+used_before(*VERS)
+
+
 def check(cond, msg):
     print(("OK   " if cond else "FAIL ") + msg, flush=True)
     if not cond:
