@@ -22,6 +22,15 @@ def opened(name):
     return "opened:" + name
 
 
+def used_before(*versions):
+    """試験用の設定フォルダに、その版の Maya を一度使った跡（設定）を作る。"""
+    from core import maya_bridge as mb
+    for v in versions:
+        d = os.path.join(mb.maya_app_dir(), str(v), "prefs")
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "userPrefs.mel"), "w").close()
+
+
 class World:
     def __init__(self, base):
         self.base, self.procs, self.events, self.mutexes, self.n = base, {}, {}, set(), 1000

@@ -102,6 +102,16 @@ with mock.patch.object(child_launch, "popen", fake_popen):
 app = os.environ["MAYA_APP_DIR"]
 check(sb.bridge_problem("2027") == "none", "無ければ «連携が要る»")
 sb.update_bridge("2027")
+check(sb.bridge_problem("2027") == "first", "まだ使っていない版は待たせない")
+for sub in ("ja_JP", ""):                           # 日本語の Maya は ja_JP の下
+    d = os.path.join(app, "2027", sub, "prefs")
+    os.makedirs(d)
+    check(sb.bridge_problem("2027") == "first", "設定のフォルダだけでは、まだ")
+    open(os.path.join(d, "userPrefs.mel"), "w").close()
+    check(sb.bridge_problem("2027") == "", "設定ができれば使える（%s）" % (sub or "英語"))
+    os.remove(os.path.join(d, "userPrefs.mel"))
+from _standby_world import used_before
+used_before("2027")
 check(sb.bridge_problem("2027") == "", "更新すれば使える")
 check(sb.bridge_problem("2027", {"maya_app_dir": work}) == "appdir", "別の設定フォルダは使えない")
 check(sb.bridge_problem("2027", {"MAYA_APP_DIR": app}) == "", "同じ設定フォルダなら使える")

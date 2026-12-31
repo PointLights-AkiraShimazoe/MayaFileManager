@@ -218,6 +218,13 @@ class MainWindowDccMixin(MayaTargetMixin):
             # 選んでいた版がアンインストールされた（または未選択）→ 残っている版へ。
             # Maya の中で動いている時は一覧が空で、_maya_inst は «今の Maya»
             # なので触らない。
+            # 開いた直後は、前回選んでいた版に戻す（裏起動もその版を待たせる）。
+            last = str(self._sm.get("last_maya_version", "") or "")
+            for i in range(mc.count()):
+                d = mc.itemData(i)
+                if last and isinstance(d, MayaInstallation) and str(d.version) == last:
+                    mc.setCurrentIndex(i)
+                    break
             d = mc.currentData()
             self._maya_inst = d if isinstance(d, MayaInstallation) else None
         mc.blockSignals(False)
