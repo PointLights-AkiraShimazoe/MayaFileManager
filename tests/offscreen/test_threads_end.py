@@ -27,6 +27,7 @@ def wait_until(fn, sec=6.0):
     end = time.monotonic() + sec
     while time.monotonic() < end and not fn():
         QTest.qWait(50)
+        time.sleep(0.05)      # pip 版の qWait は待つ間もほかのスレッドを動かさない
     return fn()
 
 
