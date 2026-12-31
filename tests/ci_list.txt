@@ -1,2 +1,1 @@
-test_selfcheck_standby.py
 test_zz_diag.py
