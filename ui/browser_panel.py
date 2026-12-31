@@ -2829,7 +2829,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         try:
             fc = self._flat_col
             if fc.isVisible():
-                fc.set_sources(list(fc._sources))
+                fc.refresh()                  # 選択を残す（続けて操作できるように）
                 self._request_flat_integration_status()
         except Exception as e:
             _mfm_log("flat refresh error: %r" % (e,))

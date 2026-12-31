@@ -37,10 +37,45 @@ class RenameMixin:
             n += 1
         return name
 
+    def _focus_column(self, folder: str, view=None, checks=(0, 150, 400, 900, 1600)):
+        """folder のカラムへ焦点を返す。名前の確定・貼り付け・削除の後も、続けて操作できるように。
+
+        結果の反映でカラムが作り直されると焦点も消えるので、少しの間だけ見て、渡したカラムが無くなって
+        いた時だけ返し直す。人が別の所へ移した焦点は取り返さない。"""
+        def find():
+            idx = self._column_view._proxy_index_for_path(folder)
+            for v in self._column_view.findChildren(QListView):
+                if getattr(v, "_mfm_header", None) is not None and v.isVisible() \
+                        and idx.isValid() and v.rootIndex() == idx:
+                    return v
+            return None
+
+        try:
+            if view is None or not is_alive(view) or not view.isVisible():
+                view = find()
+                if view is not None:
+                    view.setFocus(Qt.OtherFocusReason)
+        except Exception as _e:
+            _swallow(_e, "ui/browser_rename_mixin.py _focus_column")
+            return
+        if not checks:
+            return
+
+        def again():
+            try:
+                if is_alive(self) and getattr(self, "_inline_editor", None) is None \
+                        and QApplication.activeModalWidget() is None:
+                    self._focus_column(folder, view, checks[1:])
+            except RuntimeError:
+                pass                          # 窓が閉じた
+        QTimer.singleShot(checks[0], again)
+
     def _create_new_item(self, kind: str, folder: str = None):
         """kind: "folder" / "text"。作成後はそのままインライン名前変更モードへ。
         QFileSystemModel が新項目を表示するまで（ウォッチャ経由・非同期）少し
         待ってから _rename_inline を開く。"""
+        # 名前の編集中に続けて作った時は、先に確定する（しないと、編集中のフォルダの «中» に作っていた）
+        self.commit_inline_edit()
         folder = folder or self._active_column_folder()
         if not folder or not os.path.isdir(folder):
             self.status_message.emit(tr("作成先フォルダを特定できません",
@@ -270,6 +305,9 @@ class RenameMixin:
                 return
             state["done"] = True
             new_name = ed.text().strip()
+            # 焦点を持ったまま隠すと、Qt が次の部品（上の帯のボタン等）へ焦点を回し、続けて押した
+            # Ctrl+Shift+N や F2 が効かなくなる。先に «項目のあったカラム» へ返す
+            self._focus_column(os.path.dirname(path.rstrip("/\\")))
             try:
                 ed.hide()
                 ed.deleteLater()
@@ -465,6 +503,7 @@ class RenameMixin:
                 return
             # r98: リネーム後は «新しい名前の項目» を選択状態にする
             self._select_when_visible(os.path.join(folder, new_name))
+            self._keep_selected(folder, os.path.join(folder, new_name))
             # r146（ユーザー報告 2026-10-13）:
             #   「リネームしたら元のファイル名が表示されたまま
             #     新しいファイルの様に結果がでてきます。」

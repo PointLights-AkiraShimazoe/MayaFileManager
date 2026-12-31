@@ -21,6 +21,7 @@ from typing import List, Optional
 from core.compat import (
     Qt, QApplication, QVBoxLayout, QHBoxLayout, QFileSystemModel, QMenu,
     QAction, QMessageBox, QDialog, QDir, QUrl, QMimeData, QTimer, QKeySequence,
+    QListView, is_alive,
 )
 from core.compat import QtCore as _QtCore
 # r146: ここを «メソッドの中だけ» で import していたため、_copy_dialog /
@@ -403,6 +404,7 @@ class FileOpsMixin:
         from core import file_locks
         lock_token = file_locks.acquire(busy_paths or [], title)
         notifier = _FileOpNotifier(self)
+        here = self._focused_column()         # 終わった後も、同じカラムで続けて操作できるように
         dlg = QProgressDialog(title, tr("キャンセル", "Cancel"),
                               0, max(0, int(total)), self)
         dlg.setWindowTitle(title)
@@ -568,6 +570,9 @@ class FileOpsMixin:
                 # 見張りを «今いる場所» へ付け直す（これを忘れると、以後その
                 # フォルダの変化が永久に届かない＝反映されない）
                 self._rearm_fs_watch([self._current_path])
+            fw = QApplication.focusWidget()
+            if here and (fw is None or isinstance(fw, QListView)) and not self._deep_view_targets():
+                self._focus_column(here, fw)
         notifier.progress.connect(on_progress)
         notifier.copying.connect(on_copying)
         notifier.finished.connect(done)
@@ -604,6 +609,7 @@ class FileOpsMixin:
         # r144: «Manager 自身が掴んでいる» フォルダは Windows では消せない
         # （QFileSystemModel の監視スレッドがハンドルを握る）。削除を始める前に
         # 手放しておく。ワーカースレッドからは Qt を触れないので «前» にやる。
+        nxt = "" if self._deep_view_targets() is not None else self._next_after(paths)
         self._release_fs_handles_for(paths, level=1)
 
         def _run(targets, retried):
@@ -645,6 +651,8 @@ class FileOpsMixin:
                         (tr("%d 件を削除しました（Ctrl+Z で元に戻せます）",
                             "Deleted %d item(s) (Ctrl+Z to undo)") if op is not None
                          else tr("%d 件を削除しました", "Deleted %d item(s)")) % len(paths))
+                    if nxt:
+                        self._keep_selected(os.path.dirname(nxt), nxt)
                 self._check_current_gone_async()
             self._run_file_op(tr("削除", "Delete"), work, done, total=len(targets),
                               busy_paths=list(targets))
@@ -1014,7 +1022,66 @@ class FileOpsMixin:
         self._set_clipboard(self._operation_targets(), move=False)
 
     def _clipboard_cut(self):
-        self._set_clipboard(self._operation_targets(), move=True)
+        self._set_clipboard(self._below_focused_column(self._operation_targets()), move=True)
+
+    def _focused_column(self):
+        """焦点のあるカラムのフォルダ。カラム以外に焦点がある時は ""。"""
+        fw = QApplication.focusWidget()
+        for lv in self._column_view.findChildren(QListView):
+            if fw is not None and lv.isVisible() and lv.rootIndex().isValid() \
+                    and (lv is fw or lv.isAncestorOf(fw)):
+                return self._resolve_path(lv.rootIndex()) or ""
+        return ""
+
+    def _below_focused_column(self, paths):
+        """今いるカラムの «入れ物» のフォルダを対象から外す（削除・切り取り）。
+
+        カラムの中で何も選んでいないと、選択に残るのはそのカラムを開いているフォルダだけになる。
+        中のファイルを消した後に続けて Delete を押すと、フォルダごと消す確認が出ていた。"""
+        def norm(p):
+            return os.path.normcase(os.path.normpath(p))
+        here = self._focused_column()
+        if not here:
+            return paths
+        inside = norm(here).rstrip(os.sep) + os.sep
+        return [p for p in paths if not inside.startswith(norm(p).rstrip(os.sep) + os.sep)]
+
+    def _next_after(self, paths):
+        """paths を消した後に選ぶ項目（同じカラムの次。無ければ前）。決められない時は ""。"""
+        def norm(p):
+            return os.path.normcase(os.path.normpath(p))
+        gone = {norm(p) for p in paths}
+        if len({os.path.dirname(g) for g in gone}) != 1:
+            return ""
+        rows = [i for i in (self._column_view._proxy_index_for_path(p) for p in paths) if i.isValid()]
+        if not rows:
+            return ""
+        m, parent = rows[0].model(), rows[0].parent()
+        at = sorted(i.row() for i in rows)
+        for r in list(range(at[-1] + 1, m.rowCount(parent))) + list(range(at[0] - 1, -1, -1)):
+            p = self._resolve_path(m.index(r, 0, parent))
+            if p and norm(p) not in gone:
+                return p
+        return ""
+
+    def _keep_selected(self, folder: str, path: str, checks=(0, 100, 150, 250, 400, 700)):
+        """削除・名前変更の後、続けて操作できるように path（folder の中の物）を選んでおく。
+
+        フォルダの読み直しや、消したフォルダのカラムが閉じる処理は後から届き、選択を消すことがあるので
+        少しの間だけ見る。人がほかの物を選んでいたら何もしない。"""
+        def attempt(left):
+            try:
+                if not is_alive(self) or getattr(self, "_inline_editor", None) is not None:
+                    return
+                inside = os.path.normcase(os.path.normpath(folder)).rstrip(os.sep) + os.sep
+                if not any(os.path.normcase(os.path.normpath(p)).startswith(inside) and _fs.exists(p)
+                           for p in self._get_selected_paths()):
+                    self._select_path_now(path)
+            except Exception as _e:
+                _swallow(_e, "ui/browser_fileops_mixin.py _keep_selected")
+            if left:
+                QTimer.singleShot(left[0], lambda: attempt(left[1:]))
+        QTimer.singleShot(checks[0], lambda: attempt(checks[1:]))
 
     def _paste_target_dir(self) -> Optional[str]:
         """貼り付け先: 単一フォルダ選択中ならそのフォルダ、無ければ現在地。
@@ -1163,7 +1230,7 @@ class FileOpsMixin:
                           busy_paths=list(paths) + [target])
 
     def _clipboard_delete(self):
-        paths = self._operation_targets()
+        paths = self._below_focused_column(self._operation_targets())
         if paths:
             self._delete_confirm(paths)
 
