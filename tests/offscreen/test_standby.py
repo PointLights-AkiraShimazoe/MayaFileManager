@@ -501,7 +501,7 @@ def _step():
 
     # ── 接続先の一覧: 窓が出ていない裏の Maya は載せず、選ばない ──
     ready()
-    until(lambda: not w._scan_running.get("maya"))   # 前から走っている読み直しの答えと取り違えない
+    until(lambda: not w._scan_running.get("maya"))   # 前の読み直しの空の答えは、この後に届く事もある
     QTest.qWait(50)
     real_scan, real_owner, seen = mwd.scan_ports, dt.owner, []
     p, q = state()["pid"], world.normal()
@@ -511,7 +511,7 @@ def _step():
     w._bridge_notify.conn_list.connect(lambda items, dcc: seen.append([it[0] for it in items]))
     ctl.refresh()
     w._refresh_maya_connections()
-    check(until(lambda: seen) and seen[0] == [free], "見えない Maya は一覧に出さない %r" % seen[:3])
+    check(until(lambda: any(seen)) and all(x in ([], [free]) for x in seen), "見えない Maya は一覧に出さない %r" % seen[:3])
     mwd.scan_ports, dt.owner = real_scan, real_owner
 
     # ── メモリ不足 ──
