@@ -15,7 +15,7 @@ JA = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff\uff01-\uff60]")
 # 記録にだけ書く関数。ここへ渡す文は数えない
 LOGS = {"_mfm_log", "bridge_log", "clog", "_ilog", "_log_quiet", "_mfm_timeline", "_mfm_uilog",
         "_mfm_warn", "_compact_log", "mfm_blocking_begin", "print", "log", "_log", "launch_log",
-        "_llog", "note_failure", "capture_async", "set_active", "_dump", "write"}
+        "_llog", "note_failure", "append", "capture_async", "set_active", "_dump", "write"}
 # 記録・Maya へ送るコードの中・対で持つ表など、確かめ済みの数（増えたら落ちる）
 BASE = {
     "ui/browser_area.py": 1,

@@ -365,14 +365,17 @@ def log(how: str, ok: bool, path: str, out: str = ""):
     """保存の記録（mfm_maya_save.log）へ «ro_fix» を 1 行。Maya 側の記録と同じ形で、
     どこで判断したかを "by": "manager" で区別する。"""
     try:
-        from core.maya_save_watch import log_path
-        p = log_path()
-        os.makedirs(os.path.dirname(p), exist_ok=True)
+        from core import log_lines
+
+        def _path():
+            from core.maya_save_watch import log_path
+            p = log_path()
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            return p
         rec = {"ev": "ro_fix", "by": "manager",
                "how": how, "ok": bool(ok), "scene": path.replace("\\", "/"), "out": out,
                "time": time.strftime("%m-%d %H:%M:%S")}
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        log_lines.append(_path, json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:
         pass
 

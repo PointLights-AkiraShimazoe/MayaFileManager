@@ -50,11 +50,10 @@ RECHECK_ON_ACTIVATE_S = 15 * 60
 
 def _log(msg):
     try:
-        from core.log_dir import user_log_dir
+        from core import log_lines
         import datetime
-        p = os.path.join(user_log_dir(), "mfm_update.log")
-        with open(p, "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n" % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg))
+        log_lines.append(log_lines.in_log_dir("mfm_update.log"), "[%s] %s\n" % (
+            datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg))
     except Exception:
         pass
 

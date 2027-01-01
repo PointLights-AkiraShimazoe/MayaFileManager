@@ -561,19 +561,11 @@ def _launch_log_path() -> str:
 
 def launch_log(msg: str):
     """起動の記録（logs/mfm_launch.log）。ラッパーの bat の出力もここへ入る。"""
-    p = _launch_log_path()
-    if not p:
-        return
     try:
         import datetime
-        try:
-            if os.path.getsize(p) > 1024 * 1024:
-                os.replace(p, p + ".1")
-        except OSError:
-            pass
-        with open(p, "a", encoding="utf-8") as f:
-            f.write("[%s pid=%d] %s\n" % (
-                datetime.datetime.now().strftime("%m-%d %H:%M:%S"), os.getpid(), msg))
+        from core import log_lines
+        log_lines.append(_launch_log_path, "[%s pid=%d] %s\n" % (
+            datetime.datetime.now().strftime("%m-%d %H:%M:%S"), os.getpid(), msg), 1024 * 1024)
     except Exception:
         pass
 

@@ -855,11 +855,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         if path.lower().endswith((".lnk", ".url")):
             if self._enter_link_path(path, add_to_history):
                 return
-        try:
-            is_file = os.path.isfile(path)
-        except OSError:
-            is_file = False
-        if is_file:
+        if _fs.kind(path, 1.0) == "file":      # 返らない時はフォルダとして進む（読み込み中の表示になる）
             self._open_path_externally(path)
             return
         self._navigate_now(path, add_to_history)
@@ -872,25 +868,21 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
            そこへ。Qt のモデルが «.lnk» の名前を Windows のショートカットと
            して扱って索引を作れない時は、実体（realpath）へ移動する"""
         try:
-            target = resolve_windows_shortcut(path) if os.path.isfile(path) else None
+            target = resolve_windows_shortcut(path) if _fs.kind(path, 1.0) == "file" else None
         except Exception as _e:
             _swallow(_e, "ui/browser_panel.py _enter_link_path(resolve)")
             target = None
-        if target and os.path.exists(target):
+        if target and _fs.exists(target):
             _mfm_log("enter_link: shortcut %r -> %r" % (path, target))
             self.status_message.emit(
                 tr("ショートカット解決: %s → %s",
                    "Shortcut resolved: %s -> %s") % (path, target))
-            if os.path.isdir(target):
+            if _fs.real_dir(target):
                 self._navigate_now(os.path.normpath(target), add_to_history)
             else:
                 self._navigate(target)
             return True
-        try:
-            is_dir = os.path.isdir(path)
-        except OSError:
-            is_dir = False
-        if not is_dir:
+        if not _fs.real_dir(path, unknown=False):
             return False
         try:
             valid = self._fs_model.index(path).isValid()
@@ -1719,16 +1711,7 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         通常フォルダまで常にTrueになり、リンク配下へ入る度にビューが
         折りたたまれる。islink / readlink は最終要素のみを見るため安全。
         """
-        try:
-            if _fs.islink(path):      # symlink（最終要素のみ・ターゲット未接続でもTrue）
-                return True
-        except OSError:
-            pass
-        try:
-            os.readlink(path)             # ジャンクションも検出。リンクでなければOSError
-            return True
-        except OSError:
-            return False
+        return _fs.is_link(path)
 
     def _follow_link(self, path: str):
         """
@@ -1955,6 +1938,10 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         if not (low.endswith(".lnk") or low.endswith(".url")):
             _mfm_log("follow_shortcut: 非ショートカット path=%r" % path)
             return False
+        if _fs.kind(path, 1.0) is None:       # ドライブの返事が無い。中身を読みに行くと画面ごと止まる
+            self.status_message.emit(
+                tr("応答がありません: %s", "Not responding: %s") % path)
+            return True
         target = resolve_windows_shortcut(path)
         _mfm_log("follow_shortcut: path=%r -> target=%r exists=%s"
                  % (path, target, (_fs.exists(target) if target else None)))

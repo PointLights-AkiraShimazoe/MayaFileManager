@@ -37,7 +37,11 @@ except ImportError:  # PySide2
     from PySide2.QtWidgets import QFileIconProvider
 
 from core.merge_browse import merge_children, flatten_files
+from core.side_lane import Lane
 from core.file_operations import open_with_default_app
+
+
+_LANE = Lane("mfm-merge")
 
 
 class _MNode:
@@ -90,7 +94,7 @@ class MergeModel(QAbstractItemModel):
             is_flat = (self._mode == "flat" and node is self._anchor) \
                 or (id(node) in self._flat_nodes)
             if is_flat:
-                for i, fp in enumerate(flatten_files(srcs)):
+                for i, fp in enumerate(_LANE.run(lambda: flatten_files(srcs), 2.5)[1] or ()):
                     kids.append(_MNode(os.path.basename(fp), False, path=fp,
                                        parent=node, row=i))
             else:

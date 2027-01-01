@@ -35,16 +35,9 @@ def clog(msg):
     止まったかを後から追えるようにする（実機 2026-12-11: 参照の多い大きなシーンで点検が終わらなかった）。"""
     try:
         import threading
-        from core.log_dir import user_log_dir
-        p = os.path.join(user_log_dir(), "mfm_cleanup.log")
-        try:
-            if os.path.getsize(p) > 2 * 1024 * 1024:
-                os.replace(p, p + ".1")
-        except OSError:
-            pass
-        with open(p, "a", encoding="utf-8") as f:
-            f.write("[%s %s] %s\n" % (time.strftime("%m-%d %H:%M:%S"),
-                                      threading.current_thread().name, msg))
+        from core import log_lines
+        log_lines.append(log_lines.in_log_dir("mfm_cleanup.log"), "[%s %s] %s\n" % (
+            time.strftime("%m-%d %H:%M:%S"), threading.current_thread().name, msg), 2 * 1024 * 1024)
     except Exception:
         pass
 

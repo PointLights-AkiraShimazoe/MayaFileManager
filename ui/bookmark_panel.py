@@ -620,23 +620,23 @@ class BookmarkPanel(QWidget):
 
     def add_path(self, path: str, btype: str = "directory"):
         """Called by BrowserPanel context menu 'Add bookmark'."""
-        import os
+        from core import fast_stat as _fs
         if not path or self._bm.is_bookmarked(path):
             return
-        if btype == "directory" or os.path.isdir(path):
+        if btype == "directory" or _fs.real_dir(path):
             self._bm.add_directory(path)
         else:
             self._bm.add_file(path)
 
     def _on_external_paths(self, paths):
         """ブラウザ等からD&Dされたパス群をブックマークに追加。"""
-        import os
+        from core import fast_stat as _fs
         for p in paths:
             if not p or self._bm.is_bookmarked(p):
                 continue
-            if os.path.isdir(p):
+            if _fs.real_dir(p, unknown=False):
                 self._bm.add_directory(p)
-            elif os.path.isfile(p):
+            elif _fs.isfile(p):
                 self._bm.add_file(p)
 
     # ------------------------------------------------------------------

@@ -39,15 +39,9 @@ def fswatch_log(msg: str):
     try:
         import datetime
         from ui.browser_util import _MFM_LOG_DIR
-        p = os.path.join(_MFM_LOG_DIR, "mfm_fswatch.log")
-        try:
-            if os.path.getsize(p) > 1024 * 1024:
-                os.replace(p, p + ".1")
-        except OSError:
-            pass
-        with open(p, "a", encoding="utf-8") as f:
-            f.write("[%s pid=%d] %s\n" % (
-                datetime.datetime.now().strftime("%m-%d %H:%M:%S"), os.getpid(), msg))
+        from core import log_lines
+        log_lines.append(os.path.join(_MFM_LOG_DIR, "mfm_fswatch.log"), "[%s pid=%d] %s\n" % (
+            datetime.datetime.now().strftime("%m-%d %H:%M:%S"), os.getpid(), msg), 1024 * 1024)
     except Exception:
         pass
 

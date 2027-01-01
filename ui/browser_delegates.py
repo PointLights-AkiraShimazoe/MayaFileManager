@@ -6,6 +6,7 @@ StatusBadgeDelegate: Git/SVN/Perforce/クラウドの状態バッジ"""
 from core.own_theme import qss_vars
 from core.ui_scale import Dpx, dpx
 from core.diag import swallow as _swallow  # r112
+from core import fast_stat as _fs
 
 import os
 
@@ -250,10 +251,7 @@ class ThumbnailDelegate(QStyledItemDelegate):
             except Exception as _e:
                 _swallow(_e, "ui/browser_delegates.py paint(path_of_index)")
                 file_path = ""
-            try:
-                is_dir = bool(file_path) and os.path.isdir(file_path)
-            except OSError:
-                is_dir = False
+            is_dir = bool(file_path) and _fs.real_dir(file_path, unknown=False)
         else:
             source_model = index.model()
             source_index = index

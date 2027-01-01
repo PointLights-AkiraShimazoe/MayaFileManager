@@ -15,9 +15,12 @@ import time
 import uuid
 
 from core.diag import swallow as _swallow
+from core.side_lane import Lane
 
 KEY = "maya_standby"          # 設定。既定 OFF
 _host = None
+LANE = Lane("mfm-standby")    # 部品への頼み。部品の鍵は、止まった窓の返事を待つ間も掛かっている事がある
+_last = {}                    # 最後に返ってきた状態
 STARTED = None                # host.start に渡した条件（同じなら呼び直さない）
 SPLASH = re.compile(r"^Maya-?\s?\d*$")      # Maya の起動画面の題名
 # 裏で起動する時だけの、前面を取らせないための手当て（試験で入り切りする）
@@ -44,6 +47,7 @@ def close():
     count_mayas(False)
     MINE.clear()
     del JOBS[:]
+    _last.clear()
     if h is not None:
         try:
             h.close()
@@ -66,6 +70,29 @@ def make_spec(inst, args, env, wrapper):
                     "env": env, "wrapper": wrapper},
             "version": str(inst.version), "bin": os.path.dirname(str(inst.executable)),
             "launch": launch, "indirect": bool(wrapper), "lock_front": LOCK_FRONT, "front_mode": FRONT_MODE}
+
+
+def ask(fn, wait=0.2):
+    """部品への頼みを、画面を待たせずに行う。(返ってきたか, 戻り値)。頼んだ順に必ず行われる。"""
+    return LANE.run(fn, wait)
+
+
+def read(fn, wait=0.2):
+    """値を聞くだけの頼み。部品が返事をしない間は、溜めずに (False, None) を返す。"""
+    return (False, None) if LANE.late() else LANE.run(fn, wait)
+
+
+def state(h) -> dict:
+    """部品の今の状態。返ってこない時は、最後に分かっていた物。"""
+    def _read():
+        _last["host"], _last["state"] = h, h.state()
+    read(_read)
+    return dict(_last["state"]) if _last.get("host") is h else {"state": "waiting", "reason": ""}
+
+
+def stuck() -> bool:
+    """部品が返事をしていない。この間の «起動» と «開く» は、普通の起動で行う。"""
+    return LANE.late()
 
 
 # ── 準備の長さ ─────────────────────────────────────────────────

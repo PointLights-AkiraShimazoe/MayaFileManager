@@ -8,6 +8,7 @@ ui/browser_panel.py が 4,400 行を超えて読めなくなっていたので�
 単体では使わない。
 """
 from core.diag import swallow as _swallow  # r112
+from core import fast_stat as _fs
 from core.i18n import tr  # r118: モジュールレベルで提供（ローカル import 不要）
 
 import os
@@ -77,7 +78,7 @@ class RenameMixin:
         # 名前の編集中に続けて作った時は、先に確定する（しないと、編集中のフォルダの «中» に作っていた）
         self.commit_inline_edit()
         folder = folder or self._active_column_folder()
-        if not folder or not os.path.isdir(folder):
+        if not folder or not _fs.real_dir(folder, 1.0, unknown=False):
             self.status_message.emit(tr("作成先フォルダを特定できません",
                                        "Cannot determine the target folder"))
             return
@@ -157,7 +158,6 @@ class RenameMixin:
         監視ハンドル／OneDrive 同期が原因のことが多いので、手放し＋再試行＋
         シェル経由フォールバックまで面倒を見る。"""
         try:
-            from core import fast_stat as _fs
             _fs.invalidate(src, dst)
         except Exception:
             pass
@@ -295,7 +295,7 @@ class RenameMixin:
         ed.raise_()
         ed.setFocus(Qt.OtherFocusReason)
         # Explorer 同様、拡張子を除いた部分を選択
-        stem_len = len(name) if os.path.isdir(path) else len(os.path.splitext(name)[0])
+        stem_len = len(name) if _fs.real_dir(path, unknown=False) else len(os.path.splitext(name)[0])
         ed.setSelection(0, stem_len if stem_len > 0 else len(name))
         self._inline_editor = ed
         state = {"done": False}

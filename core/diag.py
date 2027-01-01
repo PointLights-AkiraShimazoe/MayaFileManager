@@ -54,10 +54,10 @@ def swallow(exc, where=""):
         if where in _seen:
             return                      # 同じ場所は 1 回だけ
         _seen.add(where)
-        with open(_LOG_PATH, "a", encoding="utf-8") as f:
-            f.write("[%s] BUG?: %s で %s: %s\n"
-                    % (datetime.datetime.now().strftime("%H:%M:%S"),
-                       where or "(場所不明)", type(exc).__name__, exc))
+        from core import log_lines
+        log_lines.append(_LOG_PATH, "[%s] BUG?: %s で %s: %s\n"
+                         % (datetime.datetime.now().strftime("%H:%M:%S"),
+                            where or "(場所不明)", type(exc).__name__, exc))
     except Exception:
         pass                            # ログ自体の失敗は本当に無視してよい
 

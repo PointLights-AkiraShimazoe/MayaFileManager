@@ -806,11 +806,12 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
 
     def _on_bookmark_requested(self, paths):
         """ブラウザの右クリック『ブックマークに追加』を BookmarkManager に反映する。"""
+        from core import fast_stat as _fs
         added = 0
         for p in paths:
             if not p or self._bm_mgr.is_bookmarked(p):
                 continue
-            if os.path.isdir(p):
+            if _fs.real_dir(p):
                 self._bm_mgr.add_directory(p)
             else:
                 self._bm_mgr.add_file(p)

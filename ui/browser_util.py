@@ -4,6 +4,7 @@
 ここは «他のどのブラウザ系モジュールからも import される» 最下層。
 逆向きの import（browser_panel 等を読む）は循環するので禁止。"""
 from core.diag import swallow as _swallow  # r112
+from core import log_lines
 
 import os
 import threading
@@ -336,9 +337,8 @@ def _mfm_slow_note(msg: str):
     （フリーズ原因の«呼び出し単位»の特定用）。"""
     try:
         import datetime
-        with open(_MFM_FREEZE_LOG, "a", encoding="utf-8") as f:
-            f.write("[%s] SLOW: %s\n"
-                    % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
+        log_lines.append(_MFM_FREEZE_LOG, "[%s] SLOW: %s\n"
+                         % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
     except OSError:
         pass
 
@@ -363,9 +363,8 @@ def _mfm_warn(msg: str):
     痛い目を見た。頻度の低い失敗だけはここで必ず残す。"""
     try:
         import datetime
-        with open(_MFM_LOG_PATH, "a", encoding="utf-8") as f:
-            f.write("[%s] WARN: %s\n"
-                    % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
+        log_lines.append(_MFM_LOG_PATH, "[%s] WARN: %s\n"
+                         % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
     except Exception as _e:
         _swallow(_e, "ui/browser_util.py:258 _mfm_warn")
 
@@ -381,8 +380,7 @@ def _mfm_uilog(msg: str, with_stack: bool = False):
             import traceback
             frames = traceback.format_stack(limit=6)[:-1]
             line += "\n" + "".join("    " + l for l in frames)
-        with open(_MFM_UI_LOG, "a", encoding="utf-8") as f:
-            f.write(line.rstrip("\n") + "\n")
+        log_lines.append(_MFM_UI_LOG, line.rstrip("\n") + "\n")
     except Exception as _e:
         _swallow(_e, "ui/browser_util.py:275 _mfm_uilog")
 
@@ -439,8 +437,7 @@ def _mfm_timeline(msg: str):
         t = _time_mod.monotonic() - _MFM_T0
         if t > 120.0:
             return
-        with open(_MFM_STARTUP_LOG, "a", encoding="utf-8") as f:
-            f.write("[%7.2fs] %s\n" % (t, msg))
+        log_lines.append(_MFM_STARTUP_LOG, "[%7.2fs] %s\n" % (t, msg))
     except OSError:
         pass
 
@@ -515,16 +512,8 @@ def fileops_log(msg: str):
     2MB を超えたら .1 へ回す。失敗しても何もしない。"""
     try:
         import datetime
-        p = os.path.join(_MFM_LOG_DIR, "mfm_fileops.log")
-        try:
-            if os.path.getsize(p) > 2 * 1024 * 1024:
-                os.replace(p, p + ".1")
-        except OSError:
-            pass
-        with open(p, "a", encoding="utf-8") as f:
-            f.write("[%s pid=%d] %s\n" % (
-                datetime.datetime.now().strftime("%m-%d %H:%M:%S"),
-                os.getpid(), msg))
+        log_lines.append(os.path.join(_MFM_LOG_DIR, "mfm_fileops.log"), "[%s pid=%d] %s\n" % (
+            datetime.datetime.now().strftime("%m-%d %H:%M:%S"), os.getpid(), msg), 2 * 1024 * 1024)
     except Exception:
         pass
 
@@ -543,8 +532,8 @@ def _mfm_log(msg: str):
         return
     try:
         import datetime
-        with open(_MFM_LOG_PATH, "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n" % (datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3], msg))
+        log_lines.append(_MFM_LOG_PATH, "[%s] %s\n"
+                         % (datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3], msg))
     except Exception as _e:
         _swallow(_e, "ui/browser_util.py:331 _mfm_log")
 

@@ -17,7 +17,7 @@ import os
 from core.compat import (
     Qt, Signal, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
     QToolButton, QListView, QAbstractItemView, QSortFilterProxyModel,
-    QFileInfo, QApplication, QDrag, QMimeData, QUrl, QSize,
+    QFileInfo, QApplication, QDrag, QMimeData, QTimer, QUrl, QSize,
 )
 
 try:  # PySide6
@@ -32,6 +32,7 @@ except ImportError:  # PySide2
 
 from core.compat import QtCore
 from core.merge_browse import flatten_files
+from core.side_lane import Lane
 from core.file_operations import open_with_default_app
 from core.i18n import tr
 from core.line_icons import face
@@ -42,6 +43,19 @@ from ui.elide_combo import ElideCombo
 _PATH_ROLE = Qt.UserRole + 1
 _SIZE_ROLE = Qt.UserRole + 2
 _MTIME_ROLE = Qt.UserRole + 3
+GATHER_WAIT_SEC = 1.0        # 一覧を集めるのを画面が待つ上限。間に合わない分は、届いた時に並べる
+
+
+def _gather(dirs, recursive):
+    """[(パス, 大きさ, 更新日時)]。ディスクを読むので、画面のスレッドでは呼ばない。"""
+    out = []
+    for fp in flatten_files(dirs, recursive=recursive):
+        try:
+            st = os.stat(fp)
+            out.append((fp, st.st_size, st.st_mtime))
+        except OSError:
+            out.append((fp, None, None))
+    return out
 
 
 class _DragListView(QListView):
@@ -288,6 +302,11 @@ class FlatColumn(QWidget):
         super().__init__(parent)
         self._icons = QFileIconProvider()
         self._sources = []
+        self._lane = Lane("mfm-flat")
+        self._late_box = None                # まだ届いていない一覧
+        self._late_timer = QTimer(self)
+        self._late_timer.setInterval(200)
+        self._late_timer.timeout.connect(self._take_late)
         # r120: 表示モード（ユーザー指示「平坦表示でもサムネイルモードを
         # 選べるように」）。カラムと違い平坦カラムは «フォルダ» を持たないので、
         # 記憶はフォルダ別ではなく 1 つ（保存は親＝BrowserPanel が行う）。
@@ -501,8 +520,25 @@ class FlatColumn(QWidget):
         """選択フォルダ群を設定して平坦一覧を再構築する。"""
         self._sources = list(dirs or [])
         self._src.clear()
-        for fp in flatten_files(self._sources,
-                                recursive=getattr(self, "_recursive", True)):
+        srcs, deep, box = list(self._sources), getattr(self, "_recursive", True), []
+        self._late_box = None
+        done, _v = self._lane.run(lambda: box.append(_gather(srcs, deep)), GATHER_WAIT_SEC)
+        if done:
+            self._fill(box[0])
+        else:                         # ドライブの返事が遅い。画面は待たず、届いた時に並べる
+            self._late_box = box
+            self._late_timer.start()
+
+    def _take_late(self):
+        box = self._late_box
+        if box:
+            self._late_box = None
+            self._fill(box[0])
+        if self._late_box is None:
+            self._late_timer.stop()
+
+    def _fill(self, rows):
+        for fp, size, mtime in rows:
             it = QStandardItem(os.path.basename(fp))
             it.setEditable(False)
             # r146（ユーザー指示 2026-10-26）: マウスオーバーで «平坦化した
@@ -514,12 +550,9 @@ class FlatColumn(QWidget):
             except Exception as _e:
                 _swallow(_e, "ui/flat_column.py:322 set_sources")
             it.setData(fp, _PATH_ROLE)
-            try:
-                st = os.stat(fp)
-                it.setData(st.st_size, _SIZE_ROLE)
-                it.setData(st.st_mtime, _MTIME_ROLE)
-            except OSError:
-                pass
+            if size is not None:
+                it.setData(size, _SIZE_ROLE)
+                it.setData(mtime, _MTIME_ROLE)
             self._src.appendRow(it)
         self._proxy.set_sort(self._sort_combo.currentData() or "name",
                              not self._order_btn.isChecked())

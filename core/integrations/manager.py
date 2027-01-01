@@ -53,10 +53,9 @@ def _ilog(msg: str):
     r126: マネージャーが複数あっても混ざらないよう pid を添える。"""
     try:
         import datetime
-        with open(_LOG_PATH, "a", encoding="utf-8") as f:
-            f.write("[%s pid=%d] %s\n"
-                    % (datetime.datetime.now().strftime("%H:%M:%S"),
-                       os.getpid(), msg))
+        from core import log_lines
+        log_lines.append(_LOG_PATH, "[%s pid=%d] %s\n"
+                         % (datetime.datetime.now().strftime("%H:%M:%S"), os.getpid(), msg))
     except OSError:
         pass
 

@@ -55,11 +55,9 @@ def _compact_log(msg: str):
     try:
         import datetime
         from ui.browser_util import _MFM_LOG_DIR
-        with open(os.path.join(_MFM_LOG_DIR, "mfm_compact.log"), "a",
-                  encoding="utf-8") as f:
-            f.write("[%s pid=%d] %s\n" % (
-                datetime.datetime.now().strftime("%m-%d %H:%M:%S"),
-                os.getpid(), msg))
+        from core import log_lines
+        log_lines.append(os.path.join(_MFM_LOG_DIR, "mfm_compact.log"), "[%s pid=%d] %s\n" % (
+            datetime.datetime.now().strftime("%m-%d %H:%M:%S"), os.getpid(), msg))
     except Exception:
         pass
 
@@ -706,10 +704,11 @@ class CompactController(QObject):
             if panel is None or mime is None or not mime.hasUrls():
                 return
             import os as _os
+            from core import fast_stat as _fs
             paths = [u.toLocalFile() for u in mime.urls()]
             paths = [_os.path.normpath(p) for p in paths if p]
             dest = panel.current_path()
-            if not paths or not dest or not _os.path.isdir(dest):
+            if not paths or not dest or not _fs.real_dir(dest):
                 return
             from core.compat import QCursor
             QTimer.singleShot(

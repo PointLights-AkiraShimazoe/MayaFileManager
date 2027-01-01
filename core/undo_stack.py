@@ -163,10 +163,10 @@ def _retry(fn, *a, wait: float = 6.0):
 def _log(msg: str):
     """Undo / Redo の一手ずつを fileops のログへ（後から «何が起きたか» を追える）。"""
     try:
-        from core.log_dir import user_log_dir
+        from core import log_lines
         import time
-        with open(os.path.join(user_log_dir(), "mfm_fileops.log"), "a", encoding="utf-8") as f:
-            f.write("[%s pid=%d] undo: %s\n" % (time.strftime("%m-%d %H:%M:%S"), os.getpid(), msg))
+        log_lines.append(log_lines.in_log_dir("mfm_fileops.log"), "[%s pid=%d] undo: %s\n" % (
+            time.strftime("%m-%d %H:%M:%S"), os.getpid(), msg))
     except Exception as _e:
         _swallow(_e, "core/undo_stack.py _log")
 

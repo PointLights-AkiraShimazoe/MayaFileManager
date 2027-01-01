@@ -37,9 +37,9 @@ def _thumb_log(msg: str):
         return
     try:
         import datetime
-        with open(_THUMB_LOG, "a", encoding="utf-8") as f:
-            f.write("[%s] thumb: %s\n"
-                    % (datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3], msg))
+        from core import log_lines
+        log_lines.append(_THUMB_LOG, "[%s] thumb: %s\n"
+                         % (datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3], msg))
     except Exception as _e:
         _swallow(_e, "core/thumbnail_generator.py:42 _thumb_log")
 

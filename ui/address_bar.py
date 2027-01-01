@@ -265,10 +265,8 @@ class AddressBar(QWidget):
     def _looks_like_dir(path: str) -> bool:
         if path.endswith(("/", "\\")):
             return True
-        try:
-            return os.path.isdir(path)
-        except OSError:
-            return False
+        from core import fast_stat as _fs
+        return _fs.real_dir(path, unknown=not os.path.splitext(path)[1])
 
     # ── コピー ───────────────────────────────────────────────────
     def copy_full_path(self) -> str:

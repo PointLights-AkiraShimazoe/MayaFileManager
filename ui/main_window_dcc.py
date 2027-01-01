@@ -1216,7 +1216,7 @@ class MainWindowDccMixin(MayaTargetMixin):
                 return
             hwnd = found[0]
             if u32.IsIconic(hwnd):
-                u32.ShowWindow(hwnd, 9)    # SW_RESTORE
+                u32.ShowWindowAsync(hwnd, 9)    # SW_RESTORE。ShowWindow は、止まった相手の返事を待ってしまう
             u32.SetForegroundWindow(hwnd)
         except Exception as e:
             if quiet:
@@ -2778,7 +2778,8 @@ class MainWindowDccMixin(MayaTargetMixin):
         （空白右クリック）または単一ファイル（名前欄の初期値）。"""
         from ui.save_dialog import SaveDialog
         dcc = "blender" if dcc == "blender" else "maya"
-        if os.path.isdir(target):
+        from core import fast_stat as _fs
+        if _fs.real_dir(target, unknown=not os.path.splitext(target)[1]):
             folder, initial = target, ""
         else:
             folder, initial = os.path.dirname(target), os.path.basename(target)

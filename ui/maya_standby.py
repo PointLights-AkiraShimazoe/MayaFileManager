@@ -83,7 +83,7 @@ class StandbyCtl(QObject):
                 self._next = None
             if spec is None or self.problem:
                 if sb.host(False) is not None:
-                    sb.host().stop()
+                    sb.ask(sb.host().stop)
                 sb.STARTED = None
             elif sb.SETTLE is not None and not force:
                 pass                          # Windows と同時に開始した直後。落ち着いてから用意する（refresh が見る）
@@ -93,7 +93,7 @@ class StandbyCtl(QObject):
                     self._switch.start()
             elif force or new or sb.STARTED != spec["key"]:
                 sb.SETTLE = None
-                sb.host().start(spec)
+                sb.ask(lambda h=sb.host(): h.start(spec))
                 sb.STARTED = spec["key"]
                 self._since = time.monotonic()
         except Exception as _e:
@@ -114,8 +114,8 @@ class StandbyCtl(QObject):
         try:
             if spec is None or not self.on() or sb.STARTED == spec["key"] or sb.SETTLE is not None:
                 return                        # SETTLE の間は、落ち着いた時に refresh が今の条件で始める
-            sb.host().stop()
-            sb.host().start(spec)
+            sb.ask(sb.host().stop)
+            sb.ask(lambda h=sb.host(): h.start(spec))
             sb.STARTED = spec["key"]
         except Exception as _e:
             _swallow(_e, "ui/maya_standby.py _switched")
@@ -171,7 +171,7 @@ class StandbyCtl(QObject):
             return
         for pid in pids:
             if pid:
-                h.track(int(pid))
+                sb.ask(lambda p=int(pid): h.track(p))
 
     # ── 起動 ────────────────────────────────────────────────
     def reserved(self):
@@ -207,7 +207,7 @@ class StandbyCtl(QObject):
         h = sb.host(False)
         if not self.on() or self.problem or h is None:
             return False
-        return h.state()["state"] in USABLE and (
+        return sb.state(h)["state"] in USABLE and not sb.stuck() and (
             self.busy_here() or not self._win._bridge.is_connected(timeout=0.3))
 
     def open(self, code="", label="", log=None, gate=None) -> bool:
@@ -224,8 +224,8 @@ class StandbyCtl(QObject):
         now = time.monotonic()
         try:
             spec, h = self._spec(), sb.host()
-            was = h.state()
-            if spec is None or was["state"] not in USABLE:
+            was = sb.state(h)
+            if spec is None or sb.stuck() or was["state"] not in USABLE:
                 return False
             port, present = quick_free_port(reserved=self.reserved())
             out = sb.new_result_path() if code else ""
@@ -327,9 +327,9 @@ class StandbyCtl(QObject):
 
     def _step_standby(self, job):
         w, h = self._win, sb.host(False)
-        t = h.ticket(job["ticket"]) if h is not None else None
+        got, t = sb.read(lambda: h.ticket(job["ticket"])) if h is not None else (True, None)
         if t is None:
-            return True
+            return got                         # 返事が無いだけなら、待ち続ける
         if t["pid"] and job["pid"] != t["pid"]:
             job["pid"] = t["pid"]
             claim = (getattr(w, "_launch_claims", None) or {}).get("maya")
@@ -343,9 +343,11 @@ class StandbyCtl(QObject):
             # 取り消せた時だけ替える。取り消せない（もう開き始めた）のに起動を重ねると、二重に開く
             if job.get("shown") or time.monotonic() < job["limit"] or not getattr(h, "cancel", None):
                 return False
-            if not h.cancel(job["ticket"]):
+            if not sb.read(lambda: h.cancel(job["ticket"]))[1]:
                 return False
-            t = h.ticket(job["ticket"])
+            got, t = sb.read(lambda: h.ticket(job["ticket"]))
+            if t is None:
+                return got
         reply = sb.take_result(job["out"]) if job["out"] else None
         w._refresh_maya_connections()
         sb.MINE.discard(int(job["pid"] or 0))
@@ -447,7 +449,7 @@ class StandbyCtl(QObject):
                 c.show_standby(None)
             return
         h = sb.host(False)
-        s = h.state() if h is not None else {}
+        s = sb.state(h) if h is not None else {}
         if sb.SETTLE is not None:
             s = {"state": "paused", "reason": "boot"}
             if time.monotonic() - self._looked >= 5:

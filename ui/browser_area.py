@@ -14,6 +14,7 @@ get_state()/apply_state() で保存・復元する。
 プリセットボタンの両方に適用される。
 """
 from core.diag import swallow as _swallow  # r112
+from core import fast_stat as _fs
 
 import os
 
@@ -335,10 +336,10 @@ class BrowserArea(QWidget):
             return
         try:
             cur = self.browser.current_path()
-            if prev and cur and os.path.isdir(cur):
+            if prev and cur and _fs.real_dir(cur):
                 self._preset_paths[prev] = cur
             nxt = self._preset_paths.get(new)
-            if nxt and os.path.isdir(nxt) and \
+            if nxt and _fs.real_dir(nxt) and \
                     os.path.normcase(os.path.abspath(nxt)) != \
                     os.path.normcase(os.path.abspath(cur or "")):
                 self.browser.navigate_to(nxt)
@@ -419,7 +420,7 @@ class BrowserArea(QWidget):
             cur = self.browser.current_path()
             active = self.quick_nav.active_preset()
             paths = dict(self._preset_paths)
-            if active and cur and os.path.isdir(cur):
+            if active and cur and _fs.real_dir(cur):
                 paths[active] = cur          # 現在のプリセットの分も確定させる
             return {
                 "path": cur,
@@ -454,7 +455,7 @@ class BrowserArea(QWidget):
             finally:
                 self._restoring_state = False
             path = state.get("path")
-            if path and os.path.isdir(path):
+            if path and _fs.real_dir(path, 1.0, unknown=False):
                 self.browser.navigate_to(path)
         except Exception as _e:
             _swallow(_e, "ui/browser_area.py:288 apply_state")

@@ -26,12 +26,15 @@ from core.diag import diag_off as _diag_off
 WAIT_SEC = 0.05          # UI スレッドが待つ上限
 TTL_SEC = 2.0            # 答えを信じる時間（その後は裏で取り直す）
 MAX_WORKERS = 4
+LATE_SEC = 1.0           # これより長く返らない問い合わせがあるドライブは «止まっている» とみなす
+MOST_WORKERS = 24        # 止まったドライブにスレッドを取られても、ほかのドライブへは答えられるように足す上限
 IDLE_SEC = 30.0          # 仕事が無ければスレッドを終える（Maya の中で入れ直しても増えない）
 
 _lock = threading.Lock()
 _cache = {}              # key -> (kind, monotonic)
 _inflight = {}           # key -> threading.Event
-_queue = []              # [(key, path)]
+_queue = []              # [(key, path, 調べる関数)]
+_running = {}            # スレッド -> 始めた時刻
 _cv = threading.Condition(_lock)
 _workers = []
 
@@ -61,16 +64,49 @@ def _stat_kind(path):
     return "file"
 
 
+def _link_kind(path):
+    """最後の要素がリンク（ジャンクションも）か。リンク先は見ない。"""
+    try:
+        os.readlink(path)
+        return "link"
+    except (OSError, ValueError):
+        return "no"
+
+
+def _real_dir(path):
+    """リンクをたどった先がフォルダか。"""
+    return "dir" if os.path.isdir(path) else "no"
+
+
+_TAGS = ("link:", "real:")
+
+
+def _drive(path):
+    return os.path.splitdrive(path)[0].lower()
+
+
+def _stopped(path, now):
+    """_lock を持って呼ぶ。同じドライブに、返らないままの問い合わせがあるか。"""
+    d = _drive(path)
+    return any(ev.drive == d and now - ev.started > LATE_SEC for ev in _inflight.values())
+
+
 def _worker():
+    me = threading.current_thread()
     while True:
         with _cv:
             while not _queue:
                 if not _cv.wait(IDLE_SEC) and not _queue:
-                    _workers.remove(threading.current_thread())
+                    _workers.remove(me)
                     return
-            key, path = _queue.pop(0)
-        kind = _stat_kind(path)
+            key, path, fn = _queue.pop(0)
+            _running[me] = time.monotonic()
+        try:
+            kind = fn(path)
+        except Exception:
+            kind = "missing"
         with _cv:
+            _running.pop(me, None)
             _cache[key] = (kind, time.monotonic())
             ev = _inflight.pop(key, None)
             if len(_cache) > 50000:
@@ -81,7 +117,9 @@ def _worker():
 
 def _ensure_workers():
     """_lock を持って呼ぶ。足りない分だけ起こす。"""
-    for i in range(len(_workers), MAX_WORKERS):
+    now = time.monotonic()
+    late = sum(now - t > LATE_SEC for t in _running.values())
+    for i in range(len(_workers), min(MOST_WORKERS, MAX_WORKERS + late)):
         t = threading.Thread(target=_worker, daemon=True,
                              name="mfm-fast-stat-%d" % i)
         _workers.append(t)
@@ -90,22 +128,30 @@ def _ensure_workers():
 
 def kind(path, wait=WAIT_SEC):
     """"dir"/"file"/"link"/"missing"。猶予内に取れなければ None（仮の答えは呼ぶ側）。"""
+    return _ask(path, _stat_kind, "", wait)
+
+
+def _ask(path, fn, tag, wait):
     if not path:
         return "missing"
     if _diag_off("no_fast_stat"):
-        return _stat_kind(path)
-    key = _key(path)
+        return fn(path)
+    key = tag + _key(path)
     now = time.monotonic()
     with _cv:
         hit = _cache.get(key)
         fresh = hit is not None and (now - hit[1]) < TTL_SEC
         if not fresh:
             ev = _inflight.get(key)
+            if _stopped(path, now):
+                wait = 0.0             # 止まったドライブ。別のパスを聞いても 1 つずつは待たない
+                if ev is None and sum(e.drive == _drive(path) for e in _inflight.values()) >= MAX_WORKERS:
+                    return hit[0] if hit else None      # 問い合わせを積まない（ほかのドライブの分のスレッドを残す）
             if ev is None:
                 ev = threading.Event()
-                ev.started = now
+                ev.started, ev.drive = now, _drive(path)
                 _inflight[key] = ev
-                _queue.append((key, path))
+                _queue.append((key, path, fn))
                 _ensure_workers()
                 _cv.notify()
             elif now - getattr(ev, "started", now) > wait:
@@ -157,6 +203,17 @@ def exists(path, wait=WAIT_SEC):
     return k != "missing"
 
 
+def real_dir(path, wait=WAIT_SEC, unknown=True):
+    """os.path.isdir と同じ（リンクはたどる）。間に合わない時は unknown。"""
+    k = _ask(path, _real_dir, "real:", wait)
+    return unknown if k is None else k == "dir"
+
+
+def is_link(path, wait=WAIT_SEC):
+    """リンクかジャンクションか。間に合わない時は «違う»。"""
+    return _ask(path, _link_kind, "link:", wait) == "link"
+
+
 def invalidate(*paths):
     """自分で動かした／消したパスの答えを捨てる（親フォルダも）。"""
     with _cv:
@@ -164,6 +221,8 @@ def invalidate(*paths):
             if not p:
                 continue
             k = _key(p)
+            for t in _TAGS:
+                _cache.pop(t + k, None)
             _cache.pop(k, None)
             try:
                 _cache.pop(_key(os.path.dirname(p.rstrip("/\\"))), None)

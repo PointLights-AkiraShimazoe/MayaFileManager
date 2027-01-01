@@ -40,8 +40,8 @@ def bridge_log(msg: str):
     """Maya連携（ポートスキャン/識別/userSetup）の経緯を記録する。"""
     try:
         import datetime
-        with open(_BRIDGE_LOG, "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n" % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
+        from core import log_lines
+        log_lines.append(_BRIDGE_LOG, "[%s] %s\n" % (datetime.datetime.now().strftime("%H:%M:%S"), msg))
     except OSError:
         pass
 

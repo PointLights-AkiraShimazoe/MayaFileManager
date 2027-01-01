@@ -1892,6 +1892,16 @@ Maya用ファイルマネージャ（PySide6/PySide2両対応、QColumnViewベ�
 * 選んでいない Maya へは IDENTIFY_CODE だけ。保存の見張り・プラグインやツールの調べは選んだ後に入れる。
 * 別スレッドで送る前に送信口を写す（途中で接続先を替えられるため）。test_maya_target が偽の受け口で見る。
 
+## 画面のスレッドは、ディスクも Maya も待たない（2027-01-01）
+
+* 実機でディスクへの書き込みが止まり、コンパクトの記録を 1 行書く所で窓ごと固まった。どのドライブも（C: も）返らなくなる事がある。
+* 記録は `core/log_lines.append`。`open(..., "a")` を ui/ に直接書かない。設定の保存は SettingsManager に任せる（別スレッドで書き、
+  返らなければ最後の中身だけを後で書く。終了の前は `flush`）。
+* フォルダの有無は `core/fast_stat` の `real_dir`（リンクをたどる）/ `isdir` / `is_link`。`unknown` に、返らない時の答えを必ず考えて渡す。
+* 順番が大事な仕事は `core/side_lane.Lane`。裏起動の部品へは `core/standby` の `ask` / `read` / `state` を通す（部品の鍵は、止まった窓を
+  待つ間も掛かる事がある）。ほかのプログラムの窓に `ShowWindow` を使わない（`ShowWindowAsync`）。
+* test_screen_never_waits が «返らないディスク» を作って見る。足した処理もここに足す。
+
 ## 同じ操作を続けてできること（2027-01-01、ユーザー指示）
 
 * «意図が無い限り、連続でできるように»。操作の後は `_focus_column` で焦点を元のカラムへ、`_keep_selected` で選択を戻す。焦点を

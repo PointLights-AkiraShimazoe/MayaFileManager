@@ -19,8 +19,13 @@ import json
 import os
 import copy
 import copy as _copy   # r126: 保存時のスナップショット用
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+
+from core.side_lane import Lane
+
+SAVE_WAIT_SEC = 1.0          # 保存が終わるのを画面が待つ上限（普段は数ミリ秒で終わる）
 
 # ---------------------------------------------------------------------------
 # Default values
@@ -129,6 +134,10 @@ class SettingsManager:
         self._version_state: Dict[str, Any] = {}
 
         self._observers: Dict[str, List[Callable]] = {}
+        self._lane = Lane("mfm-save")
+        self._io_lock = threading.Lock()
+        self._want: Dict[str, Any] = {}        # これから書く分（ファイルごとに最新の 1 つ）
+        self._done: List[Any] = []             # 書き終えて、まだ取り込んでいない分
 
         self.load()
 
@@ -211,38 +220,92 @@ class SettingsManager:
     # 保存のたびにディスクを読み直し、«スナップショットと違う＝自分が
     # 変えたキー» だけを載せて書く。
     # ------------------------------------------------------------------
-    def _save_merged(self, path, current: Dict, snap_key: str, defaults: Dict):
-        snap = (getattr(self, "_snapshot", None) or {}).get(snap_key) or {}
-        disk = self._load_json(path, defaults)
+    # 2027-01-01: 読み直しと書き込みは画面のスレッドで行わない。普段は終わるまで少し待つので、これまでと
+    # 同じに «保存した後» へ進む。ディスクが返らない時は待たずに戻り、書き込みは返り次第に続く。その間の
+    # 変更は、待っている 1 回にまとめる（最後の中身だけを書けばよい）。
+    def _parts(self, state):
+        out = [("settings", self._settings_path(), self._settings, DEFAULT_SETTINGS)]
+        if state:
+            out.append(("global", self._global_state_path(), self._global_state, DEFAULT_GLOBAL_STATE))
+            if self._maya_version:
+                out.append(("version", self._version_state_path(self._maya_version), self._version_state, {}))
+        return out
+
+    def _save_parts(self, state):
+        self._adopt()
+        with self._io_lock:
+            for name, path, current, defaults in self._parts(state):
+                self._want[str(path)] = (name, path, _copy.deepcopy(current), defaults)
+        if self._lane.waiting():
+            return                             # 止まっている。待っている 1 回が、最後の中身を書く
+        done, _v = self._lane.run(self._write_wanted, SAVE_WAIT_SEC)
+        if done:
+            self._adopt()
+
+    def _write_wanted(self):
+        """車線のスレッドで。頼まれている分を、ディスクの今の中身に合わせて書く。"""
+        self._backup_daily()
+        with self._io_lock:
+            jobs, self._want = list(self._want.items()), {}
+        for key, (name, path, mine, defaults) in jobs:
+            with self._io_lock:
+                snap = self._snapshot.get(name) or {}
+            merged = self._merge(self._load_json(path, defaults), mine, snap)
+            if not self._save_json(path, merged):
+                continue                       # 書けなかった分は «自分が変えた» まま残り、次の保存で書く
+            with self._io_lock:
+                if name != "version" or path == self._version_path_now():
+                    self._snapshot[name] = mine
+                    self._done.append((name, mine, merged))
+
+    def _version_path_now(self):
+        return self._version_state_path(self._maya_version) if self._maya_version else None
+
+    @staticmethod
+    def _merge(disk: Dict, mine: Dict, snap: Dict) -> Dict:
         merged = dict(disk)
-        for k, v in current.items():
+        for k, v in mine.items():
             if k not in snap or snap[k] != v:
                 merged[k] = v            # 自分が変えたキー
         for k in list(merged):
             # 自分が «消した» キーも反映する（相手が足したキーは残す）
-            if k in snap and k not in current:
+            if k in snap and k not in mine:
                 merged.pop(k, None)
-        self._save_json(path, merged)
-        current.clear()
-        current.update(merged)
-        if getattr(self, "_snapshot", None) is not None:
-            self._snapshot[snap_key] = _copy.deepcopy(merged)
+        return merged
+
+    def _adopt(self):
+        """書き終えた中身のうち、別のマネージャーが変えた分を自分にも取り込む。
+
+        書いている間に自分が変えたキーには触らない。"""
+        none = object()
+        with self._io_lock:
+            done, self._done = self._done, []
+            for name, mine, merged in done:
+                current = {"settings": self._settings, "global": self._global_state,
+                           "version": self._version_state}[name]
+                snap = dict(self._snapshot.get(name) or {})
+                for k in set(mine) | set(merged):
+                    was, now = mine.get(k, none), merged.get(k, none)
+                    if was is now or was == now or current.get(k, none) != was:
+                        continue
+                    if now is none:
+                        current.pop(k, None)
+                        snap.pop(k, None)
+                    else:
+                        current[k] = now
+                        snap[k] = _copy.deepcopy(now)
+                self._snapshot[name] = snap
+
+    def flush(self, wait: float = 3.0) -> bool:
+        """頼んだ保存が書き終わるまで待つ（終了の前）。"""
+        return self._lane.flush(wait)
 
     def save(self):
         """Persist all state to disk."""
-        self._backup_daily()
-        self._save_merged(self._settings_path(), self._settings,
-                          "settings", DEFAULT_SETTINGS)
-        self._save_merged(self._global_state_path(), self._global_state,
-                          "global", DEFAULT_GLOBAL_STATE)
-        if self._maya_version:
-            self._save_merged(self._version_state_path(self._maya_version),
-                              self._version_state, "version", {})
+        self._save_parts(True)
 
     def save_settings_only(self):
-        self._backup_daily()
-        self._save_merged(self._settings_path(), self._settings,
-                          "settings", DEFAULT_SETTINGS)
+        self._save_parts(False)
 
     # ------------------------------------------------------------------
     # Settings (preferences)
@@ -311,6 +374,7 @@ class SettingsManager:
 
     def set_maya_version(self, version: Optional[str]):
         """Switch active Maya version context (reloads version state)."""
+        self._adopt()
         self._maya_version = version
         if version:
             self._version_state = self._load_json(
@@ -636,7 +700,7 @@ class SettingsManager:
         return result
 
     @staticmethod
-    def _save_json(path: Path, data: Dict):
+    def _save_json(path: Path, data: Dict) -> bool:
         """r126: **アトミックに置き換える。**
 
         従来は open(path, "w") で直接書いていた。書いている最中に別の
@@ -650,12 +714,14 @@ class SettingsManager:
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, str(path))
+            return True
         except OSError as e:
             print(f"[SettingsManager] Could not save {path}: {e}")
             try:
                 os.remove(tmp)
             except OSError:
                 pass
+            return False
 
     # ------------------------------------------------------------------
     # Debug
