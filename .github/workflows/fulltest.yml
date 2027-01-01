@@ -1,0 +1,35 @@
+name: 全テスト（試験用の枝だけ・配布物は作らない）
+on:
+  push:
+    branches: [ "0.9.43-build-fulltest" ]
+permissions:
+  contents: read
+jobs:
+  full:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "PySide6==6.8.3" send2trash
+      - name: 全テスト
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
+        run: |
+          # 一時フォルダが短い名前（RUNNER~1）だとパスの比較が合わないので、長い名前の所にする
+          New-Item -ItemType Directory -Force D:\mfmtemp | Out-Null
+          $env:TEMP = "D:\mfmtemp"; $env:TMP = $env:TEMP
+          python -c "import subprocess,sys; t=open('tests/ci_list.txt').read().split()[${{ matrix.part }}::5]; print(len(t),'files'); sys.exit(subprocess.call([sys.executable,'tests/run_offscreen.py']+t))"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fulltest-log-${{ matrix.part }}
+          path: |
+            mfm_tests*.log
