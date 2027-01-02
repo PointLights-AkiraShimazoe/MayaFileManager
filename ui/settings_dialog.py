@@ -650,12 +650,9 @@ class SettingsDialog(QDialog):
         layout.addRow(tr("シングルクリック:", "Single click:"),
                       self._single_click_combo)
 
-        self._double_click_combo = SegmentedSwitch()
-        self._double_click_combo.addItems([
-            tr("開く", "Open"), tr("インポート", "Import"),
-            tr("リファレンス", "Reference")])
-        layout.addRow(tr("ダブルクリック:", "Double click:"),
-                      self._double_click_combo)
+        self._single_click_combo.setToolTip(
+            tr("ダブルクリックは、いつも Windows の関連付けアプリで開く",
+               "Double-click always opens with the Windows default app"))
 
         layout.addRow(_HLine())
         layout.addRow(_SectionLabel(tr("表示", "Display")))
@@ -886,9 +883,6 @@ class SettingsDialog(QDialog):
                       "reference": 2, "none": 3}
         self._single_click_combo.setCurrentIndex(
             single_map.get(sm.get("single_click_action", "none"), 3))
-        double_map = {"open": 0, "preview": 0, "import": 1, "reference": 2}
-        self._double_click_combo.setCurrentIndex(
-            double_map.get(sm.get("double_click_action", "open"), 0))
 
         self._show_hidden_cb.setChecked(sm.get("show_hidden_files", False))
         self._drop_menu_cb.setChecked(bool(sm.get("drop_action_menu", True)))
@@ -946,10 +940,6 @@ class SettingsDialog(QDialog):
         sm.set("single_click_action",
                single_map.get(self._single_click_combo.currentIndex(), "open"),
                save=False)
-        double_map = {0: "open", 1: "import", 2: "reference"}
-        sm.set("double_click_action",
-               double_map.get(self._double_click_combo.currentIndex(), "open"),
-               save=False)
         sm.set("show_hidden_files", self._show_hidden_cb.isChecked(), save=False)
         sm.set("drop_action_menu", self._drop_menu_cb.isChecked(), save=False)
 
@@ -985,7 +975,7 @@ class SettingsDialog(QDialog):
         self.settings_changed.emit()
 
     # ── 窓の作り直しをまたぐ «書きかけ»（ui/relaunch_carry.py）─────────────
-    _CARRY = {"combo": ("_single_click_combo", "_double_click_combo"),
+    _CARRY = {"combo": ("_single_click_combo",),
               "check": ("_show_hidden_cb", "_drop_menu_cb", "_col_auto_width_cb",
                         "_col_slide_cb", "_history_per_maya_cb", "_bm_per_maya_cb",
                         "_standby_cb", "_autostart_cb"),

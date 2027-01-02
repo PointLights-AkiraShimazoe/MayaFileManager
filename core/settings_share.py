@@ -39,7 +39,7 @@ DEFAULT_PROFILE = "default"
 SHARE_KEYS = frozenset({
     "theme", "language", "ui_language",
     "column_max_depth", "column_auto_width", "column_slide_animation",
-    "single_click_action", "dnd_action", "double_click_action",
+    "single_click_action", "dnd_action",
     "show_hidden_files", "thumbnail_size", "thumbnail_cache_size",
     "column_icon_size_list", "column_icon_size_thumb",
     "sort_by", "sort_order", "filter_string", "file_extensions_visible",

@@ -109,7 +109,6 @@ class BrowserPanel(FileOpsMixin, RenameMixin, ContextMenuMixin, QWidget):
         # フルパス保持（深度キャップ廃止）。保存設定に関係なく無制限。
         self._max_depth = 0
         self._click_action = self._sm.get("single_click_action", "none")
-        self._dbl_click_action = self._sm.get("double_click_action", "open")
 
         # External callbacks
         self._on_open: Optional[Callable[[str], None]] = None

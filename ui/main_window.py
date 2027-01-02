@@ -783,13 +783,7 @@ class MainWindow(MainWindowDccMixin, QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_file_activated(self, path: str):
-        action = self._sm.get("double_click_action", "open")
-        if action == "open":
-            self._dcc_open(path)
-        elif action == "import":
-            self._dcc_import(path)
-        elif action == "reference":
-            self._dcc_reference(path)
+        self._dcc_open(path)
 
     def _on_directory_changed(self, path: str):
         try:

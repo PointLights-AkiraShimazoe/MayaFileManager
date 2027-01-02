@@ -51,7 +51,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # これに揃えること（test_default_actions が見張る）。
     "single_click_action": "none",
     "dnd_action": "open",
-    "double_click_action": "open",
     "show_hidden_files": False,
     "thumbnail_size": 128,                 # px
     # カラムの表示サイズ（ヘッダの表示切替ボタンにマウスオーバーで出るスライダー。r85）
